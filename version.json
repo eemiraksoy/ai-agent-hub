@@ -1,6 +1,6 @@
 {
-  "version": "1.0.1",
+  "version": "1.0.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Canlı ChatGPT/Codex kota okuma (codex app-server RPC) düzeltildi"
+  "notes": "KaTeX matematik formül desteği, GFM tablo/alıntı renderı, ChatGPT tarzı göz yormayan yeni koyu tema, Inter yazı tipi ve geniş okuma alanı"
 }

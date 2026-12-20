@@ -82,64 +82,219 @@ function formatTime(ms) {
     : d.toLocaleDateString("tr-TR", { day: "2-digit", month: "short" });
 }
 
+function renderLatexExpr(expr, displayMode) {
+  const clean = String(expr || "").trim();
+  if (!clean) return "";
+  if (typeof window !== "undefined" && window.katex && typeof window.katex.renderToString === "function") {
+    try {
+      const html = window.katex.renderToString(clean, {
+        displayMode: Boolean(displayMode),
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+      return displayMode ? `<div class="math-display-wrap">${html}</div>` : html;
+    } catch {
+      // Fallback below
+    }
+  }
+  const safe = escapeHtml(clean);
+  return displayMode
+    ? `<div class="math-display-wrap"><code>${safe}</code></div>`
+    : `<code class="inline-code">${safe}</code>`;
+}
+
+function renderInlineFormatting(escapedText) {
+  let s = escapedText;
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  s = s.replace(/(^|[^\w\\])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
+  return s;
+}
+
+function isTableSeparatorRow(line) {
+  const t = line.trim();
+  if (!t.includes("|")) return false;
+  const cells = t.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function splitTableRow(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+}
+
 function renderMarkdown(raw) {
   if (!raw) return "";
-  const codeBlocks = [];
-  let text = String(raw).replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
-    const idx = codeBlocks.length;
+  const placeholders = [];
+  const hold = (html) => {
+    const idx = placeholders.length;
+    placeholders.push(html);
+    return `@@HOLD_${idx}@@`;
+  };
+
+  let text = String(raw).replace(/\r\n/g, "\n");
+
+  // 1. Protect fenced code blocks first
+  text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
     const cleanLang = escapeHtml(lang || "kod");
     const escapedCode = escapeHtml(code.replace(/\n$/, ""));
-    codeBlocks.push(
+    return hold(
       `<div class="code-block-wrap">` +
         `<div class="code-block-header"><span>${cleanLang}</span>` +
         `<button class="btn btn-sm copy-code-btn" data-code="${encodeURIComponent(code)}">Kopyala</button></div>` +
         `<pre><code>${escapedCode}</code></pre></div>`
     );
-    return `@@CODEBLOCK_${idx}@@`;
   });
 
-  text = escapeHtml(text);
-  text = text.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
-  text = text.replace(/^####\s+(.+)$/gm, "<h4>$1</h4>");
-  text = text.replace(/^###\s+(.+)$/gm, "<h3>$1</h3>");
-  text = text.replace(/^##\s+(.+)$/gm, "<h2>$1</h2>");
-  text = text.replace(/^#\s+(.+)$/gm, "<h1>$1</h1>");
-  text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  text = text.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  // 2. Protect inline code spans
+  text = text.replace(/`([^`\n]+)`/g, (_m, code) =>
+    hold(`<code class="inline-code">${escapeHtml(code)}</code>`)
+  );
 
+  // 3. Protect Display LaTeX: $$...$$ and \[...\]
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr) => hold(renderLatexExpr(expr, true)));
+  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr) => hold(renderLatexExpr(expr, true)));
+
+  // 4. Protect Inline LaTeX: \(...\) and $...$
+  text = text.replace(/\\\((.+?)\\\)/g, (_m, expr) => hold(renderLatexExpr(expr, false)));
+  text = text.replace(/(^|[^\\])\$(?!\s)([^\n$]+?)(?<!\s)\$/g, (_m, prefix, expr) => {
+    // Avoid matching pure currency like "$100" when followed by another currency later unless math-like
+    if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) {
+      return `${prefix}$${expr}$`;
+    }
+    return `${prefix}${hold(renderLatexExpr(expr, false))}`;
+  });
+
+  // 5. Escape remaining HTML safely
+  text = escapeHtml(text);
+
+  // 6. Block-level parsing (headings, tables, blockquotes, lists, hr, paragraphs)
   const lines = text.split("\n");
   const out = [];
-  let inList = false;
+  let i = 0;
 
-  for (const ln of lines) {
-    const trimmed = ln.trim();
-    const bulletMatch = trimmed.match(/^[-*]\s+(.+)$/);
-    if (bulletMatch) {
-      if (!inList) {
-        out.push("<ul>");
-        inList = true;
-      }
-      out.push(`<li>${bulletMatch[1]}</li>`);
+  while (i < lines.length) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      i++;
       continue;
     }
-    if (inList) {
-      out.push("</ul>");
-      inList = false;
-    }
-    if (!trimmed) {
-      out.push("");
-    } else if (/^<(h[1-4]|div|ul|li)/.test(trimmed) || /^@@CODEBLOCK_\d+@@$/.test(trimmed)) {
+
+    // Standalone placeholder block (code block or display math)
+    if (/^@@HOLD_\d+@@$/.test(trimmed)) {
       out.push(trimmed);
-    } else {
-      out.push(`<p>${ln}</p>`);
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      out.push('<hr class="md-hr" />');
+      i++;
+      continue;
+    }
+
+    // Headings
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      out.push(`<h${level}>${renderInlineFormatting(hMatch[2])}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    // GFM Table
+    if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparatorRow(lines[i + 1])) {
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        bodyRows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineFormatting(h)}</th>`).join("")}</tr></thead>`;
+      const tbody = `<tbody>${bodyRows
+        .map(
+          (row) =>
+            `<tr>${headers
+              .map((_, idx) => `<td>${renderInlineFormatting(row[idx] || "")}</td>`)
+              .join("")}</tr>`
+        )
+        .join("")}</tbody>`;
+      out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+      continue;
+    }
+
+    // Blockquote (> ...) — Note: '>' was escaped to '&gt;'
+    if (trimmed.startsWith("&gt;")) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith("&gt;")) {
+        quoteLines.push(lines[i].trim().replace(/^&gt;\s?/, ""));
+        i++;
+      }
+      const quoteHtml = quoteLines
+        .map((ql) => {
+          const bm = ql.match(/^[-*]\s+(.+)$/);
+          return bm ? `<p>• ${renderInlineFormatting(bm[1])}</p>` : `<p>${renderInlineFormatting(ql)}</p>`;
+        })
+        .join("");
+      out.push(`<blockquote class="md-quote">${quoteHtml}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        const itemText = lines[i].replace(/^\s*[-*•]\s+/, "");
+        items.push(`<li>${renderInlineFormatting(itemText)}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        const itemText = lines[i].replace(/^\s*\d+[.)]\s+/, "");
+        items.push(`<li>${renderInlineFormatting(itemText)}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    // Normal paragraph (merge consecutive plain lines)
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^@@HOLD_\d+@@$/.test(lines[i].trim()) &&
+      !/^(#{1,4})\s+/.test(lines[i].trim()) &&
+      !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith("&gt;") &&
+      !/^\s*[-*•]\s+/.test(lines[i]) &&
+      !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+      !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparatorRow(lines[i + 1]))
+    ) {
+      paraLines.push(renderInlineFormatting(lines[i].trim()));
+      i++;
+    }
+    if (paraLines.length) {
+      out.push(`<p>${paraLines.join("<br />")}</p>`);
     }
   }
-  if (inList) out.push("</ul>");
 
-  let html = out.filter((x) => x !== "").join("\n");
-  codeBlocks.forEach((block, idx) => {
-    html = html.replace(`@@CODEBLOCK_${idx}@@`, block);
-  });
+  let html = out.join("\n");
+  // Restore placeholders (handle nested/multiple passes safely)
+  for (let pass = 0; pass < 2; pass++) {
+    html = html.replace(/@@HOLD_(\d+)@@/g, (_m, idx) => placeholders[Number(idx)] ?? "");
+  }
   return html;
 }
 
@@ -2053,5 +2208,12 @@ async function init() {
   renderMessages();
   setInterval(() => loadQuotas(false), 120000);
 }
+
+// Re-render math formulas once deferred KaTeX script finishes loading
+window.addEventListener("load", () => {
+  if (state.messages && state.messages.length) {
+    renderMessages(false);
+  }
+});
 
 init();
