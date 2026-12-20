@@ -2213,53 +2213,7 @@ function bindEvents() {
       return;
     }
     const prev = e.target.closest(".preview-md-btn");
-    if (prev) {
-      openMarkdownPreview(prev.dataset.uid);
-      return;
-    }
-
-    const copyMsgBtn = e.target.closest("[data-copy-mid]");
-    if (copyMsgBtn) {
-      const mid = copyMsgBtn.getAttribute("data-copy-mid");
-      const m = state.messages.find((x) => x.id === mid);
-      if (m) {
-        navigator.clipboard.writeText(m.content || "");
-        copyMsgBtn.textContent = "✓ Kopyalandı";
-        setTimeout(() => (copyMsgBtn.textContent = "📋 Kopyala"), 1400);
-      }
-      return;
-    }
-
-    const delMsgBtn = e.target.closest("[data-del-mid]");
-    if (delMsgBtn && state.activeThread) {
-      const mid = delMsgBtn.getAttribute("data-del-mid");
-      if (confirm("Bu mesajı silmek istiyor musunuz?")) {
-        await apiFetch(`/api/threads/${state.activeThread.id}/messages/${mid}`, { method: "DELETE" });
-        state.messages = state.messages.filter((x) => x.id !== mid);
-        renderMessages(false);
-      }
-      return;
-    }
-
-    const regenBtn = e.target.closest("[data-regen-mid]");
-    if (regenBtn && state.activeThread) {
-      const mid = regenBtn.getAttribute("data-regen-mid");
-      const idx = state.messages.findIndex((x) => x.id === mid);
-      const prevUser = [...state.messages.slice(0, idx)].reverse().find((x) => x.role === "user");
-      if (prevUser) {
-        await sendMessage(prevUser.content, state.messages[idx]?.provider || state.selectedProvider);
-      }
-      return;
-    }
-
-    const verifyBtn = e.target.closest("[data-verify-mid]");
-    if (verifyBtn && state.activeThread) {
-      const targetProv = verifyBtn.getAttribute("data-verify-prov");
-      const promptVerify =
-        "Yukarıdaki son yanıtı bağımsız olarak kontrol et: matematiksel işlemler, formüller, mantık ve teknik doğruluk açısından bir hata veya eksik var mı? Varsa net şekilde düzelt, doğruysa kısaca onayla.";
-      await sendMessage(promptVerify, targetProv);
-      return;
-    }
+    if (prev) openMarkdownPreview(prev.dataset.uid);
   };
 
   document.getElementById("btnCloseMdPreview").onclick = () =>
@@ -2392,8 +2346,8 @@ function bindEvents() {
     }
   };
 
-  // Copy code & Markdown preview inside messagesInner
-  document.getElementById("messagesInner").onclick = (e) => {
+  // Copy code, Markdown preview & message actions inside messagesInner
+  document.getElementById("messagesInner").onclick = async (e) => {
     const copyBtn = e.target.closest(".copy-code-btn");
     if (copyBtn) {
       const code = decodeURIComponent(copyBtn.getAttribute("data-code") || "");
@@ -2405,6 +2359,46 @@ function bindEvents() {
     const prevBtn = e.target.closest(".preview-md-btn");
     if (prevBtn) {
       openMarkdownPreview(prevBtn.dataset.uid);
+      return;
+    }
+    const copyMsgBtn = e.target.closest("[data-copy-mid]");
+    if (copyMsgBtn) {
+      const mid = copyMsgBtn.getAttribute("data-copy-mid");
+      const m = state.messages.find((x) => x.id === mid);
+      if (m) {
+        navigator.clipboard.writeText(m.content || "");
+        copyMsgBtn.textContent = "✓ Kopyalandı";
+        setTimeout(() => (copyMsgBtn.textContent = "📋 Kopyala"), 1400);
+      }
+      return;
+    }
+    const delMsgBtn = e.target.closest("[data-del-mid]");
+    if (delMsgBtn && state.activeThread) {
+      const mid = delMsgBtn.getAttribute("data-del-mid");
+      if (confirm("Bu mesajı silmek istiyor musunuz?")) {
+        await apiFetch(`/api/threads/${state.activeThread.id}/messages/${mid}`, { method: "DELETE" });
+        state.messages = state.messages.filter((x) => x.id !== mid);
+        renderMessages(false);
+      }
+      return;
+    }
+    const regenBtn = e.target.closest("[data-regen-mid]");
+    if (regenBtn && state.activeThread) {
+      const mid = regenBtn.getAttribute("data-regen-mid");
+      const idx = state.messages.findIndex((x) => x.id === mid);
+      const prevUser = [...state.messages.slice(0, idx)].reverse().find((x) => x.role === "user");
+      if (prevUser) {
+        await sendMessage(prevUser.content, state.messages[idx]?.provider || state.selectedProvider);
+      }
+      return;
+    }
+    const verifyBtn = e.target.closest("[data-verify-mid]");
+    if (verifyBtn && state.activeThread) {
+      const targetProv = verifyBtn.getAttribute("data-verify-prov");
+      const promptVerify =
+        "Yukarıdaki son yanıtı bağımsız olarak kontrol et: matematiksel işlemler, formüller, mantık ve teknik doğruluk açısından bir hata veya eksik var mı? Varsa net şekilde düzelt, doğruysa kısaca onayla.";
+      await sendMessage(promptVerify, targetProv);
+      return;
     }
   };
 
