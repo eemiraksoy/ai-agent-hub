@@ -127,9 +127,9 @@
   --codex-border: rgba(5, 150, 105, 0.35);
 }
 
-[data-fontsize="sm"] { --msg-font-size: 14px; }
-[data-fontsize="md"] { --msg-font-size: 15px; }
-[data-fontsize="lg"] { --msg-font-size: 16.5px; }
+[data-fontsize="sm"] { --msg-font-size: 14px; --sidebar-font-size: 12.5px; }
+[data-fontsize="md"] { --msg-font-size: 15px; --sidebar-font-size: 13.5px; }
+[data-fontsize="lg"] { --msg-font-size: 16.5px; --sidebar-font-size: 15px; }
 
 * {
   box-sizing: border-box;
@@ -505,7 +505,7 @@ html, body {
 .sidebar-footer {
   padding: 10px 12px;
   border-top: 1px solid var(--border);
-  background: rgba(23, 23, 23, 0.72);
+  background: var(--bg-sidebar);
 }
 
 .health-strip {
@@ -566,7 +566,7 @@ html, body {
   min-height: 54px;
   padding: 8px 18px;
   border-bottom: 1px solid var(--border);
-  background: rgba(14, 19, 32, 0.85);
+  background: var(--bg-sidebar);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1712,7 +1712,7 @@ html, body {
   gap: 6px;
   padding: 6px 10px;
   border-radius: 8px;
-  font-size: 13.5px;
+  font-size: var(--sidebar-font-size, 13.5px);
   font-weight: 500;
   color: var(--text-primary);
   cursor: pointer;
@@ -1761,7 +1761,7 @@ html, body {
   gap: 6px;
   padding: 6px 10px;
   border-radius: 8px;
-  font-size: 13.5px;
+  font-size: var(--sidebar-font-size, 13.5px);
   color: var(--text-secondary);
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
@@ -1979,6 +1979,42 @@ html, body {
   height: 12px;
   border-radius: 50%;
   display: inline-block;
+}
+
+/* Clickable Local File Links (PDF / Docs / Folders) */
+.local-file-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: baseline;
+}
+
+.local-file-link {
+  color: #60a5fa !important;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.local-file-link:hover {
+  color: #93c5fd !important;
+}
+
+.local-file-open-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.local-file-open-btn:hover {
+  border-color: #60a5fa;
+  color: #60a5fa;
 }
 
 /* Clean PDF Print Layout */

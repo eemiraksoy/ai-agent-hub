@@ -1,6 +1,6 @@
 {
-  "version": "1.1.1",
+  "version": "1.1.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "ChatGPT tarzı açılır-kapanır proje/sohbet menüsü, 5 tema + yazı boyutu, canlı token sayacı & /compact önerisi, küçük Diğer AI ile Doğrula butonu, proje kalıcı talimatları, Mermaid diyagramlar, PDF/Markdown dışa aktarma, / şablonları, sesli dikte ve Ctrl+K komut paleti"
+  "notes": "Yerel faster-whisper TR+EN sürekli sesli dikte, tıklanabilir mavi PDF/dosya konumu linkleri, 80K ayarlanabilir /compact eşiği, tema uyumlu üst çubuk ve sol menü yazı boyutu desteği"
 }

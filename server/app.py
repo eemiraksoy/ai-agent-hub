@@ -30,6 +30,7 @@ from server.services.diff_service import WorkspaceDiffService
 from server.services.history_scanner import ExternalHistoryScanner
 from server.services.quota_service import QuotaService
 from server.services.update_service import UpdateService
+from server.services.voice_service import VoiceService
 from server.types import VALID_MODES, VALID_PROVIDERS, VALID_STRATEGIES
 
 
@@ -41,6 +42,7 @@ class OrchestratorHub:
         self.quota_service = QuotaService()
         self.attachment_service = AttachmentService()
         self.update_service = UpdateService()
+        self.voice_service = VoiceService(model_size="small")
         self.ws_clients: set[web.WebSocketResponse] = set()
         self.active_runs: dict[str, dict[str, Any]] = {}  # thread_id -> run metadata
 
@@ -1202,6 +1204,78 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         new_dir.mkdir(parents=True, exist_ok=True)
         return web.json_response({"path": str(new_dir)})
 
+    async def api_fs_open(request: web.Request) -> web.Response:
+        """Yerel dosya/klasör linkine tıklandığında Windows Gezgini'nde gösterir veya dosyayı açar."""
+        import subprocess
+        import sys
+
+        body = await request.json()
+        raw_path = str(body.get("path") or "").strip()
+        action = str(body.get("action") or "reveal").strip().lower()
+        if raw_path.lower().startswith("file:///"):
+            raw_path = unquote(raw_path[8:])
+        elif raw_path.lower().startswith("file://"):
+            raw_path = unquote(raw_path[7:])
+        # Strip optional #L10-L20 line anchors
+        if "#" in raw_path:
+            raw_path = raw_path.split("#", 1)[0]
+
+        target = Path(raw_path)
+        if not target.exists():
+            return web.json_response({"error": f"Dosya veya klasör bulunamadı: {raw_path}"}, status=404)
+
+        try:
+            if sys.platform == "win32":
+                if action == "open":
+                    os.startfile(str(target))  # type: ignore[attr-defined]
+                else:
+                    if target.is_file():
+                        subprocess.Popen(["explorer.exe", f"/select,{str(target)}"])
+                    else:
+                        subprocess.Popen(["explorer.exe", str(target)])
+            else:
+                opener = "open" if sys.platform == "darwin" else "xdg-open"
+                subprocess.Popen([opener, str(target if action == "open" else target.parent)])
+            return web.json_response({"opened": True, "path": str(target), "action": action})
+        except Exception as exc:
+            return web.json_response({"error": f"Açılamadı: {exc}"}, status=500)
+
+    # ------------------------------------------------------------------
+    # Local Voice Transcription (faster-whisper)
+    # ------------------------------------------------------------------
+    async def api_voice_status(_request: web.Request) -> web.Response:
+        return web.json_response(hub.voice_service.get_status())
+
+    async def api_voice_transcribe(request: web.Request) -> web.Response:
+        if not hub.voice_service.is_available():
+            return web.json_response(
+                {"error": "Yerel Whisper (faster-whisper) kurulu değil."},
+                status=503,
+            )
+        reader = await request.multipart()
+        audio_bytes = b""
+        suffix = ".webm"
+        language = "tr"
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            if field.name == "language":
+                language = (await field.text()).strip().lower() or "tr"
+            elif field.name == "audio":
+                fname = getattr(field, "filename", None) or "recording.webm"
+                suffix = Path(fname).suffix or ".webm"
+                audio_bytes = await field.read(decode=False)
+
+        if not audio_bytes:
+            return web.json_response({"error": "Ses verisi alınamadı."}, status=400)
+
+        try:
+            res = await hub.voice_service.transcribe(audio_bytes, suffix=suffix, language=language)
+            return web.json_response(res)
+        except Exception as exc:
+            return web.json_response({"error": f"Ses çözümleme hatası: {exc}"}, status=500)
+
     # ------------------------------------------------------------------
     # External CLI History Sync (~/.codex, ~/.gemini, ~/.claude)
     # ------------------------------------------------------------------
@@ -1317,6 +1391,9 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     app.router.add_post("/api/threads/{id}/diff/reset", api_thread_diff_reset)
     app.router.add_get("/api/fs/list", api_fs_list)
     app.router.add_post("/api/fs/mkdir", api_fs_mkdir)
+    app.router.add_post("/api/fs/open", api_fs_open)
+    app.router.add_get("/api/voice/status", api_voice_status)
+    app.router.add_post("/api/voice/transcribe", api_voice_transcribe)
     app.router.add_get("/api/external-sessions", api_external_list)
     app.router.add_get("/api/external-sessions/{external_id}", api_external_detail)
     app.router.add_post("/api/external-sessions/import", api_external_import)

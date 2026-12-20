@@ -7,3 +7,6 @@ docling
 python-pptx
 python-docx
 openpyxl
+
+# Yerel TR+EN sesli dikte (Whisper)
+faster-whisper

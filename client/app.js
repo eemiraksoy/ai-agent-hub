@@ -44,7 +44,12 @@ const state = {
   editingProjectId: null,
   movingThreadId: null,
   voiceRecognition: null,
+  voiceRecorder: null,
+  voiceStream: null,
+  voiceChunks: [],
   voiceActive: false,
+  whisperAvailable: false,
+  compactThreshold: Number(localStorage.getItem("aihub_compact_threshold") || 80000),
   theme: localStorage.getItem("aihub_theme") || "charcoal",
   fontSize: localStorage.getItem("aihub_fontsize") || "md",
   activeThread: null,
@@ -114,6 +119,15 @@ function renderLatexExpr(expr, displayMode) {
 
 function renderInlineFormatting(escapedText) {
   let s = escapedText;
+  // Local file links: [label](file:///C:/path/to/file.pdf) -> clickable blue link (reveals folder) + direct open button
+  s = s.replace(
+    /\[([^\]]+)\]\((file:\/\/\/[^\s)]+)\)/gi,
+    (_m, label, fileUrl) =>
+      `<span class="local-file-wrap">` +
+        `<a href="#" class="local-file-link" data-revealpath="${fileUrl}" title="Tıklayınca Windows Gezgini'nde dosya konumu açılır">📄 ${label}</a>` +
+        `<button class="local-file-open-btn" data-openpath="${fileUrl}" title="Dosyayı doğrudan aç">↗ Aç</button>` +
+      `</span>`
+  );
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
@@ -1025,13 +1039,14 @@ function updateContextTokenCounter() {
   const estTokens = chars ? Math.max(1, Math.round(chars / 3.8)) : 0;
   const label = estTokens >= 1000 ? `~${(estTokens / 1000).toFixed(1)}K token` : `~${estTokens} token`;
   badge.textContent = label;
-  const isHeavy = estTokens >= 12000 || activeMsgs.length >= 14;
+  const threshold = Number(state.compactThreshold || 0);
+  const isHeavy = threshold > 0 && estTokens >= threshold;
   badge.classList.toggle("warn", isHeavy);
 
   if (suggestBar) {
     if (isHeavy && state.activeThread) {
       if (suggestText) {
-        suggestText.textContent = `💡 Bağlam büyüdü (${label} • ${activeMsgs.length} mesaj) — token tasarrufu için sıkıştırabilirsiniz.`;
+        suggestText.textContent = `💡 Bağlam büyüdü (${label} / ${Math.round(threshold / 1000)}K eşik) — token tasarrufu için sıkıştırabilirsiniz.`;
       }
       suggestBar.classList.remove("hidden");
     } else {
@@ -1947,44 +1962,187 @@ function exportThreadPdf() {
   setTimeout(() => window.print(), 150);
 }
 
-function toggleVoiceInput() {
+async function loadVoiceStatus() {
+  try {
+    const st = await apiFetch("/api/voice/status");
+    state.whisperAvailable = Boolean(st.whisper_available);
+    const btn = document.getElementById("btnVoiceInput");
+    if (btn) {
+      btn.title = state.whisperAvailable
+        ? "Sesli dikte (Yerel Whisper — TR+EN karışık, siz kapatana kadar açık kalır)"
+        : "Sesli dikte (Tarayıcı mikrofonu — siz kapatana kadar açık kalır)";
+    }
+  } catch {
+    state.whisperAvailable = false;
+  }
+}
+
+function fixVoiceTechTerms(text) {
+  return String(text || "")
+    .replace(/\b[Cc]emil\b/g, "Gemini")
+    .replace(/\b[Cc]emini\b/g, "Gemini")
+    .replace(/\b[Gg]eminay\b/g, "Gemini")
+    .replace(/\b[Kk]lot\b/g, "Claude")
+    .replace(/\b[Kk]lod\b/g, "Claude")
+    .replace(/\b[Kk]odeks\b/g, "Codex")
+    .replace(/\b[Dd]okling\b/g, "Docling")
+    .replace(/\b[Mm]arkitdavn\b/g, "MarkItDown")
+    .replace(/\b[Pp]ayton\b/g, "Python")
+    .replace(/\b[Ll]ateks\b/g, "LaTeX");
+}
+
+function appendDictatedText(text) {
+  const clean = fixVoiceTechTerms(text).trim();
+  if (!clean) return;
+  const inp = document.getElementById("promptInput");
+  inp.value = inp.value ? `${inp.value.trimEnd()} ${clean}` : clean;
+  inp.dispatchEvent(new Event("input"));
+  inp.focus();
+}
+
+async function toggleVoiceInput() {
   const btn = document.getElementById("btnVoiceInput");
+
+  // Mode 1: Local faster-whisper (MediaRecorder -> stays open until user clicks again!)
+  if (state.whisperAvailable && navigator.mediaDevices && window.MediaRecorder) {
+    if (state.voiceActive && state.voiceRecorder) {
+      state.voiceActive = false;
+      if (btn) {
+        btn.classList.remove("voice-recording");
+        btn.textContent = "⏳";
+      }
+      try {
+        state.voiceRecorder.stop();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.voiceStream = stream;
+      state.voiceChunks = [];
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : "";
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      state.voiceRecorder = recorder;
+      state.voiceActive = true;
+      if (btn) {
+        btn.classList.add("voice-recording");
+        btn.textContent = "⏹";
+      }
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) state.voiceChunks.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        try {
+          if (state.voiceStream) {
+            state.voiceStream.getTracks().forEach((t) => t.stop());
+            state.voiceStream = null;
+          }
+          const blob = new Blob(state.voiceChunks, { type: recorder.mimeType || "audio/webm" });
+          state.voiceChunks = [];
+          if (blob.size > 0) {
+            const fd = new FormData();
+            fd.append("audio", blob, "dictation.webm");
+            fd.append("language", "tr");
+            const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "Ses çözümlenemedi");
+            appendDictatedText(data.text || "");
+          }
+        } catch (err) {
+          alert(`Dikte hatası: ${err.message}`);
+        } finally {
+          state.voiceActive = false;
+          state.voiceRecorder = null;
+          if (btn) {
+            btn.classList.remove("voice-recording");
+            btn.textContent = "🎙️";
+          }
+        }
+      };
+      recorder.start(500);
+      return;
+    } catch (err) {
+      state.voiceActive = false;
+      if (btn) {
+        btn.classList.remove("voice-recording");
+        btn.textContent = "🎙️";
+      }
+      alert(`Mikrofon erişimi açılamadı: ${err.message}`);
+      return;
+    }
+  }
+
+  // Mode 2 (Fallback): Continuous Web Speech API (auto-restarts on silence until user clicks stop)
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRec) {
-    alert("Tarayıcınız sesli dikte (Web Speech API) desteklemiyor. Chrome veya Edge ile kullanabilirsiniz.");
+    alert("Tarayıcınız mikrofon dikte desteklemiyor. Chrome veya Edge ile kullanabilirsiniz.");
     return;
   }
   if (state.voiceActive && state.voiceRecognition) {
-    state.voiceRecognition.stop();
+    state.voiceActive = false;
+    try {
+      state.voiceRecognition.stop();
+    } catch {
+      // ignore
+    }
+    if (btn) {
+      btn.classList.remove("voice-recording");
+      btn.textContent = "🎙️";
+    }
     return;
   }
+
   const rec = new SpeechRec();
   rec.lang = "tr-TR";
   rec.interimResults = false;
-  rec.continuous = false;
+  rec.continuous = true;
   state.voiceRecognition = rec;
   state.voiceActive = true;
-  if (btn) btn.classList.add("voice-recording");
+  if (btn) {
+    btn.classList.add("voice-recording");
+    btn.textContent = "⏹";
+  }
 
   rec.onresult = (ev) => {
-    const transcript = Array.from(ev.results || [])
-      .map((r) => r[0]?.transcript || "")
-      .join(" ")
-      .trim();
-    if (transcript) {
-      const inp = document.getElementById("promptInput");
-      inp.value = inp.value ? `${inp.value} ${transcript}` : transcript;
-      inp.dispatchEvent(new Event("input"));
-      inp.focus();
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      if (ev.results[i].isFinal) {
+        appendDictatedText(ev.results[i][0]?.transcript || "");
+      }
     }
   };
-  rec.onerror = () => {
-    state.voiceActive = false;
-    if (btn) btn.classList.remove("voice-recording");
+  rec.onerror = (ev) => {
+    if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+      state.voiceActive = false;
+      if (btn) {
+        btn.classList.remove("voice-recording");
+        btn.textContent = "🎙️";
+      }
+    }
   };
   rec.onend = () => {
-    state.voiceActive = false;
-    if (btn) btn.classList.remove("voice-recording");
+    // Keep open until the user explicitly clicks stop!
+    if (state.voiceActive) {
+      try {
+        rec.start();
+      } catch {
+        state.voiceActive = false;
+        if (btn) {
+          btn.classList.remove("voice-recording");
+          btn.textContent = "🎙️";
+        }
+      }
+    } else if (btn) {
+      btn.classList.remove("voice-recording");
+      btn.textContent = "🎙️";
+    }
   };
   rec.start();
 }
@@ -2346,8 +2504,34 @@ function bindEvents() {
     }
   };
 
-  // Copy code, Markdown preview & message actions inside messagesInner
+  // Copy code, local file links, Markdown preview & message actions inside messagesInner
   document.getElementById("messagesInner").onclick = async (e) => {
+    const revealLink = e.target.closest("[data-revealpath]");
+    if (revealLink) {
+      e.preventDefault();
+      try {
+        await apiFetch("/api/fs/open", {
+          method: "POST",
+          body: { path: revealLink.getAttribute("data-revealpath"), action: "reveal" },
+        });
+      } catch (err) {
+        alert(`Dosya konumu açılamadı: ${err.message}`);
+      }
+      return;
+    }
+    const openLink = e.target.closest("[data-openpath]");
+    if (openLink) {
+      e.preventDefault();
+      try {
+        await apiFetch("/api/fs/open", {
+          method: "POST",
+          body: { path: openLink.getAttribute("data-openpath"), action: "open" },
+        });
+      } catch (err) {
+        alert(`Dosya açılamadı: ${err.message}`);
+      }
+      return;
+    }
     const copyBtn = e.target.closest(".copy-code-btn");
     if (copyBtn) {
       const code = decodeURIComponent(copyBtn.getAttribute("data-code") || "");
@@ -2659,6 +2843,15 @@ function bindEvents() {
   document.querySelectorAll(".font-size-btn").forEach((b) => {
     b.onclick = () => applyAppearance(state.theme, b.dataset.fontsize);
   });
+  const compactSel = document.getElementById("compactThresholdSelect");
+  if (compactSel) {
+    compactSel.value = String(state.compactThreshold);
+    compactSel.onchange = () => {
+      state.compactThreshold = Number(compactSel.value || 0);
+      localStorage.setItem("aihub_compact_threshold", String(state.compactThreshold));
+      updateContextTokenCounter();
+    };
+  }
   document.getElementById("btnAddTemplate").onclick = async () => {
     let cmd = document.getElementById("tplCmdInput").value.trim().toLowerCase();
     const promptTxt = document.getElementById("tplPromptInput").value.trim();
@@ -2790,7 +2983,7 @@ async function init() {
   applyAppearance(state.theme, state.fontSize);
   bindEvents();
   connectWebSocket();
-  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true), loadTemplates()]);
+  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true), loadTemplates(), loadVoiceStatus()]);
   await syncLocalHistory(false);
   updateSidebarTabUi();
   renderTopbar();

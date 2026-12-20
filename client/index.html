@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261221b" />
+  <link rel="stylesheet" href="/styles.css?v=20261221c" />
 </head>
 <body>
   <div class="app-shell">
@@ -262,6 +262,16 @@
             <button class="btn btn-sm font-size-btn" data-fontsize="md">Normal (15px)</button>
             <button class="btn btn-sm font-size-btn" data-fontsize="lg">Büyük (16.5px)</button>
           </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;">
+            <span style="font-size:12px;color:var(--text-secondary);">/compact Öneri Eşiği:</span>
+            <select id="compactThresholdSelect" class="handoff-select" style="font-size:12px;">
+              <option value="30000">30K token (Tasarruflu)</option>
+              <option value="80000">80K token (Önerilen)</option>
+              <option value="150000">150K token (Uzun)</option>
+              <option value="400000">400K token (Çok Uzun)</option>
+              <option value="0">Kapalı (Öneri Gösterme)</option>
+            </select>
+          </div>
         </div>
 
         <!-- PERSONAL SLASH TEMPLATES -->
@@ -489,6 +499,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261221b"></script>
+  <script type="module" src="/app.js?v=20261221c"></script>
 </body>
 </html>
