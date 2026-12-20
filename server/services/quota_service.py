@@ -45,6 +45,13 @@ class QuotaService:
         "agy.exe",
     ]
 
+    CODEX_CANDIDATES = [
+        r"%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe",
+        r"%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.EXE",
+        "codex",
+        "codex.exe",
+    ]
+
     def __init__(self, home_dir: str | Path | None = None) -> None:
         self.home = Path(home_dir) if home_dir else Path(os.path.expanduser("~"))
         self._cache: dict[str, Any] | None = None
@@ -57,7 +64,7 @@ class QuotaService:
 
         agy_quotas, codex_quota = await asyncio.gather(
             self._fetch_antigravity_quotas(),
-            asyncio.to_thread(self._read_codex_quota),
+            self._fetch_codex_quota(),
         )
 
         result = {
@@ -159,6 +166,123 @@ class QuotaService:
             }
         return parsed
 
+    async def _fetch_codex_quota(self) -> dict[str, Any] | None:
+        """Önce Codex CLI `app-server` (`account/rateLimits/read`) üzerinden canlı kotaları çeker; başarısız olursa yerel oturum dosyalarına düşer."""
+        live = await self._fetch_codex_quota_live()
+        if live:
+            return live
+        return await asyncio.to_thread(self._read_codex_quota)
+
+    async def _fetch_codex_quota_live(self) -> dict[str, Any] | None:
+        exe = find_executable(self.CODEX_CANDIDATES, None)
+        if not exe:
+            return None
+
+        creationflags = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if sys.platform == "win32"
+            else 0
+        )
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                exe,
+                "app-server",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                creationflags=creationflags,
+            )
+            assert proc.stdin is not None and proc.stdout is not None
+            init_req = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"clientInfo": {"name": "ai-agent-hub", "version": "1.0.0"}},
+                }
+            ) + "\n"
+            proc.stdin.write(init_req.encode("utf-8"))
+            await proc.stdin.drain()
+
+            # Wait for initialize response
+            await asyncio.wait_for(proc.stdout.readline(), timeout=5.0)
+
+            notif = json.dumps({"jsonrpc": "2.0", "method": "initialized", "params": {}}) + "\n"
+            rl_req = json.dumps(
+                {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": {}}
+            ) + "\n"
+            proc.stdin.write((notif + rl_req).encode("utf-8"))
+            await proc.stdin.drain()
+
+            rate_limits: dict[str, Any] | None = None
+            for _ in range(12):
+                line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=6.0)
+                if not line_b:
+                    break
+                try:
+                    obj = json.loads(line_b.decode("utf-8", errors="replace"))
+                except Exception:
+                    continue
+                if obj.get("id") == 2:
+                    result = obj.get("result") or {}
+                    rl = result.get("rateLimits")
+                    if isinstance(rl, dict) and (rl.get("primary") or rl.get("secondary")):
+                        rate_limits = rl
+                    break
+
+            if not rate_limits:
+                return None
+
+            return self._format_codex_rate_limits(rate_limits)
+        except Exception:
+            return None
+        finally:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _format_codex_rate_limits(rl: dict[str, Any]) -> dict[str, Any]:
+        def _parse_window(w: dict[str, Any] | None, fallback_label: str) -> dict[str, Any] | None:
+            if not isinstance(w, dict):
+                return None
+            used = w.get("usedPercent") if "usedPercent" in w else w.get("used_percent")
+            resets_raw = w.get("resetsAt") if "resetsAt" in w else w.get("resets_at")
+            resets_iso = _epoch_to_iso(resets_raw)
+            rem = (
+                max(0, min(100, round(100.0 - float(used))))
+                if isinstance(used, (int, float))
+                else None
+            )
+            if rem is not None and _iso_is_past(resets_iso):
+                rem = 100
+            mins = (
+                w.get("windowDurationMins")
+                if "windowDurationMins" in w
+                else w.get("window_minutes")
+            )
+            if isinstance(mins, (int, float)) and mins <= 360:
+                wlabel = f"{int(mins // 60)}s"
+            else:
+                wlabel = fallback_label
+            return {
+                "remaining_percent": rem,
+                "reset_at": resets_iso,
+                "window_label": wlabel,
+            }
+
+        return {
+            "provider": "codex",
+            "label": "ChatGPT",
+            "plan": rl.get("planType") or rl.get("plan_type"),
+            "available": True,
+            "hourly": _parse_window(rl.get("primary"), "5s"),
+            "weekly": _parse_window(rl.get("secondary"), "Haftalık"),
+        }
+
     def _read_codex_quota(self) -> dict[str, Any] | None:
         sessions_dir = self.home / ".codex" / "sessions"
         if not sessions_dir.is_dir():
@@ -193,30 +317,4 @@ class QuotaService:
         if not latest_rl:
             return None
 
-        def _parse_window(w: dict[str, Any] | None, fallback_label: str) -> dict[str, Any] | None:
-            if not isinstance(w, dict):
-                return None
-            used = w.get("used_percent")
-            resets_iso = _epoch_to_iso(w.get("resets_at"))
-            rem = max(0, min(100, round(100.0 - float(used)))) if isinstance(used, (int, float)) else None
-            if rem is not None and _iso_is_past(resets_iso):
-                rem = 100
-            mins = w.get("window_minutes")
-            if isinstance(mins, (int, float)) and mins <= 360:
-                wlabel = f"{int(mins // 60)}s"
-            else:
-                wlabel = fallback_label
-            return {
-                "remaining_percent": rem,
-                "reset_at": resets_iso,
-                "window_label": wlabel,
-            }
-
-        return {
-            "provider": "codex",
-            "label": "ChatGPT",
-            "plan": latest_rl.get("plan_type"),
-            "available": True,
-            "hourly": _parse_window(latest_rl.get("primary"), "5s"),
-            "weekly": _parse_window(latest_rl.get("secondary"), "Haftalık"),
-        }
+        return self._format_codex_rate_limits(latest_rl)
