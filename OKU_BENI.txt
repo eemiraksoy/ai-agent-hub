@@ -1,5 +1,5 @@
-AI AGENT HUB — KURULUM VE KULLANIM REHBERI
-==========================================
+RELAY — KURULUM VE KULLANIM REHBERI
+===================================
 Tek bir yerel arayuzden kendi aboneliklerinizle Gemini, Claude ve GPT (ChatGPT / Codex) kullanmanizi,
 ayni sohbet icinde model degistirmenizi, /compact ile baglami sikistirmanizi ve
 MarkItDown / Docling ile PDF/PPTX/Word dosyalarini .md olarak gondermenizi saglar.

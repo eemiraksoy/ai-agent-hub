@@ -4,16 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#171717" />
-  <title>AI Agent Hub — Gemini • Claude • GPT (Codex)</title>
+  <title>Relay — Gemini • Claude • ChatGPT</title>
   <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg?v=20261221d" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261221c" />
+  <link rel="stylesheet" href="/styles.css?v=20261221d" />
 </head>
 <body>
   <div class="app-shell">
@@ -21,8 +21,8 @@
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <div class="brand">
-          <img src="/icon.svg" alt="Hub" class="brand-icon" />
-          <span>AI Hub</span>
+          <img src="/icon.svg?v=20261221d" alt="Relay" class="brand-icon" />
+          <span>Relay</span>
         </div>
         <div style="display:flex;gap:5px;">
           <button id="btnNewChat" class="btn btn-primary btn-sm" title="Yeni Genel Sohbet (ChatGPT / Gemini / Claude)">
@@ -73,7 +73,7 @@
         <div class="topbar-left">
           <button id="btnToggleSidebar" class="btn btn-sm" title="Kenar Çubuğunu Aç/Kapat">☰</button>
           <div id="activeThreadTitle" class="active-thread-title" title="Başlığı düzenlemek için tıklayın">
-            AI Agent Hub
+            Relay
           </div>
         </div>
 
@@ -181,18 +181,18 @@
 
                   <div class="composer-box">
                     <input id="fileUploadInput" type="file" multiple class="hidden" />
-                    <button id="btnAttachFile" class="attach-btn" title="Dosya veya görsel ekle (PDF, PNG/JPG, PPTX, DOCX, Excel, ZIP, Kod... veya Ctrl+V ile yapıştır)">
-                      📎
-                    </button>
-                    <button id="btnVoiceInput" class="attach-btn" title="Sesli yazdırma (Türkçe mikrofon dikte)">
-                      🎙️
-                    </button>
                     <textarea
                       id="promptInput"
                       class="composer-textarea"
                       rows="1"
                       placeholder="Mesajınızı yazın, / ile kısayol seçin veya dosya sürükleyin..."
                     ></textarea>
+                    <button id="btnAttachFile" class="attach-btn" title="Dosya veya görsel ekle (PDF, PNG/JPG, PPTX, DOCX, Excel, ZIP, Kod... veya Ctrl+V ile yapıştır)">
+                      📎
+                    </button>
+                    <button id="btnVoiceInput" class="attach-btn" title="Sesli yazdırma (Türkçe mikrofon dikte)">
+                      🎙️
+                    </button>
                     <button id="btnSend" class="btn btn-primary">Gönder ↵</button>
                     <button id="btnStop" class="btn btn-danger hidden">■ Durdur</button>
                   </div>
@@ -499,6 +499,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261221c"></script>
+  <script type="module" src="/app.js?v=20261221d"></script>
 </body>
 </html>

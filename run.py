@@ -25,7 +25,7 @@ def main() -> None:
     port = int(os.environ.get("AI_HUB_PORT", "3090"))
     host = os.environ.get("AI_HUB_HOST", "127.0.0.1")
     app = create_app()
-    print(f"\n[AI Agent Hub] Hazir -> http://{host}:{port}", flush=True)
+    print(f"\n[Relay] Hazir -> http://{host}:{port}", flush=True)
     web.run_app(app, host=host, port=port, print=None)
 
 

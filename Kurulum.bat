@@ -3,7 +3,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ========================================================
-echo   AI Agent Hub - Tek Tik Kurulum (Gemini / Claude / GPT)
+echo   Relay - Tek Tik Kurulum (Gemini / Claude / ChatGPT)
 echo ========================================================
 echo.
 

@@ -1,9 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect width="128" height="128" rx="28" fill="#0B0F19"/>
-  <rect x="6" y="6" width="116" height="116" rx="22" stroke="#1E293B" stroke-width="4"/>
-  <circle cx="44" cy="48" r="16" fill="#3B82F6" fill-opacity="0.9"/>
-  <circle cx="84" cy="48" r="16" fill="#F59E0B" fill-opacity="0.9"/>
-  <circle cx="64" cy="84" r="16" fill="#10B981" fill-opacity="0.9"/>
-  <path d="M44 48L84 48L64 84Z" stroke="#F8FAFC" stroke-width="4" stroke-linejoin="round"/>
-  <circle cx="64" cy="60" r="6" fill="#F8FAFC"/>
+  <rect width="128" height="128" rx="28" fill="#171717"/>
+  <rect x="5" y="5" width="118" height="118" rx="23" stroke="#2F2F2F" stroke-width="4"/>
+  <!-- Relay flowing arcs connecting 3 AI nodes -->
+  <path d="M36 44 C56 26, 76 26, 92 44" stroke="#7AB3FF" stroke-width="6" stroke-linecap="round"/>
+  <path d="M92 48 C100 72, 86 92, 64 96" stroke="#F4A261" stroke-width="6" stroke-linecap="round"/>
+  <path d="M60 96 C38 92, 26 72, 36 48" stroke="#4ADE80" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="36" cy="46" r="11" fill="#7AB3FF"/>
+  <circle cx="92" cy="46" r="11" fill="#F4A261"/>
+  <circle cx="64" cy="94" r="11" fill="#4ADE80"/>
+  <circle cx="64" cy="60" r="8" fill="#ECECEC"/>
 </svg>

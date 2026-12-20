@@ -358,7 +358,7 @@ class TestHttpAndWebSocketServer(unittest.IsolatedAsyncioTestCase):
             async with session.get(f"{self.base_url}/") as r:
                 self.assertEqual(r.status, 200)
                 html = await r.text()
-                self.assertIn("AI Agent Hub", html)
+                self.assertIn("Relay", html)
 
             # Create thread
             async with session.post(
