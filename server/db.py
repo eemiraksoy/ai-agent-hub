@@ -1,0 +1,593 @@
+from __future__ import annotations
+
+from contextlib import closing, contextmanager
+import json
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+
+from server.types import (
+    HandoffStrategy,
+    Message,
+    Project,
+    ProviderId,
+    ProviderSession,
+    Thread,
+    ThreadMode,
+)
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class HubDatabase:
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        base_dir = Path(__file__).resolve().parent.parent / "data"
+        base_dir.mkdir(parents=True, exist_ok=True)
+        (base_dir / "chat_sandbox").mkdir(parents=True, exist_ok=True)
+        self.db_path = Path(db_path) if db_path else (base_dir / "ai_hub.sqlite")
+        self.chat_sandbox_dir = base_dir / "chat_sandbox"
+        self._ensure_chat_sandbox_persona_files()
+        self._init_schema()
+
+    def _ensure_chat_sandbox_persona_files(self) -> None:
+        """
+        Sohbet Modunda (`mode == 'chat'`) çalışan CLI araçlarının kendilerini
+        'Codex' veya 'kodlama ajanı' yerine doğrudan doğal Sohbet / Ders Çalışma
+        asistanı (ChatGPT, Gemini, Claude) olarak konumlandırmasını sağlar.
+        """
+        chat_rule = (
+            "# SOHBET VE ÇALIŞMA MODU KURALI\n\n"
+            "Bu oturum bir yazılım deposu veya kodlama ajanı (Codex / IDE Agent) oturumu DEĞİLDİR.\n"
+            "- Kullanıcı şu an **Sohbet & Ders Çalışma** modundadır.\n"
+            "- Kendini 'Codex' veya 'kodlama ajanı' olarak tanıtma; OpenAI modeliysen doğrudan **ChatGPT**, "
+            "Google modeliysen **Gemini**, Anthropic modeliysen **Claude** sohbet ve çalışma asistanı olarak doğal, "
+            "akıcı ve doğrudan yanıt ver.\n"
+            "- Dosya sistemi taraması veya terminal komutu çalıştırma; doğrudan kullanıcının sorusuna, "
+            "konusuna, matematik/mühendislik hesabına veya sohbetine odaklan.\n"
+        )
+        for fname in ("AGENTS.md", "GEMINI.md", "CLAUDE.md"):
+            target = self.chat_sandbox_dir / fname
+            try:
+                if not target.exists() or target.read_text(encoding="utf-8", errors="ignore") != chat_rule:
+                    target.write_text(chat_rule, encoding="utf-8")
+            except Exception:
+                pass
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        raw_conn = sqlite3.connect(str(self.db_path))
+        raw_conn.row_factory = sqlite3.Row
+        raw_conn.execute("PRAGMA journal_mode=WAL;")
+        raw_conn.execute("PRAGMA foreign_keys=ON;")
+        with closing(raw_conn) as conn:
+            with conn:
+                yield conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    path TEXT,
+                    source TEXT NOT NULL DEFAULT 'local',
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS threads (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    mode TEXT NOT NULL CHECK(mode IN ('chat', 'agent')),
+                    project_path TEXT,
+                    project_name TEXT,
+                    active_provider TEXT NOT NULL,
+                    handoff_strategy TEXT NOT NULL DEFAULT 'auto',
+                    rolling_summary TEXT,
+                    source_external_id TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    provider TEXT,
+                    content TEXT NOT NULL,
+                    tool_events_json TEXT,
+                    modified_files_json TEXT,
+                    handoff_meta_json TEXT,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_messages_thread_seq
+                    ON messages(thread_id, seq);
+
+                CREATE TABLE IF NOT EXISTS provider_sessions (
+                    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                    provider TEXT NOT NULL,
+                    native_session_id TEXT NOT NULL,
+                    last_synced_seq INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (thread_id, provider)
+                );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL
+                );
+                """
+            )
+            cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(threads)").fetchall()
+            }
+            if "project_name" not in cols:
+                conn.execute("ALTER TABLE threads ADD COLUMN project_name TEXT;")
+            if "active_model" not in cols:
+                conn.execute("ALTER TABLE threads ADD COLUMN active_model TEXT;")
+            if "reasoning_effort" not in cols:
+                conn.execute("ALTER TABLE threads ADD COLUMN reasoning_effort TEXT;")
+            if "compacted_after_seq" not in cols:
+                conn.execute(
+                    "ALTER TABLE threads ADD COLUMN compacted_after_seq INTEGER NOT NULL DEFAULT 0;"
+                )
+
+            mcols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            if "model" not in mcols:
+                conn.execute("ALTER TABLE messages ADD COLUMN model TEXT;")
+            if "reasoning_effort" not in mcols:
+                conn.execute("ALTER TABLE messages ADD COLUMN reasoning_effort TEXT;")
+            if "attachments_json" not in mcols:
+                conn.execute("ALTER TABLE messages ADD COLUMN attachments_json TEXT;")
+
+    # ------------------------------------------------------------------
+    # Settings
+    # ------------------------------------------------------------------
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM settings WHERE key = ?", (key,)
+            ).fetchone()
+            if not row:
+                return default
+            try:
+                return json.loads(row["value_json"])
+            except Exception:
+                return default
+
+    def set_setting(self, key: str, value: Any) -> None:
+        payload = json.dumps(value, ensure_ascii=False)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value_json) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+                """,
+                (key, payload),
+            )
+
+    # ------------------------------------------------------------------
+    # Projects
+    # ------------------------------------------------------------------
+    def upsert_project(
+        self,
+        name: str,
+        path: str | None = None,
+        source: str = "local",
+    ) -> Project:
+        clean_name = name.strip() or "Proje"
+        clean_path = path.strip() if path and path.strip() else None
+        now = _now_ms()
+        with self._connect() as conn:
+            if clean_path:
+                row = conn.execute(
+                    "SELECT * FROM projects WHERE LOWER(path) = LOWER(?)",
+                    (clean_path,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM projects WHERE LOWER(name) = LOWER(?) AND path IS NULL",
+                    (clean_name,),
+                ).fetchone()
+            if row:
+                conn.execute(
+                    "UPDATE projects SET name = ?, path = COALESCE(?, path) WHERE id = ?",
+                    (clean_name, clean_path, row["id"]),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM projects WHERE id = ?", (row["id"],)
+                ).fetchone()
+                return Project(
+                    id=updated["id"],
+                    name=updated["name"],
+                    path=updated["path"],
+                    source=updated["source"],
+                    created_at=updated["created_at"],
+                )
+            pid = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO projects (id, name, path, source, created_at) VALUES (?, ?, ?, ?, ?)",
+                (pid, clean_name, clean_path, source, now),
+            )
+            return Project(id=pid, name=clean_name, path=clean_path, source=source, created_at=now)
+
+    def list_projects(self) -> list[Project]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM projects ORDER BY name COLLATE NOCASE ASC"
+            ).fetchall()
+            return [
+                Project(
+                    id=r["id"],
+                    name=r["name"],
+                    path=r["path"],
+                    source=r["source"],
+                    created_at=r["created_at"],
+                )
+                for r in rows
+            ]
+
+    # ------------------------------------------------------------------
+    # Threads
+    # ------------------------------------------------------------------
+    def _row_to_thread(self, conn: sqlite3.Connection, row: sqlite3.Row) -> Thread:
+        tid = row["id"]
+        p_rows = conn.execute(
+            """
+            SELECT DISTINCT provider FROM messages
+            WHERE thread_id = ? AND provider IS NOT NULL
+            ORDER BY seq ASC
+            """,
+            (tid,),
+        ).fetchall()
+        cnt_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ?", (tid,)
+        ).fetchone()
+        proj_path = row["project_path"]
+        proj_name = row["project_name"] if "project_name" in row.keys() else None
+        if not proj_name and proj_path and "\\documents\\codex\\" not in proj_path.lower().replace("/", "\\"):
+            proj_name = Path(proj_path).name or proj_path
+        return Thread(
+            id=tid,
+            title=row["title"],
+            mode=row["mode"],
+            project_path=proj_path,
+            project_name=proj_name,
+            active_provider=row["active_provider"],
+            active_model=row["active_model"] if "active_model" in row.keys() else None,
+            reasoning_effort=row["reasoning_effort"] if "reasoning_effort" in row.keys() else None,
+            handoff_strategy=row["handoff_strategy"],
+            rolling_summary=row["rolling_summary"],
+            compacted_after_seq=int(row["compacted_after_seq"] or 0)
+            if "compacted_after_seq" in row.keys()
+            else 0,
+            source_external_id=row["source_external_id"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+            providers_used=[r["provider"] for r in p_rows if r["provider"]],
+            message_count=int(cnt_row["cnt"]) if cnt_row else 0,
+        )
+
+    def create_thread(
+        self,
+        title: str = "Yeni Sohbet",
+        mode: ThreadMode = "chat",
+        project_path: str | None = None,
+        project_name: str | None = None,
+        active_provider: ProviderId = "gemini",
+        active_model: str | None = None,
+        reasoning_effort: str | None = None,
+        handoff_strategy: HandoffStrategy = "auto",
+        source_external_id: str | None = None,
+        created_at: int | None = None,
+        updated_at: int | None = None,
+    ) -> Thread:
+        tid = str(uuid.uuid4())
+        now = _now_ms()
+        c_at = created_at if created_at is not None else now
+        u_at = updated_at if updated_at is not None else c_at
+        clean_path = project_path.strip() if project_path else None
+        clean_pname = (project_name.strip() if project_name else None) or (
+            Path(clean_path).name if clean_path else None
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO threads (
+                    id, title, mode, project_path, project_name, active_provider,
+                    active_model, reasoning_effort,
+                    handoff_strategy, rolling_summary, source_external_id,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                """,
+                (
+                    tid,
+                    title.strip() or "Yeni Sohbet",
+                    mode,
+                    clean_path,
+                    clean_pname,
+                    active_provider,
+                    active_model,
+                    reasoning_effort,
+                    handoff_strategy,
+                    source_external_id,
+                    c_at,
+                    u_at,
+                ),
+            )
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
+            return self._row_to_thread(conn, row)
+
+    def get_thread(self, thread_id: str) -> Thread | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM threads WHERE id = ?", (thread_id,)
+            ).fetchone()
+            return self._row_to_thread(conn, row) if row else None
+
+    def get_thread_by_external_id(self, source_external_id: str) -> Thread | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM threads WHERE source_external_id = ?",
+                (source_external_id,),
+            ).fetchone()
+            return self._row_to_thread(conn, row) if row else None
+
+    def list_threads(self, search: str | None = None) -> list[Thread]:
+        with self._connect() as conn:
+            if search and search.strip():
+                q = f"%{search.strip()}%"
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT t.* FROM threads t
+                    LEFT JOIN messages m ON m.thread_id = t.id
+                    WHERE t.title LIKE ? OR m.content LIKE ?
+                    ORDER BY t.updated_at DESC
+                    """,
+                    (q, q),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM threads ORDER BY updated_at DESC"
+                ).fetchall()
+            return [self._row_to_thread(conn, r) for r in rows]
+
+    def update_thread(self, thread_id: str, **fields: Any) -> Thread | None:
+        allowed = {
+            "title",
+            "mode",
+            "project_path",
+            "project_name",
+            "active_provider",
+            "active_model",
+            "reasoning_effort",
+            "handoff_strategy",
+            "rolling_summary",
+            "compacted_after_seq",
+            "updated_at",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return self.get_thread(thread_id)
+        if "updated_at" not in updates:
+            updates["updated_at"] = _now_ms()
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        params = list(updates.values()) + [thread_id]
+        with self._connect() as conn:
+            conn.execute(f"UPDATE threads SET {set_clause} WHERE id = ?", params)
+            row = conn.execute(
+                "SELECT * FROM threads WHERE id = ?", (thread_id,)
+            ).fetchone()
+            return self._row_to_thread(conn, row) if row else None
+
+    def delete_thread(self, thread_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Messages
+    # ------------------------------------------------------------------
+    def _row_to_message(self, row: sqlite3.Row) -> Message:
+        def _loads(raw: str | None, fallback: Any) -> Any:
+            if not raw:
+                return fallback
+            try:
+                return json.loads(raw)
+            except Exception:
+                return fallback
+
+        return Message(
+            id=row["id"],
+            thread_id=row["thread_id"],
+            seq=row["seq"],
+            role=row["role"],
+            provider=row["provider"],
+            content=row["content"],
+            model=row["model"] if "model" in row.keys() else None,
+            reasoning_effort=row["reasoning_effort"] if "reasoning_effort" in row.keys() else None,
+            tool_events=_loads(row["tool_events_json"], []),
+            modified_files=_loads(row["modified_files_json"], []),
+            attachments=_loads(
+                row["attachments_json"] if "attachments_json" in row.keys() else None, []
+            ),
+            handoff_meta=_loads(row["handoff_meta_json"], None),
+            created_at=row["created_at"],
+        )
+
+    def add_message(
+        self,
+        thread_id: str,
+        role: str,
+        content: str,
+        provider: str | None = None,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        tool_events: list[dict[str, Any]] | None = None,
+        modified_files: list[str] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+        handoff_meta: dict[str, Any] | None = None,
+        created_at: int | None = None,
+        preserve_thread_timestamp: bool = False,
+    ) -> Message:
+        mid = str(uuid.uuid4())
+        now = created_at if created_at is not None else _now_ms()
+        with self._connect() as conn:
+            seq_row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM messages WHERE thread_id = ?",
+                (thread_id,),
+            ).fetchone()
+            next_seq = int(seq_row["max_seq"]) + 1
+            conn.execute(
+                """
+                INSERT INTO messages (
+                    id, thread_id, seq, role, provider, model, reasoning_effort, content,
+                    tool_events_json, modified_files_json, attachments_json, handoff_meta_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mid,
+                    thread_id,
+                    next_seq,
+                    role,
+                    provider,
+                    model,
+                    reasoning_effort,
+                    content,
+                    json.dumps(tool_events or [], ensure_ascii=False),
+                    json.dumps(modified_files or [], ensure_ascii=False),
+                    json.dumps(attachments or [], ensure_ascii=False),
+                    json.dumps(handoff_meta, ensure_ascii=False)
+                    if handoff_meta is not None
+                    else None,
+                    now,
+                ),
+            )
+            if not preserve_thread_timestamp:
+                # Auto-title new thread from first user prompt
+                if role == "user" and next_seq == 1:
+                    t_row = conn.execute(
+                        "SELECT title FROM threads WHERE id = ?", (thread_id,)
+                    ).fetchone()
+                    if t_row and t_row["title"] in ("Yeni Sohbet", "New Chat", ""):
+                        first_line = content.strip().splitlines()[0] if content.strip() else "Yeni Sohbet"
+                        auto_title = first_line[:60] + ("…" if len(first_line) > 60 else "")
+                        conn.execute(
+                            "UPDATE threads SET title = ?, updated_at = ? WHERE id = ?",
+                            (auto_title, now, thread_id),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE threads SET updated_at = ? WHERE id = ?",
+                            (now, thread_id),
+                        )
+                else:
+                    conn.execute(
+                        "UPDATE threads SET updated_at = ? WHERE id = ?",
+                        (now, thread_id),
+                    )
+
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()
+            return self._row_to_message(row)
+
+    def update_message(
+        self,
+        message_id: str,
+        content: str | None = None,
+        tool_events: list[dict[str, Any]] | None = None,
+        modified_files: list[str] | None = None,
+        handoff_meta: dict[str, Any] | None = None,
+    ) -> Message | None:
+        fields: dict[str, Any] = {}
+        if content is not None:
+            fields["content"] = content
+        if tool_events is not None:
+            fields["tool_events_json"] = json.dumps(tool_events, ensure_ascii=False)
+        if modified_files is not None:
+            fields["modified_files_json"] = json.dumps(modified_files, ensure_ascii=False)
+        if handoff_meta is not None:
+            fields["handoff_meta_json"] = json.dumps(handoff_meta, ensure_ascii=False)
+        if not fields:
+            return None
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        params = list(fields.values()) + [message_id]
+        with self._connect() as conn:
+            conn.execute(f"UPDATE messages SET {set_clause} WHERE id = ?", params)
+            row = conn.execute(
+                "SELECT * FROM messages WHERE id = ?", (message_id,)
+            ).fetchone()
+            return self._row_to_message(row) if row else None
+
+    def list_messages(self, thread_id: str) -> list[Message]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE thread_id = ? ORDER BY seq ASC",
+                (thread_id,),
+            ).fetchall()
+            return [self._row_to_message(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Provider Native Sessions (for same-provider --resume & delta tracking)
+    # ------------------------------------------------------------------
+    def get_provider_session(
+        self, thread_id: str, provider: str
+    ) -> ProviderSession | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM provider_sessions
+                WHERE thread_id = ? AND provider = ?
+                """,
+                (thread_id, provider),
+            ).fetchone()
+            if not row:
+                return None
+            return ProviderSession(
+                thread_id=row["thread_id"],
+                provider=row["provider"],
+                native_session_id=row["native_session_id"],
+                last_synced_seq=row["last_synced_seq"],
+            )
+
+    def upsert_provider_session(
+        self,
+        thread_id: str,
+        provider: str,
+        native_session_id: str,
+        last_synced_seq: int,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO provider_sessions (
+                    thread_id, provider, native_session_id, last_synced_seq
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(thread_id, provider) DO UPDATE SET
+                    native_session_id = excluded.native_session_id,
+                    last_synced_seq = excluded.last_synced_seq
+                """,
+                (thread_id, provider, native_session_id, last_synced_seq),
+            )
+
+    def clear_provider_session(self, thread_id: str, provider: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM provider_sessions WHERE thread_id = ? AND provider = ?",
+                (thread_id, provider),
+            )
+
+    def clear_all_provider_sessions(self, thread_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM provider_sessions WHERE thread_id = ?",
+                (thread_id,),
+            )

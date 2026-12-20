@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b0f19" />
+  <title>AI Agent Hub — Gemini • Claude • GPT (Codex)</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="stylesheet" href="/styles.css?v=20261220e" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- LEFT SIDEBAR -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <img src="/icon.svg" alt="Hub" class="brand-icon" />
+          <span>AI Hub</span>
+        </div>
+        <div style="display:flex;gap:5px;">
+          <button id="btnNewChat" class="btn btn-primary btn-sm" title="Yeni Genel Sohbet (ChatGPT / Gemini / Claude)">
+            + Sohbet
+          </button>
+          <button id="btnNewProject" class="btn btn-sm" title="Yeni Proje Klasörü Bağla (Agent Modu)">
+            + Proje
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-controls">
+        <div class="tab-bar">
+          <button id="tabChats" class="tab-btn active">💬 Sohbetler</button>
+          <button id="tabProjects" class="tab-btn">📂 Projeler (Agent)</button>
+        </div>
+
+        <div class="sync-bar">
+          <button id="btnSyncLocal" class="btn btn-sm" title="Bilgisayardaki Codex, T3 Code, Gemini ve Claude geçmişlerini otomatik getir">
+            🔄 Yerel Senkronize
+          </button>
+          <button id="btnOpenWebImport" class="btn btn-sm" title="ChatGPT veya Claude.ai Web veri dışa aktarımını (.zip / .json) yükle">
+            📥 Web Yedeği
+          </button>
+        </div>
+
+        <input
+          id="searchInput"
+          type="text"
+          class="search-input"
+          placeholder="Proje, sohbet veya içerik ara..."
+        />
+      </div>
+
+      <div id="threadList" class="thread-list"></div>
+
+      <div class="sidebar-footer">
+        <div id="healthStrip" class="health-strip" title="CLI Kurulum ve Oturum Durumunu Gör">
+          <div id="healthDots" class="health-dots">
+            <span class="dot-item"><span class="status-dot"></span>Gemini</span>
+            <span class="dot-item"><span class="status-dot"></span>Claude</span>
+            <span class="dot-item"><span class="status-dot"></span>GPT</span>
+          </div>
+          <span style="font-size:11px;color:var(--text-muted)">Ayarlar ⚙</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN AREA -->
+    <main class="main-area">
+      <!-- TOP BAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btnToggleSidebar" class="btn btn-sm" title="Kenar Çubuğunu Aç/Kapat">☰</button>
+          <div id="activeThreadTitle" class="active-thread-title" title="Başlığı düzenlemek için tıklayın">
+            AI Agent Hub
+          </div>
+        </div>
+
+        <div id="threadControls" class="topbar-right">
+          <!-- Update Available Button (auto-shown when newer version on GitHub) -->
+          <button id="btnUpdateBanner" class="btn btn-sm update-banner-btn hidden" title="Yeni sürüm mevcut! Tek tıkla güncelle (sohbet geçmişiniz korunur)">
+            ⬆ Güncelle
+          </button>
+
+          <!-- Context Mode Indicator -->
+          <span id="modeStatusBadge" class="folder-chip" style="cursor:default;">
+            💬 Sohbet Modu
+          </span>
+
+          <!-- Folder Selector (visible in Project/Agent Mode) -->
+          <button id="btnPickFolder" class="folder-chip empty hidden" title="Proje Çalışma Klasörünü Seç / Değiştir">
+            📁 Klasör Seç...
+          </button>
+
+          <!-- Compact Button -->
+          <button id="btnCompactThread" class="btn btn-sm" title="Sohbeti özetleyip bağlamı sıkıştır (/compact) — token tasarrufu ve temiz oturum">
+            🗜️ /compact
+          </button>
+
+          <!-- Rolling Summary Button -->
+          <button id="btnSummaryModal" class="btn btn-sm" title="Devir Özeti Görüntüle / Oluştur">
+            🧠 Bağlam Özeti
+          </button>
+
+          <!-- Diff Drawer Button (visible in Project/Agent Mode) -->
+          <button id="btnToggleDiff" class="btn btn-sm hidden" title="Değişen Dosyalar ve Kod Farkları (Diff)">
+            ± Diff <span id="diffCountBadge" class="mode-tag">0</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- WORKSPACE BODY -->
+      <div class="workspace-body">
+        <section class="chat-column">
+          <div id="messagesScroll" class="messages-scroll">
+            <div id="messagesInner" class="messages-inner"></div>
+          </div>
+
+          <!-- COMPOSER + QUOTA PANEL -->
+          <footer id="composerWrap" class="composer-wrap">
+            <div class="composer-layout">
+              <div class="composer-inner">
+                <div class="composer-toolbar">
+                  <div class="provider-selector">
+                    <button id="provBtnGemini" data-provider="gemini" class="provider-btn active gemini">
+                      ✦ Gemini
+                    </button>
+                    <button id="provBtnClaude" data-provider="claude" class="provider-btn claude">
+                      ◈ Claude
+                    </button>
+                    <button id="provBtnCodex" data-provider="codex" class="provider-btn codex">
+                      ◉ ChatGPT
+                    </button>
+                  </div>
+
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <select id="modelSelect" class="handoff-select" title="Kullanılacak alt modeli seçin"></select>
+                    <select id="effortSelect" class="handoff-select" title="Düşünme / Akıl Yürütme Seviyesi"></select>
+                    <select id="handoffSelect" class="handoff-select" title="Başka bir AI'a geçtiğinizde önceki konuşmanın nasıl devredileceğini belirler">
+                      <option value="auto">Geçiş: Otomatik</option>
+                      <option value="smart">Geçiş: Akıllı Özet</option>
+                      <option value="full">Geçiş: Tam Geçmiş</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="plugin-toolbar">
+                  <span style="font-size:11.5px;color:var(--text-muted);font-weight:600;">Eklentiler:</span>
+                  <button data-plugin="raw" class="plugin-pill active" title="Dosyaları dönüştürmeden ham haliyle gönder">
+                    📄 Ham Dosya
+                  </button>
+                  <button data-plugin="markitdown" class="plugin-pill" title="PDF, PPTX, DOCX, Excel ve ZIP dosyalarını hızlıca .md dosyasına çevirip token tasarrufu yap">
+                    ⚡ MarkItDown (.md)
+                  </button>
+                  <button data-plugin="docling" class="plugin-pill" title="Akademik PDF, tablo ve formüllü belgeleri yüksek doğrulukla .md dosyasına çevir">
+                    🔬 Docling (.md)
+                  </button>
+                  <span id="pluginStatusHint" class="plugin-hint"></span>
+                </div>
+
+                <div id="switchNotice" class="switch-notice hidden"></div>
+
+                <!-- Pending Attachments Chips -->
+                <div id="attachmentStrip" class="attachment-strip hidden"></div>
+
+                <div class="composer-box">
+                  <input id="fileUploadInput" type="file" multiple class="hidden" />
+                  <button id="btnAttachFile" class="attach-btn" title="Dosya veya görsel ekle (PDF, PNG/JPG, PPTX, DOCX, Excel, ZIP, Kod... veya Ctrl+V ile yapıştır)">
+                    📎
+                  </button>
+                  <textarea
+                    id="promptInput"
+                    class="composer-textarea"
+                    rows="1"
+                    placeholder="Mesajınızı yazın veya dosya/görsel sürükleyip bırakın..."
+                  ></textarea>
+                  <button id="btnSend" class="btn btn-primary">Gönder ↵</button>
+                  <button id="btnStop" class="btn btn-danger hidden">■ Durdur</button>
+                </div>
+              </div>
+
+              <!-- BOTTOM-RIGHT LIVE QUOTA WIDGET -->
+              <aside id="quotaPanel" class="quota-panel" title="5 Saatlik ve Haftalık Kalan Kullanım Kotaları">
+                <div class="quota-panel-header">
+                  <span>📊 Kalan Kullanım Kotaları</span>
+                  <button id="btnRefreshQuotas" class="quota-refresh-btn" title="Kotaları Şimdi Yenile">↻</button>
+                </div>
+                <div id="quotaRows" class="quota-rows">
+                  <div style="font-size:11.5px;color:var(--text-muted);padding:6px 2px;">Kotalar yükleniyor...</div>
+                </div>
+              </aside>
+            </div>
+          </footer>
+        </section>
+
+        <!-- RIGHT LIVE DIFF DRAWER -->
+        <aside id="diffDrawer" class="diff-drawer hidden">
+          <div class="diff-header">
+            <div style="font-weight:700;font-size:13.5px;">
+              Değişen Dosyalar &amp; Diff
+              <div id="diffEngineLabel" style="font-size:11px;font-weight:400;color:var(--text-muted)"></div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button id="btnRefreshDiff" class="btn btn-sm" title="Yenile">↻</button>
+              <button id="btnResetBaseline" class="btn btn-sm" title="Mevcut dosya durumunu yeni başlangıç noktası yap">Baz Al</button>
+              <button id="btnCloseDiff" class="btn btn-sm">✕</button>
+            </div>
+          </div>
+          <div id="diffFilesList" class="diff-files-list"></div>
+          <div id="diffContent" class="diff-content"></div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- MODAL 1: CLI HEALTH & SETTINGS -->
+  <div id="healthModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>Yerel CLI Durumu ve Abonelik Bağlantıları</span>
+        <button id="btnCloseHealth" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:12.5px;color:var(--text-secondary);">
+          Bu uygulama API anahtarı harcamaz; yalnızca o an seçtiğiniz AI'ın yerel CLI aracını çalıştırır. Seçili olmayan AI'lar arka planda <b>0 token</b> tüketir.
+        </div>
+        <div id="healthCardsContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+
+        <!-- AUTO-UPDATE SECTION -->
+        <div class="update-settings-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-weight:700;font-size:13px;">🔄 Uygulama Güncelleme (GitHub)</span>
+            <span id="updateVersionBadge" class="mode-tag">v1.0.0</span>
+          </div>
+          <div id="updateStatusText" style="font-size:12px;color:var(--text-secondary);">
+            Sohbet geçmişiniz (<code>data/</code>) korunarak tek tıkla en son sürüme güncellenir.
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <input id="updateRepoInput" type="text" class="search-input" style="flex:1;min-width:170px;font-size:12px;padding:5px 8px;" placeholder="eemiraksoy/ai-agent-hub" />
+            <input id="updateTokenInput" type="password" class="search-input" style="flex:1;min-width:150px;font-size:12px;padding:5px 8px;" placeholder="GitHub Token (sadece gizli repo için)" />
+            <button id="btnSaveUpdateConfig" class="btn btn-sm">Kaydet</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px;">
+            <button id="btnCheckUpdate" class="btn btn-sm">🔍 Güncellemeyi Kontrol Et</button>
+            <button id="btnApplyUpdate" class="btn btn-sm btn-primary hidden">⬆ Şimdi Güncelle</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnRescanHealth" class="btn btn-primary">↻ Yeniden Tara</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: FOLDER PICKER FOR AGENT MODE -->
+  <div id="folderModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>Agent Çalışma Klasörünü Seçin</span>
+        <button id="btnCloseFolder" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="folderShortcuts" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+        <div style="display:flex;gap:6px;">
+          <input id="folderCurrentInput" type="text" class="search-input" style="flex:1;" />
+          <button id="btnGoFolderInput" class="btn btn-sm">Git</button>
+          <button id="btnUpFolder" class="btn btn-sm">↑ Üst</button>
+        </div>
+        <div id="folderDirList" class="dir-list"></div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input id="newFolderNameInput" type="text" class="search-input" placeholder="Yeni klasör oluştur (örn: yeni-proje)" />
+          <button id="btnCreateSubfolder" class="btn btn-sm">+ Oluştur</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnCancelFolder" class="btn">İptal</button>
+        <button id="btnConfirmFolder" class="btn btn-primary">Bu Klasörü Seç</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: ROLLING SUMMARY VIEWER / GENERATOR -->
+  <div id="summaryModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>🧠 Akıllı Bağlam Devir Özeti</span>
+        <button id="btnCloseSummary" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:12.5px;color:var(--text-secondary);">
+          Uzun bir sohbette başka bir AI'a geçtiğinizde, <b>Akıllı Bağlam Devri</b> bu özeti + son 3 mesajı + değişen dosyaları göndererek yeni modelin kotasını korur.
+        </div>
+        <textarea id="summaryTextarea" class="search-input" rows="10" style="font-family:inherit;resize:vertical;" placeholder="Henüz kayıtlı özel özet yok (model geçişinde otomatik yerel sıkıştırma uygulanır)."></textarea>
+      </div>
+      <div class="modal-footer">
+        <button id="btnGenerateLocalSummary" class="btn">⚡ Yerel Özet Çıkar (0 Token)</button>
+        <button id="btnGenerateAiSummary" class="btn">✨ Seçili AI ile Özetle</button>
+        <button id="btnSaveSummary" class="btn btn-primary">Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: WEB EXPORT (.ZIP / .JSON) IMPORTER -->
+  <div id="webImportModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>📥 ChatGPT &amp; Claude Web Sohbetlerini İçe Aktar</span>
+        <button id="btnCloseWebImport" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">
+          Tarayıcıda (<b>chatgpt.com</b> veya <b>claude.ai</b>) yaptığınız bulut sohbetlerini ve projeleri de tek seferde buraya getirebilirsiniz:
+          <ul style="margin:6px 0 10px;padding-left:20px;">
+            <li><b>ChatGPT:</b> chatgpt.com → Ayarlar → Veri Kontrolleri → Verileri Dışa Aktar (<code>.zip</code> veya <code>conversations.json</code>)</li>
+            <li><b>Google Gemini:</b> takeout.google.com → Gemini Uygulamaları Etkinliği → JSON formatında indir (<code>.zip</code> veya <code>MyActivity.json</code>)</li>
+            <li><b>Claude.ai:</b> Ayarlar → Hesap → Verileri Dışa Aktar (<code>.zip</code> veya <code>conversations.json</code>)</li>
+          </ul>
+        </div>
+        <input id="archiveFileInput" type="file" accept=".zip,.json" class="search-input" />
+        <div id="webImportStatus" style="font-size:12.5px;color:#93c5fd;"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnUploadArchive" class="btn btn-primary">İçe Aktar ve Birleştir</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 5: MARKDOWN PREVIEW (MARKITDOWN / DOCLING) -->
+  <div id="mdPreviewModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:780px;">
+      <div class="modal-header">
+        <span id="mdPreviewTitle">📄 Dönüştürülen Markdown (.md) Önizleme</span>
+        <button id="btnCloseMdPreview" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <pre id="mdPreviewBody" style="margin:0;white-space:pre-wrap;font-family:Consolas,monospace;font-size:12px;color:#e2e8f0;background:var(--bg-root);padding:12px;border-radius:8px;border:1px solid var(--border);max-height:60vh;overflow:auto;"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- DRAG & DROP OVERLAY -->
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-overlay-box">
+      <div style="font-size:32px;margin-bottom:6px;">📎</div>
+      <div style="font-size:16px;font-weight:700;">Dosyaları Buraya Bırakın</div>
+      <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">
+        PDF • Görsel (PNG/JPG) • PPTX • DOCX • Excel • ZIP • Kod Dosyaları
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js?v=20261220e"></script>
+</body>
+</html>

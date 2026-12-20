@@ -1,0 +1,58 @@
+AI AGENT HUB — KURULUM VE KULLANIM REHBERI
+==========================================
+Tek bir yerel arayuzden kendi aboneliklerinizle Gemini, Claude ve GPT (ChatGPT / Codex) kullanmanizi,
+ayni sohbet icinde model degistirmenizi, /compact ile baglami sikistirmanizi ve
+MarkItDown / Docling ile PDF/PPTX/Word dosyalarini .md olarak gondermenizi saglar.
+
+* Hicbir API anahtari gerektirmez; yalnizca bilgisayarinizda giris yaptiginiz yerel CLI araclari calisir.
+* Secili olmayan AI'lar arka planda 0 token tuketir.
+
+------------------------------------------
+ADIM 1: PYTHON KURULUMU
+------------------------------------------
+Bilgisayarinizda Python 3.11 veya uzeri kurulu olmalidir.
+Kurulu degilse https://www.python.org/downloads/ adresinden indirip kurarken
+"Add Python to PATH" secenegini mutlaka isaretleyin.
+
+------------------------------------------
+ADIM 2: PAKET KURULUMU (1 KEZ)
+------------------------------------------
+Klasordeki "Kurulum.bat" dosyasina cift tiklayin.
+- Zorunlu temel paketi (aiohttp) otomatik kurar.
+- Isterseniz PDF/PPTX/Word -> .md donusturme icin MarkItDown ve Docling eklentilerini de kurar.
+
+------------------------------------------
+ADIM 3: KENDI AI HESAPLARINIZLA GIRIS
+------------------------------------------
+Kullanmak istediginiz AI'larin yerel CLI araclarinin bilgisayarinizda kurulu ve
+kendi hesabinizla giris yapilmis olmasi gerekir:
+
+1) GPT (ChatGPT / Codex):
+   Codex Desktop veya Codex CLI kurulu ve ChatGPT hesabinizla giris yapilmis olmali.
+
+2) Gemini (ve Google uzerinden Claude):
+   Google Antigravity (agy) veya Gemini CLI kurulu ve Google hesabinizla giris yapilmis olmali.
+
+3) Claude (Kendi Anthropic aboneliginiz varsa):
+   PowerShell'de su komutu calistirin:
+       irm https://claude.ai/install.ps1 | iex
+   Kurulum bitince PowerShell'e "claude" yazip kendi hesabinizla giris yapin.
+   (Ayri Claude aboneliginiz yoksa ama Antigravity kullaniyorsaniz Claude otomatik olarak
+    Antigravity koprusu uzerinden calisir.)
+
+------------------------------------------
+ADIM 4: BASLATMA VE DURDURMA
+------------------------------------------
+- Baslatmak icin: "Baslat.bat" dosyasina cift tiklayin (tarayicida http://localhost:3090 acilir).
+- Durdurmak icin: "Durdur.bat" dosyasina cift tiklayin.
+- Ilk acilista sol alttaki "Ayarlar -> Yeniden Tara" ile hesaplarinizin yesil yandigini gorebilirsiniz.
+- "Yerel Senkronize" butonuyla bilgisayarinizdaki eski sohbet/projeleri otomatik getirebilirsiniz.
+
+------------------------------------------
+IPUCLARI
+------------------------------------------
+- /compact : Sohbet uzadiginda mesaj kutusuna "/compact" yazip gondererek (veya ustteki /compact
+  butonuna basarak) gecmisi ozetleyip temiz bir oturumla dusuk token tuketimiyle devam edebilirsiniz.
+  Odak belirtmek icin: "/compact sadece son devre parametrelerini koru"
+- Dosya Ekleme: PDF, gorsel (Ctrl+V dahil), PPTX, DOCX, Excel, ZIP surukleyip birakabilir;
+  MarkItDown veya Docling secerek token tasarrufu icin .md olarak gonderebilirsiniz.

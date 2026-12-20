@@ -1,0 +1,9 @@
+# AI Agent Hub - Zorunlu temel paket
+aiohttp>=3.9.0
+
+# Belge -> Markdown (.md) donusturme eklentileri (MarkItDown & Docling)
+markitdown
+docling
+python-pptx
+python-docx
+openpyxl

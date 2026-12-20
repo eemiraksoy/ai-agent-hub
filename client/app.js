@@ -1,0 +1,2057 @@
+const PROVIDER_META_CHAT = {
+  gemini: { label: "Gemini", short: "G", icon: "✦" },
+  claude: { label: "Claude", short: "C", icon: "◈" },
+  codex: { label: "ChatGPT", short: "GPT", icon: "◉" },
+};
+
+const PROVIDER_META_AGENT = {
+  gemini: { label: "Gemini Agent", short: "G", icon: "⚡" },
+  claude: { label: "Claude Agent", short: "C", icon: "⚡" },
+  codex: { label: "Codex Agent", short: "Codex", icon: "⚡" },
+};
+
+const EFFORT_LABELS = {
+  low: "🧠 Düşük (Hızlı)",
+  medium: "🧠 Orta (Dengeli)",
+  high: "🧠 Yüksek (Derin)",
+  xhigh: "🧠 Çok Yüksek (XHigh)",
+  max: "🧠 Maksimum (Max)",
+  ultra: "🧠 Ultra",
+  persistent: "🧠 Kesintisiz",
+};
+
+const STRATEGY_LABELS = {
+  full: "Tam Geçmiş Aktarımı",
+  smart: "Akıllı Bağlam Devri (Özet + Son 3 + Dosyalar)",
+  delta_full: "Delta Aktarımı (Sadece Aradaki Fark Mesajları)",
+  delta_smart: "Akıllı Delta Aktarımı (Sıkıştırılmış Fark + Son Mesajlar)",
+  compacted: "Sıkıştırılmış Bağlam (/compact • Temiz Oturum)",
+  native_resume: "Yerel Oturum (--resume • 0 Ek Geçmiş Tokenı)",
+};
+
+function getProviderMeta(provider, mode = "chat") {
+  const table = mode === "agent" ? PROVIDER_META_AGENT : PROVIDER_META_CHAT;
+  return table[provider] || { label: provider || "AI", short: provider || "AI", icon: "✦" };
+}
+
+const state = {
+  sidebarView: "chats", // "chats" | "projects"
+  threads: [],
+  projects: [],
+  collapsedProjects: new Set(),
+  activeThread: null,
+  messages: [],
+  activeThreadIds: new Set(),
+  selectedProvider: "gemini",
+  selectedModel: null,
+  selectedEffort: null,
+  providerPrefs: {}, // provider -> { model, effort }
+  catalogs: {}, // provider -> { default_model, default_effort, models: [...] }
+  selectedMode: "chat", // "chat" when in Sohbetler, "agent" when in Projeler
+  selectedStrategy: "auto",
+  selectedProjectPath: null,
+  selectedProjectName: null,
+  folderPickerIntent: "bind", // "bind" | "new_project"
+  providersHealth: [],
+  quotas: null,
+  activePlugin: "raw", // "raw" | "markitdown" | "docling"
+  pendingAttachments: [],
+  diffOpen: false,
+  folderBrowserCurrent: "",
+  ws: null,
+};
+
+// ------------------------------------------------------------------
+// Helpers & Safe Markdown Renderer
+// ------------------------------------------------------------------
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function formatTime(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  return sameDay
+    ? d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString("tr-TR", { day: "2-digit", month: "short" });
+}
+
+function renderMarkdown(raw) {
+  if (!raw) return "";
+  const codeBlocks = [];
+  let text = String(raw).replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
+    const idx = codeBlocks.length;
+    const cleanLang = escapeHtml(lang || "kod");
+    const escapedCode = escapeHtml(code.replace(/\n$/, ""));
+    codeBlocks.push(
+      `<div class="code-block-wrap">` +
+        `<div class="code-block-header"><span>${cleanLang}</span>` +
+        `<button class="btn btn-sm copy-code-btn" data-code="${encodeURIComponent(code)}">Kopyala</button></div>` +
+        `<pre><code>${escapedCode}</code></pre></div>`
+    );
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+
+  text = escapeHtml(text);
+  text = text.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
+  text = text.replace(/^####\s+(.+)$/gm, "<h4>$1</h4>");
+  text = text.replace(/^###\s+(.+)$/gm, "<h3>$1</h3>");
+  text = text.replace(/^##\s+(.+)$/gm, "<h2>$1</h2>");
+  text = text.replace(/^#\s+(.+)$/gm, "<h1>$1</h1>");
+  text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+
+  const lines = text.split("\n");
+  const out = [];
+  let inList = false;
+
+  for (const ln of lines) {
+    const trimmed = ln.trim();
+    const bulletMatch = trimmed.match(/^[-*]\s+(.+)$/);
+    if (bulletMatch) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${bulletMatch[1]}</li>`);
+      continue;
+    }
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+    if (!trimmed) {
+      out.push("");
+    } else if (/^<(h[1-4]|div|ul|li)/.test(trimmed) || /^@@CODEBLOCK_\d+@@$/.test(trimmed)) {
+      out.push(trimmed);
+    } else {
+      out.push(`<p>${ln}</p>`);
+    }
+  }
+  if (inList) out.push("</ul>");
+
+  let html = out.filter((x) => x !== "").join("\n");
+  codeBlocks.forEach((block, idx) => {
+    html = html.replace(`@@CODEBLOCK_${idx}@@`, block);
+  });
+  return html;
+}
+
+async function apiFetch(url, options = {}) {
+  const opts = { ...options };
+  if (opts.body && typeof opts.body === "object") {
+    opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    opts.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+// ------------------------------------------------------------------
+// Model & Effort Catalog State Helpers
+// ------------------------------------------------------------------
+function syncModelAndEffortForProvider(provider, preferredModel = null, preferredEffort = null) {
+  const cat = state.catalogs[provider];
+  if (!cat || !cat.models || !cat.models.length) {
+    state.selectedModel = preferredModel || null;
+    state.selectedEffort = preferredEffort || null;
+    return;
+  }
+
+  const saved = state.providerPrefs[provider] || {};
+  const candidateModel = preferredModel || saved.model || cat.default_model || cat.models[0].id;
+  const modelObj = cat.models.find((m) => m.id === candidateModel) || cat.models[0];
+  state.selectedModel = modelObj.id;
+
+  const efforts = modelObj.efforts || [];
+  if (!efforts.length) {
+    state.selectedEffort = null;
+  } else {
+    const candidateEffort = preferredEffort || saved.effort || modelObj.default_effort || cat.default_effort;
+    state.selectedEffort = efforts.includes(candidateEffort) ? candidateEffort : efforts[0];
+  }
+  state.providerPrefs[provider] = {
+    model: state.selectedModel,
+    effort: state.selectedEffort,
+  };
+}
+
+function getModelDisplayLabel(provider, modelId) {
+  if (!modelId) return "";
+  const cat = state.catalogs[provider];
+  const found = cat?.models?.find((m) => m.id === modelId);
+  return found ? found.label : modelId;
+}
+
+// ------------------------------------------------------------------
+// WebSocket Real-time Connection
+// ------------------------------------------------------------------
+function connectWebSocket() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  state.ws = ws;
+
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      handleWsEvent(msg);
+    } catch (_e) {
+      // ignore malformed
+    }
+  };
+
+  ws.onclose = () => {
+    setTimeout(connectWebSocket, 2000);
+  };
+}
+
+function handleWsEvent(ev) {
+  if (ev.type === "connected") {
+    state.activeThreadIds = new Set(ev.active_thread_ids || []);
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "turn_started") {
+    state.activeThreadIds.add(ev.thread.id);
+    upsertThreadInList(ev.thread);
+    if (state.activeThread && state.activeThread.id === ev.thread.id) {
+      state.activeThread = ev.thread;
+      if (!state.messages.find((m) => m.id === ev.user_message.id)) {
+        state.messages.push(ev.user_message);
+      }
+      if (!state.messages.find((m) => m.id === ev.assistant_message.id)) {
+        state.messages.push(ev.assistant_message);
+      }
+      renderMessages(true);
+      renderTopbar();
+    }
+    renderSidebarList();
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "message_delta") {
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      const target = state.messages.find((m) => m.id === ev.message_id);
+      if (target) {
+        target.content = (target.content || "") + ev.delta;
+        updateStreamingMessageDom(target);
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "tool_event") {
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      const target = state.messages.find((m) => m.id === ev.message_id);
+      if (target) {
+        target.tool_events = target.tool_events || [];
+        target.tool_events.push(ev.tool);
+        renderMessages(true);
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "thread_compacted") {
+    if (ev.thread) {
+      upsertThreadInList(ev.thread);
+    }
+    if (state.activeThread && ev.thread && state.activeThread.id === ev.thread.id) {
+      state.activeThread = ev.thread;
+      if (ev.system_message && !state.messages.find((m) => m.id === ev.system_message.id)) {
+        state.messages.push(ev.system_message);
+      }
+      renderMessages(true);
+      renderTopbar();
+      updateSwitchNotice();
+    }
+    renderSidebarList();
+    return;
+  }
+
+  if (ev.type === "turn_completed") {
+    state.activeThreadIds.delete(ev.thread_id);
+    if (ev.thread) {
+      upsertThreadInList(ev.thread);
+    }
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      if (ev.thread) state.activeThread = ev.thread;
+      if (ev.message) {
+        const idx = state.messages.findIndex((m) => m.id === ev.message.id);
+        if (idx >= 0) state.messages[idx] = ev.message;
+        else state.messages.push(ev.message);
+      }
+      renderMessages(true);
+      renderTopbar();
+      updateSwitchNotice();
+      loadQuotas(true);
+      if (state.activeThread.mode === "agent") {
+        refreshDiff();
+      }
+    }
+    renderSidebarList();
+    updateRunningUi();
+  }
+}
+
+function upsertThreadInList(thread) {
+  const idx = state.threads.findIndex((t) => t.id === thread.id);
+  if (idx >= 0) state.threads.splice(idx, 1);
+  state.threads.unshift(thread);
+}
+
+// ------------------------------------------------------------------
+// Data Loading
+// ------------------------------------------------------------------
+async function loadHealth() {
+  const data = await apiFetch("/api/providers/health");
+  state.providersHealth = data.providers || [];
+  if (data.catalogs) {
+    state.catalogs = data.catalogs;
+  } else {
+    for (const p of state.providersHealth) {
+      if (p.catalog) state.catalogs[p.provider] = p.catalog;
+    }
+  }
+  syncModelAndEffortForProvider(
+    state.selectedProvider,
+    state.selectedModel,
+    state.selectedEffort
+  );
+  renderHealthStrip();
+}
+
+function formatResetTime(isoStr, isWeekly = false) {
+  if (!isoStr) return "—";
+  const target = new Date(isoStr);
+  if (Number.isNaN(target.getTime())) return "—";
+  const diffMs = target.getTime() - Date.now();
+  if (diffMs <= 0) return "Yenilendi";
+
+  const totalMins = Math.floor(diffMs / 60000);
+  const days = Math.floor(totalMins / 1440);
+  const hours = Math.floor((totalMins % 1440) / 60);
+  const mins = totalMins % 60;
+
+  const hhmm = target.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
+  if (isWeekly || days >= 1) {
+    const ddmm = target.toLocaleDateString("tr-TR", { day: "2-digit", month: "short" });
+    return `${ddmm} ${hhmm}`;
+  }
+  const rel = hours > 0 ? `${hours}s ${mins}dk` : `${mins}dk`;
+  return `${hhmm} (${rel})`;
+}
+
+function pctLevelClass(pct) {
+  if (pct == null) return "good";
+  if (pct <= 20) return "low";
+  if (pct <= 50) return "mid";
+  return "good";
+}
+
+async function loadQuotas(force = false) {
+  try {
+    const url = force ? "/api/quotas?force=1" : "/api/quotas";
+    state.quotas = await apiFetch(url);
+    renderQuotas();
+  } catch (_e) {
+    // keep previous quota state on transient error
+  }
+}
+
+function renderQuotas() {
+  const container = document.getElementById("quotaRows");
+  if (!container) return;
+  const provMap = state.quotas?.providers;
+  if (!provMap) return;
+
+  const order = [
+    { id: "gemini", label: "✦ Gemini" },
+    { id: "claude", label: "◈ Claude" },
+    { id: "codex", label: "◉ ChatGPT" },
+  ];
+
+  container.innerHTML = order
+    .map(({ id, label }) => {
+      const q = provMap[id];
+      const isAct = state.selectedProvider === id;
+      const h = q?.hourly;
+      const w = q?.weekly;
+
+      const renderCell = (bucket, fallbackTitle, isWeekly) => {
+        if (!bucket || bucket.remaining_percent == null) {
+          return `<div class="quota-metric"><div class="quota-metric-top"><span style="color:var(--text-muted)">${fallbackTitle}</span><span>—</span></div><div class="quota-bar-track"></div><div class="quota-reset">Veri yok</div></div>`;
+        }
+        const pct = Math.max(0, Math.min(100, bucket.remaining_percent));
+        const lvl = pctLevelClass(pct);
+        const resetTxt = formatResetTime(bucket.reset_at, isWeekly);
+        return `
+          <div class="quota-metric" title="${fallbackTitle} Kalan: %${pct} • Yenilenme: ${escapeHtml(resetTxt)}">
+            <div class="quota-metric-top">
+              <span style="color:var(--text-secondary)">${escapeHtml(bucket.window_label || fallbackTitle)}</span>
+              <span class="quota-pct ${lvl}">%${pct}</span>
+            </div>
+            <div class="quota-bar-track">
+              <div class="quota-bar-fill ${lvl}" style="width:${pct}%"></div>
+            </div>
+            <div class="quota-reset">↻ ${escapeHtml(resetTxt)}</div>
+          </div>
+        `;
+      };
+
+      return `
+        <div class="quota-row ${isAct ? "active" : ""}">
+          <span class="ai-pill ${id}" style="justify-content:center;padding:2px 6px;">${label}</span>
+          ${renderCell(h, "5s", false)}
+          ${renderCell(w, "Haftalık", true)}
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function loadThreads(query = "") {
+  const url = query ? `/api/threads?q=${encodeURIComponent(query)}` : "/api/threads";
+  const data = await apiFetch(url);
+  state.threads = data.threads || [];
+  state.projects = data.projects || [];
+  state.activeThreadIds = new Set(data.active_thread_ids || []);
+  renderSidebarList();
+}
+
+async function syncLocalHistory(showToast = false) {
+  const btn = document.getElementById("btnSyncLocal");
+  if (btn) btn.textContent = "⏳ Taranıyor...";
+  try {
+    const data = await apiFetch("/api/sync-local", { method: "POST" });
+    state.threads = data.threads || [];
+    state.projects = data.projects || [];
+    renderSidebarList();
+    if (showToast && data.stats) {
+      const s = data.stats;
+      btn.textContent = `✓ +${s.threads_imported} yeni`;
+      setTimeout(() => (btn.textContent = "🔄 Yerel Senkronize"), 2200);
+      return;
+    }
+  } catch (_e) {
+    // ignore background sync errors
+  }
+  if (btn) btn.textContent = "🔄 Yerel Senkronize";
+}
+
+async function selectThread(threadId) {
+  const data = await apiFetch(`/api/threads/${threadId}`);
+  state.activeThread = data.thread;
+  state.messages = data.messages || [];
+  if (data.is_running) state.activeThreadIds.add(threadId);
+
+  const isProjectThread = Boolean(
+    state.activeThread.project_name || state.activeThread.project_path
+  );
+  const desiredMode = isProjectThread ? "agent" : "chat";
+
+  state.selectedProvider = state.activeThread.active_provider;
+  state.selectedMode = desiredMode;
+  state.selectedStrategy = state.activeThread.handoff_strategy || "auto";
+  state.selectedProjectPath = state.activeThread.project_path;
+  state.selectedProjectName = state.activeThread.project_name || null;
+
+  syncModelAndEffortForProvider(
+    state.selectedProvider,
+    state.activeThread.active_model,
+    state.activeThread.reasoning_effort
+  );
+
+  // Sync mode automatically if an old thread had mismatched mode
+  if (state.activeThread.mode !== desiredMode) {
+    const patched = await apiFetch(`/api/threads/${threadId}`, {
+      method: "PATCH",
+      body: { mode: desiredMode },
+    });
+    state.activeThread = patched.thread;
+    upsertThreadInList(patched.thread);
+  }
+
+  document.getElementById("composerWrap").classList.remove("hidden");
+  renderSidebarList();
+  renderTopbar();
+  renderComposerState();
+  renderMessages(true);
+  updateRunningUi();
+
+  if (desiredMode === "agent" && state.selectedProjectPath) {
+    refreshDiff();
+  } else {
+    closeDiffDrawer();
+  }
+}
+
+// ------------------------------------------------------------------
+// Rendering
+// ------------------------------------------------------------------
+function renderHealthStrip() {
+  const dotsEl = document.getElementById("healthDots");
+  dotsEl.innerHTML = state.providersHealth
+    .map((p) => {
+      const cls = p.installed ? "ok" : "warn";
+      const shortName = p.provider === "codex" ? "GPT" : p.label;
+      return `<span class="dot-item"><span class="status-dot ${cls}"></span>${escapeHtml(shortName)}</span>`;
+    })
+    .join("");
+}
+
+function renderThreadItemHtml(t) {
+  const isActive = state.activeThread && state.activeThread.id === t.id;
+  const isRunning = state.activeThreadIds.has(t.id);
+  const isProj = Boolean(t.project_name || t.project_path);
+  const itemMode = isProj ? "agent" : "chat";
+
+  const provs = (t.providers_used && t.providers_used.length
+    ? t.providers_used
+    : [t.active_provider]
+  )
+    .map((p) => {
+      const m = getProviderMeta(p, itemMode);
+      return `<span class="ai-pill ${escapeHtml(p)}">${escapeHtml(m.short)}</span>`;
+    })
+    .join("");
+
+  return `
+    <div class="thread-item ${isActive ? "active" : ""}" data-tid="${escapeHtml(t.id)}">
+      <div class="thread-item-top">
+        <div class="thread-title">${isRunning ? '<span class="streaming-pulse"></span> ' : ""}${escapeHtml(t.title)}</div>
+        <button class="thread-delete-btn" data-del-tid="${escapeHtml(t.id)}" title="Sil">✕</button>
+      </div>
+      <div class="thread-meta">
+        <div class="badge-row">
+          ${provs}
+        </div>
+        <span>${formatTime(t.updated_at)}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderSidebarList() {
+  const listEl = document.getElementById("threadList");
+
+  if (state.sidebarView === "chats") {
+    // Pure Chat threads (no project attached)
+    const chatThreads = state.threads.filter((t) => !t.project_name && !t.project_path);
+    if (!chatThreads.length) {
+      listEl.innerHTML = `<div style="padding:22px 12px;text-align:center;color:var(--text-muted);font-size:12.5px;">
+        Henüz genel sohbet yok.<br/>Yukarıdan <b>+ Sohbet</b> butonuna basarak ChatGPT, Gemini veya Claude ile sohbete başlayın.
+      </div>`;
+      return;
+    }
+    listEl.innerHTML = chatThreads.map((t) => renderThreadItemHtml(t)).join("");
+    return;
+  }
+
+  // "projects" view -> Agent workspaces
+  const groups = new Map();
+  for (const p of state.projects) {
+    groups.set(p.name.toLowerCase(), {
+      name: p.name,
+      path: p.path || null,
+      threads: [],
+    });
+  }
+
+  for (const t of state.threads) {
+    if (t.project_name || t.project_path) {
+      const pName = t.project_name || t.project_path.replace(/\\/g, "/").split("/").pop();
+      const key = pName.toLowerCase();
+      if (!groups.has(key)) {
+        groups.set(key, {
+          name: pName,
+          path: t.project_path || null,
+          threads: [],
+        });
+      }
+      const g = groups.get(key);
+      if (!g.path && t.project_path) g.path = t.project_path;
+      g.threads.push(t);
+    }
+  }
+
+  const sortedGroups = [...groups.values()].sort((a, b) => {
+    const aLatest = a.threads[0]?.updated_at || 0;
+    const bLatest = b.threads[0]?.updated_at || 0;
+    return bLatest - aLatest || a.name.localeCompare(b.name, "tr");
+  });
+
+  if (!sortedGroups.length) {
+    listEl.innerHTML = `<div style="padding:22px 12px;text-align:center;color:var(--text-muted);font-size:12.5px;">
+      Henüz bağlı proje yok.<br/>Yukarıdan <b>+ Proje</b> butonuna tıklayıp proje klasörünüzü seçerek Agent modunda çalışmaya başlayın.
+    </div>`;
+    return;
+  }
+
+  let html = "";
+  for (const g of sortedGroups) {
+    const key = g.name.toLowerCase();
+    const collapsed = state.collapsedProjects.has(key);
+    const arrow = collapsed ? "▸" : "▾";
+    const childrenHtml = collapsed
+      ? ""
+      : g.threads.length
+      ? `<div class="project-group-children">${g.threads
+          .map((t) => renderThreadItemHtml(t))
+          .join("")}</div>`
+      : `<div class="project-group-children"><div style="font-size:11.5px;color:var(--text-muted);padding:4px 8px;">Bu projede henüz oturum yok (＋ ile yeni Agent görevi başlatın)</div></div>`;
+
+    html += `
+      <div class="project-group">
+        <div class="project-group-header" data-proj-toggle="${escapeHtml(key)}">
+          <span>${arrow} 📁 ${escapeHtml(g.name)} <span style="color:var(--text-muted);font-weight:500;">(${g.threads.length})</span></span>
+          <button
+            class="project-add-chat-btn"
+            data-new-proj-name="${escapeHtml(g.name)}"
+            data-new-proj-path="${escapeHtml(g.path || "")}"
+            title="${escapeHtml(g.name)} projesinde yeni Agent oturumu başlat"
+          >＋</button>
+        </div>
+        ${childrenHtml}
+      </div>
+    `;
+  }
+
+  listEl.innerHTML = html;
+}
+
+function renderTopbar() {
+  const titleEl = document.getElementById("activeThreadTitle");
+  const modeBadge = document.getElementById("modeStatusBadge");
+  const folderBtn = document.getElementById("btnPickFolder");
+  const diffBtn = document.getElementById("btnToggleDiff");
+
+  const isAgent = state.selectedMode === "agent";
+  const projPrefix = state.selectedProjectName ? `[${state.selectedProjectName}] ` : "";
+  titleEl.textContent = state.activeThread
+    ? `${projPrefix}${state.activeThread.title}`
+    : isAgent
+    ? `${projPrefix}Yeni Proje Agent Oturumu`
+    : "Yeni Sohbet";
+
+  if (isAgent) {
+    modeBadge.textContent = "⚡ Proje Agent Modu";
+    modeBadge.style.background = "rgba(16, 185, 129, 0.14)";
+    modeBadge.style.borderColor = "rgba(52, 211, 153, 0.45)";
+    modeBadge.style.color = "#6ee7b7";
+
+    folderBtn.classList.remove("hidden");
+    diffBtn.classList.remove("hidden");
+    if (state.selectedProjectPath) {
+      const parts = state.selectedProjectPath.replace(/\\/g, "/").split("/").filter(Boolean);
+      const shortFolder = parts.slice(-2).join("/");
+      folderBtn.textContent = `📁 ${shortFolder}`;
+      folderBtn.title = state.selectedProjectPath;
+      folderBtn.classList.remove("empty");
+    } else {
+      folderBtn.textContent = "📁 Klasör Bağla...";
+      folderBtn.classList.add("empty");
+    }
+  } else {
+    modeBadge.textContent = "💬 Sohbet Modu";
+    modeBadge.style.background = "rgba(59, 130, 246, 0.14)";
+    modeBadge.style.borderColor = "rgba(96, 165, 250, 0.4)";
+    modeBadge.style.color = "#bfdbfe";
+
+    folderBtn.classList.add("hidden");
+    diffBtn.classList.add("hidden");
+  }
+}
+
+function renderComposerState() {
+  const mode = state.selectedMode;
+  const gMeta = getProviderMeta("gemini", mode);
+  const cMeta = getProviderMeta("claude", mode);
+  const xMeta = getProviderMeta("codex", mode);
+
+  document.getElementById("provBtnGemini").textContent = `${gMeta.icon} ${gMeta.label}`;
+  document.getElementById("provBtnClaude").textContent = `${cMeta.icon} ${cMeta.label}`;
+  document.getElementById("provBtnCodex").textContent = `${xMeta.icon} ${xMeta.label}`;
+
+  document.querySelectorAll(".provider-btn").forEach((btn) => {
+    const p = btn.getAttribute("data-provider");
+    btn.classList.toggle("active", p === state.selectedProvider);
+  });
+
+  // Populate Model Select
+  const modelSel = document.getElementById("modelSelect");
+  const effortSel = document.getElementById("effortSelect");
+  const cat = state.catalogs[state.selectedProvider];
+
+  if (cat && cat.models && cat.models.length) {
+    if (!cat.models.some((m) => m.id === state.selectedModel)) {
+      syncModelAndEffortForProvider(state.selectedProvider);
+    }
+    modelSel.innerHTML = cat.models
+      .map(
+        (m) =>
+          `<option value="${escapeHtml(m.id)}" ${
+            m.id === state.selectedModel ? "selected" : ""
+          }>${escapeHtml(m.label)}</option>`
+      )
+      .join("");
+    modelSel.classList.remove("hidden");
+
+    const activeModelObj =
+      cat.models.find((m) => m.id === state.selectedModel) || cat.models[0];
+    const efforts = activeModelObj.efforts || [];
+    if (efforts.length) {
+      if (!efforts.includes(state.selectedEffort)) {
+        state.selectedEffort = activeModelObj.default_effort || efforts[0];
+      }
+      effortSel.innerHTML = efforts
+        .map(
+          (ef) =>
+            `<option value="${escapeHtml(ef)}" ${
+              ef === state.selectedEffort ? "selected" : ""
+            }>${escapeHtml(EFFORT_LABELS[ef] || ef)}</option>`
+        )
+        .join("");
+      effortSel.classList.remove("hidden");
+    } else {
+      effortSel.innerHTML = "";
+      effortSel.classList.add("hidden");
+    }
+  } else {
+    modelSel.classList.add("hidden");
+    effortSel.classList.add("hidden");
+  }
+
+  document.getElementById("handoffSelect").value = state.selectedStrategy;
+  document.getElementById("promptInput").placeholder =
+    mode === "agent"
+      ? `${state.selectedProjectName || "Proje"} üzerinde Agent'a görev verin (dosya okuma/düzenleme, kod, terminal)...`
+      : `${getProviderMeta(state.selectedProvider, "chat").label} ile sohbet edin veya soru sorun (istediğiniz an başka modele geçebilirsiniz)...`;
+
+  updateSwitchNotice();
+}
+
+function updateSwitchNotice() {
+  const noticeEl = document.getElementById("switchNotice");
+  const lastAssistant = [...state.messages]
+    .reverse()
+    .find((m) => m.role === "assistant" && m.provider);
+  if (!lastAssistant) {
+    noticeEl.classList.add("hidden");
+    return;
+  }
+  const prev = lastAssistant.provider;
+  const curr = state.selectedProvider;
+  const prevLabel = getProviderMeta(prev, state.selectedMode).label;
+  const currLabel = getProviderMeta(curr, state.selectedMode).label;
+  const modelLabel = getModelDisplayLabel(curr, state.selectedModel);
+  const effortLabel = state.selectedEffort
+    ? (EFFORT_LABELS[state.selectedEffort] || state.selectedEffort).replace("🧠 ", "")
+    : "";
+
+  if (prev !== curr) {
+    noticeEl.textContent = `🔄 Model Geçişi: Önceki yanıt ${prevLabel} ile alındı. Gönderdiğinizde bağlam ${currLabel} (${modelLabel}${effortLabel ? " • " + effortLabel : ""}) modeline devredilecek.`;
+    noticeEl.classList.remove("hidden");
+  } else {
+    noticeEl.textContent = `✓ Aktif: ${currLabel} • ${modelLabel}${effortLabel ? " • Düşünme: " + effortLabel : ""}`;
+    noticeEl.classList.remove("hidden");
+  }
+}
+
+function updateRunningUi() {
+  const isRunning =
+    state.activeThread && state.activeThreadIds.has(state.activeThread.id);
+  document.getElementById("btnSend").classList.toggle("hidden", Boolean(isRunning));
+  document.getElementById("btnStop").classList.toggle("hidden", !isRunning);
+}
+
+function renderMessages(scrollToBottom = false) {
+  const inner = document.getElementById("messagesInner");
+  if (!state.messages.length) {
+    const isAgent = state.selectedMode === "agent";
+    inner.innerHTML = `
+      <div class="welcome-box">
+        <h2 class="welcome-title">${
+          isAgent
+            ? `⚡ Proje Agent Modu: ${escapeHtml(state.selectedProjectName || "Proje Seçin")}`
+            : "💬 Birleşik Sohbet: Gemini • Claude • ChatGPT"
+        }</h2>
+        <p class="welcome-sub">${
+          isAgent
+            ? "Bu proje klasöründe Gemini Agent, Claude Agent ve Codex Agent ile dosya düzenleyebilir, kod yazdırabilir ve sağ panelden canlı Diff inceleyebilirsiniz."
+            : "Sohbet modundasınız: AI'lar kodlama ajanı (Codex) kimliğiyle değil, doğrudan doğal sohbet, araştırma ve ders çalışma asistanı (ChatGPT, Gemini, Claude) olarak yanıt verir."
+        }</p>
+        <div class="welcome-grid">
+          <div class="welcome-card" id="cardQuickChat">
+            <h4>💬 Sohbet Moduna Geç</h4>
+            <p>Klasörden bağımsız ChatGPT, Gemini ve Claude sohbet / ders çalışma alanı.</p>
+          </div>
+          <div class="welcome-card" id="cardQuickAgent">
+            <h4>📂 Proje (Agent) Aç</h4>
+            <p>Proje klasörü seçerek dosya okuma/yazma ve terminal yetkili Agent modunda çalışın.</p>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);">
+          Alt çubuktan istediğiniz <b>Modeli</b> (ör. GPT-6.3-Astra, Gemini 4 Neon, Claude Opus 5.5) ve <b>Düşünme Seviyesini</b> (Düşük / Orta / Yüksek / XHigh / Max) her mesajda değiştirebilirsiniz.
+        </div>
+      </div>
+    `;
+    const cChat = document.getElementById("cardQuickChat");
+    const cAgent = document.getElementById("cardQuickAgent");
+    if (cChat) cChat.onclick = () => startNewChatFlow();
+    if (cAgent) cAgent.onclick = () => startNewProjectFlow();
+    return;
+  }
+
+  const isThreadRunning =
+    state.activeThread && state.activeThreadIds.has(state.activeThread.id);
+  const lastId = state.messages[state.messages.length - 1]?.id;
+
+  inner.innerHTML = state.messages
+    .map((msg) =>
+      renderSingleMessageHtml(
+        msg,
+        isThreadRunning && msg.id === lastId && msg.role === "assistant"
+      )
+    )
+    .join("");
+
+  if (scrollToBottom) {
+    const sc = document.getElementById("messagesScroll");
+    sc.scrollTop = sc.scrollHeight;
+  }
+}
+
+function renderSingleMessageHtml(msg, isStreaming) {
+  if (msg.role === "system") {
+    const meta = msg.handoff_meta || {};
+    if (meta.type === "compact") {
+      const savedPill =
+        typeof meta.saved_pct === "number"
+          ? `<span class="compact-save-pill">-%${meta.saved_pct} token</span>`
+          : "";
+      const tokText =
+        meta.before_tokens && meta.after_tokens
+          ? `~${meta.before_tokens} → ~${meta.after_tokens} token`
+          : "";
+      const focusTag = meta.focus_note
+        ? `<div style="font-size:11.5px;color:#cbd5e1;margin-top:4px;">🎯 Odak: ${escapeHtml(meta.focus_note)}</div>`
+        : "";
+      return `
+        <div class="compact-divider-card" data-msgid="${escapeHtml(msg.id || "")}">
+          <div class="compact-divider-head">
+            <span>🗜️ <b>Bağlam Sıkıştırıldı (/compact)</b> • ${escapeHtml(meta.engine || "Özet")}</span>
+            <span class="compact-divider-stats">
+              <span>${meta.compacted_messages || 0} mesaj özetlendi</span>
+              ${tokText ? `<span>${tokText}</span>` : ""}
+              ${savedPill}
+            </span>
+          </div>
+          ${focusTag}
+          <details class="compact-divider-details">
+            <summary>Sıkıştırılan bağlam özetini göster (sonraki mesajlarda AI'a sadece bu gider)</summary>
+            <div class="compact-divider-body">${renderMarkdown(msg.content || "")}</div>
+          </details>
+        </div>
+      `;
+    }
+    return `
+      <div class="compact-divider-card" data-msgid="${escapeHtml(msg.id || "")}">
+        <div class="compact-divider-body">${renderMarkdown(msg.content || "")}</div>
+      </div>
+    `;
+  }
+
+  const isUser = msg.role === "user";
+  const prov = msg.provider || "gemini";
+  const meta = getProviderMeta(prov, state.selectedMode);
+
+  let handoffBanner = "";
+  if (!isUser && msg.handoff_meta && msg.handoff_meta.handoff_applied) {
+    const hm = msg.handoff_meta;
+    const fromL = getProviderMeta(hm.from_provider, state.selectedMode).label;
+    const toL = getProviderMeta(hm.to_provider, state.selectedMode).label;
+    const stratL = STRATEGY_LABELS[hm.strategy_used] || hm.strategy_used;
+    handoffBanner = `
+      <div class="handoff-banner">
+        <span>🔄 <b>Bağlam Devredildi:</b> ${escapeHtml(fromL)} → ${escapeHtml(toL)} • ${escapeHtml(stratL)}</span>
+        <span>${hm.delta_message_count} mesaj (~${hm.estimated_handoff_tokens} token)</span>
+      </div>
+    `;
+  }
+
+  const modelChip =
+    !isUser && msg.model
+      ? `<span class="mode-tag">${escapeHtml(getModelDisplayLabel(prov, msg.model))}${
+          msg.reasoning_effort ? " • " + escapeHtml(msg.reasoning_effort) : ""
+        }</span>`
+      : "";
+
+  const authorHtml = isUser
+    ? `<span>Siz</span>`
+    : `<span class="ai-pill ${escapeHtml(prov)}">${meta.icon} ${escapeHtml(meta.label)}</span>
+       ${modelChip}
+       ${isStreaming ? '<span class="streaming-pulse" title="Yanıt üretiliyor..."></span>' : ""}`;
+
+  const bodyHtml = msg.content
+    ? renderMarkdown(msg.content)
+    : isStreaming
+    ? `<span style="color:var(--text-muted);font-style:italic;">${escapeHtml(meta.label)} düşünüyor...</span>`
+    : "";
+
+  let toolsHtml = "";
+  if (msg.tool_events && msg.tool_events.length) {
+    const rows = msg.tool_events
+      .map(
+        (t) =>
+          `<div class="tool-row"><span>⚙ <b>${escapeHtml(t.name)}</b></span><span style="color:var(--text-muted)">${escapeHtml(t.summary || "")}</span></div>`
+      )
+      .join("");
+    toolsHtml = `
+      <details class="tools-box">
+        <summary>⚡ ${msg.tool_events.length} Agent aracı çalıştırıldı</summary>
+        <div class="tool-list">${rows}</div>
+      </details>
+    `;
+  }
+
+  let filesHtml = "";
+  if (msg.modified_files && msg.modified_files.length) {
+    filesHtml = `<div class="files-strip">${msg.modified_files
+      .map((f) => `<span class="file-tag">± ${escapeHtml(f)}</span>`)
+      .join("")}</div>`;
+  }
+
+  let attHtml = "";
+  if (msg.attachments && msg.attachments.length) {
+    attHtml = `<div class="msg-attachments">${msg.attachments
+      .map((a) => {
+        if (a.converted && a.md_name) {
+          const tok = a.estimated_tokens ? ` • ~${a.estimated_tokens} tok` : "";
+          return `<span class="att-chip converted">⚡ <b>${escapeHtml(a.md_name)}</b> <span class="att-badge">${escapeHtml(a.converter || "md")}${tok}</span> <button class="att-action-btn preview-md-btn" data-uid="${escapeHtml(a.id)}" title="Markdown Önizle">👁</button></span>`;
+        }
+        if (a.kind === "image") {
+          return `<span class="att-chip"><img class="att-thumb" src="/api/uploads/${escapeHtml(a.id)}/file" alt="" /><span>${escapeHtml(a.name)}</span></span>`;
+        }
+        return `<span class="att-chip">📎 <span>${escapeHtml(a.name)}</span></span>`;
+      })
+      .join("")}</div>`;
+  }
+
+  return `
+    ${handoffBanner}
+    <article class="msg-card ${isUser ? "user" : `assistant ${escapeHtml(prov)}`}" data-msgid="${escapeHtml(msg.id || "")}">
+      <div class="msg-header">
+        <div class="msg-author">${authorHtml}</div>
+        <span>${formatTime(msg.created_at)}</span>
+      </div>
+      ${attHtml}
+      <div class="msg-content">${bodyHtml}</div>
+      ${toolsHtml}
+      ${filesHtml}
+    </article>
+  `;
+}
+
+function updateStreamingMessageDom(msg) {
+  const card = document.querySelector(`.msg-card[data-msgid="${CSS.escape(msg.id)}"] .msg-content`);
+  if (card) {
+    card.innerHTML = renderMarkdown(msg.content);
+    const sc = document.getElementById("messagesScroll");
+    const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 180;
+    if (nearBottom) sc.scrollTop = sc.scrollHeight;
+  } else {
+    renderMessages(true);
+  }
+}
+
+// ------------------------------------------------------------------
+// Flows: Start New Chat vs Start New Project (Agent)
+// ------------------------------------------------------------------
+function startNewChatFlow() {
+  state.sidebarView = "chats";
+  updateSidebarTabUi();
+  state.activeThread = null;
+  state.messages = [];
+  state.selectedMode = "chat";
+  state.selectedProjectName = null;
+  state.selectedProjectPath = null;
+  closeDiffDrawer();
+  document.getElementById("composerWrap").classList.remove("hidden");
+  renderSidebarList();
+  renderTopbar();
+  renderComposerState();
+  renderMessages();
+  document.getElementById("promptInput").focus();
+}
+
+function startNewProjectFlow() {
+  state.sidebarView = "projects";
+  updateSidebarTabUi();
+  state.folderPickerIntent = "new_project";
+  renderSidebarList();
+  openFolderModal("");
+}
+
+async function ensureActiveThread() {
+  if (state.activeThread) return state.activeThread;
+  const data = await apiFetch("/api/threads", {
+    method: "POST",
+    body: {
+      title: "Yeni Sohbet",
+      mode: state.selectedMode,
+      project_path: state.selectedProjectPath,
+      project_name: state.selectedProjectName,
+      active_provider: state.selectedProvider,
+      active_model: state.selectedModel,
+      reasoning_effort: state.selectedEffort,
+      handoff_strategy: state.selectedStrategy,
+    },
+  });
+  state.activeThread = data.thread;
+  upsertThreadInList(data.thread);
+  renderSidebarList();
+  renderTopbar();
+  return data.thread;
+}
+
+// ------------------------------------------------------------------
+// Attachments + MarkItDown / Docling Plugin Helpers
+// ------------------------------------------------------------------
+function formatBytes(bytes) {
+  if (!bytes) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderPluginToolbar() {
+  document.querySelectorAll(".plugin-pill").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.plugin === state.activePlugin);
+  });
+  const hint = document.getElementById("pluginStatusHint");
+  if (!hint) return;
+  if (state.activePlugin === "markitdown") {
+    hint.textContent = "PDF/PPTX/DOCX/Excel/ZIP → hızlı .md dönüştürme aktif";
+  } else if (state.activePlugin === "docling") {
+    hint.textContent = "Akademik PDF/tablo/formül → Docling .md dönüştürme aktif";
+  } else {
+    hint.textContent = "";
+  }
+}
+
+function renderPendingAttachments() {
+  const strip = document.getElementById("attachmentStrip");
+  if (!strip) return;
+  if (!state.pendingAttachments.length) {
+    strip.classList.add("hidden");
+    strip.innerHTML = "";
+    return;
+  }
+  strip.classList.remove("hidden");
+  strip.innerHTML = state.pendingAttachments
+    .map((a) => {
+      if (a._converting) {
+        return `<div class="att-chip converting">⏳ <span>${escapeHtml(a.name)}</span> <span style="color:#93c5fd;font-size:11px;">${escapeHtml(a._converting)} dönüştürüyor...</span></div>`;
+      }
+      if (a.converted && a.md_name) {
+        const tok = a.estimated_tokens ? `~${a.estimated_tokens} tok` : "";
+        return `
+          <div class="att-chip converted" title="Orijinal: ${escapeHtml(a.name)} (${formatBytes(a.size_bytes)}) → Markdown: ${formatBytes(a.md_size_bytes)}">
+            <span>⚡</span>
+            <span><b>${escapeHtml(a.md_name)}</b></span>
+            <span class="att-badge">${escapeHtml(a.converter)} ✓ ${tok}</span>
+            <button class="att-action-btn preview-md-btn" data-uid="${escapeHtml(a.id)}" title="Markdown İçeriğini Gör">👁</button>
+            <button class="att-action-btn remove-att-btn" data-uid="${escapeHtml(a.id)}" title="Kaldır">✕</button>
+          </div>
+        `;
+      }
+      const thumb =
+        a.kind === "image"
+          ? `<img class="att-thumb" src="/api/uploads/${escapeHtml(a.id)}/file" alt="" />`
+          : `<span>📄</span>`;
+      const errNote = a.error
+        ? `<span style="color:#fca5a5;font-size:10.5px;" title="${escapeHtml(a.error)}">⚠</span>`
+        : "";
+      return `
+        <div class="att-chip">
+          ${thumb}
+          <span>${escapeHtml(a.name)}</span>
+          <span style="color:var(--text-muted);font-size:10.5px;">(${formatBytes(a.size_bytes)})</span>
+          ${errNote}
+          <button class="att-action-btn remove-att-btn" data-uid="${escapeHtml(a.id)}" title="Kaldır">✕</button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function uploadSelectedFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+
+  // Show temporary uploading placeholders
+  const tempIds = files.map((f, idx) => {
+    const tid = `tmp-${Date.now()}-${idx}`;
+    state.pendingAttachments.push({
+      id: tid,
+      name: f.name,
+      _converting: state.activePlugin === "raw" ? "Yükleniyor" : state.activePlugin,
+    });
+    return tid;
+  });
+  renderPendingAttachments();
+
+  try {
+    const fd = new FormData();
+    fd.append("converter", state.activePlugin);
+    for (const f of files) {
+      fd.append("file", f, f.name);
+    }
+    const res = await fetch(`/api/uploads?converter=${encodeURIComponent(state.activePlugin)}`, {
+      method: "POST",
+      body: fd,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Dosya yüklenemedi");
+
+    // Replace temp placeholders with real uploaded items
+    state.pendingAttachments = state.pendingAttachments.filter((x) => !tempIds.includes(x.id));
+    state.pendingAttachments.push(...(data.attachments || []));
+  } catch (err) {
+    state.pendingAttachments = state.pendingAttachments.filter((x) => !tempIds.includes(x.id));
+    alert(`Dosya yükleme hatası: ${err.message}`);
+  }
+  renderPendingAttachments();
+}
+
+async function applyPluginToPendingAttachments(pluginEngine) {
+  state.activePlugin = pluginEngine;
+  renderPluginToolbar();
+
+  const targets = state.pendingAttachments.filter((a) => !a._converting && a.convertible);
+  if (!targets.length) return;
+
+  for (const item of targets) {
+    if (pluginEngine === "raw" && !item.converted) continue;
+    if (item.converted && item.converter === pluginEngine) continue;
+    item._converting = pluginEngine === "raw" ? "Ham" : pluginEngine;
+  }
+  renderPendingAttachments();
+
+  for (const item of targets) {
+    try {
+      const data = await apiFetch(`/api/uploads/${item.id}/convert`, {
+        method: "POST",
+        body: { engine: pluginEngine },
+      });
+      const idx = state.pendingAttachments.findIndex((x) => x.id === item.id);
+      if (idx >= 0) state.pendingAttachments[idx] = data.attachment;
+    } catch (err) {
+      item._converting = null;
+      item.error = err.message;
+    }
+    renderPendingAttachments();
+  }
+}
+
+async function openMarkdownPreview(uploadId) {
+  try {
+    const data = await apiFetch(`/api/uploads/${uploadId}/markdown`);
+    document.getElementById("mdPreviewBody").textContent = data.markdown || "";
+    document.getElementById("mdPreviewModal").classList.remove("hidden");
+  } catch (err) {
+    alert(`Önizleme açılamadı: ${err.message}`);
+  }
+}
+
+async function runCompact(focusNote = "", useAi = true) {
+  if (!state.activeThread || !state.messages.length) {
+    alert("Sıkıştırılacak bir sohbet mesajı bulunmuyor.");
+    return;
+  }
+  const btn = document.getElementById("btnCompactThread");
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "🗜️ Sıkıştırılıyor...";
+  }
+  try {
+    const data = await apiFetch(`/api/threads/${state.activeThread.id}/compact`, {
+      method: "POST",
+      body: {
+        use_ai: useAi,
+        provider: state.selectedProvider === "gemini" ? "gemini" : "gemini",
+        focus_note: focusNote || null,
+      },
+    });
+    if (data.thread) {
+      state.activeThread = data.thread;
+      upsertThreadInList(data.thread);
+    }
+    if (data.system_message && !state.messages.find((m) => m.id === data.system_message.id)) {
+      state.messages.push(data.system_message);
+    }
+    renderMessages(true);
+    renderTopbar();
+    renderSidebarList();
+  } catch (err) {
+    alert(`/compact hatası: ${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "🗜️ /compact";
+    }
+  }
+}
+
+async function sendMessage() {
+  const input = document.getElementById("promptInput");
+  const text = input.value.trim();
+  const readyAtts = state.pendingAttachments.filter((a) => !a._converting);
+  if (!text && !readyAtts.length) return;
+
+  // Slash command: /compact [optional focus note] or /compact local
+  if (/^\/compact(\s|$)/i.test(text) && !readyAtts.length) {
+    const arg = text.replace(/^\/compact\s*/i, "").trim();
+    const isLocal = /^local$/i.test(arg);
+    input.value = "";
+    input.style.height = "auto";
+    await runCompact(isLocal ? "" : arg, !isLocal);
+    return;
+  }
+
+  if (state.pendingAttachments.some((a) => a._converting)) {
+    alert("Dosya dönüştürme işlemi henüz devam ediyor, lütfen 1-2 saniye bekleyin.");
+    return;
+  }
+
+  if (state.selectedMode === "agent" && !state.selectedProjectPath) {
+    state.folderPickerIntent = "bind";
+    openFolderModal();
+    return;
+  }
+
+  const attIds = readyAtts.map((a) => a.id);
+  input.value = "";
+  input.style.height = "auto";
+  state.pendingAttachments = [];
+  renderPendingAttachments();
+
+  try {
+    const thread = await ensureActiveThread();
+    await apiFetch(`/api/threads/${thread.id}/messages`, {
+      method: "POST",
+      body: {
+        content: text,
+        provider: state.selectedProvider,
+        model: state.selectedModel,
+        reasoning_effort: state.selectedEffort,
+        mode: state.selectedMode,
+        project_path: state.selectedProjectPath,
+        handoff_strategy: state.selectedStrategy,
+        attachment_ids: attIds,
+      },
+    });
+  } catch (err) {
+    alert(`Mesaj gönderilemedi: ${err.message}`);
+    input.value = text;
+    state.pendingAttachments = readyAtts;
+    renderPendingAttachments();
+  }
+}
+
+// ------------------------------------------------------------------
+// Live Diff Drawer
+// ------------------------------------------------------------------
+async function refreshDiff() {
+  if (!state.activeThread || state.selectedMode !== "agent") return;
+  try {
+    const data = await apiFetch(`/api/threads/${state.activeThread.id}/diff`);
+    const files = data.files || [];
+    document.getElementById("diffCountBadge").textContent = String(files.length);
+    document.getElementById("diffEngineLabel").textContent =
+      data.engine === "git"
+        ? `Git (${data.branch || "HEAD"})`
+        : "Yerel Snapshot Karşılaştırması";
+
+    const filesEl = document.getElementById("diffFilesList");
+    if (!files.length) {
+      filesEl.innerHTML = `<div style="font-size:12px;color:var(--text-muted);padding:6px;">Henüz dosya değişikliği yok.</div>`;
+    } else {
+      filesEl.innerHTML = files
+        .map((f) => {
+          const sym = f.status === "added" ? "+" : f.status === "deleted" ? "-" : "~";
+          const stats =
+            f.additions || f.deletions
+              ? `<span style="color:#86efac">+${f.additions}</span> <span style="color:#fca5a5">-${f.deletions}</span>`
+              : `<span>${escapeHtml(f.status)}</span>`;
+          return `<div class="diff-file-row"><span>${sym} ${escapeHtml(f.path)}</span><span>${stats}</span></div>`;
+        })
+        .join("");
+    }
+
+    const diffEl = document.getElementById("diffContent");
+    if (!data.unified_diff) {
+      diffEl.innerHTML = `<div style="color:var(--text-muted);padding:12px;">Satır farkı bulunmuyor.</div>`;
+    } else {
+      diffEl.innerHTML = data.unified_diff
+        .split("\n")
+        .map((ln) => {
+          let cls = "";
+          if (ln.startsWith("+++") || ln.startsWith("---")) cls = "hdr";
+          else if (ln.startsWith("@@")) cls = "hunk";
+          else if (ln.startsWith("+")) cls = "add";
+          else if (ln.startsWith("-")) cls = "del";
+          return `<div class="diff-line ${cls}">${escapeHtml(ln)}</div>`;
+        })
+        .join("");
+    }
+  } catch (_e) {
+    // ignore diff errors silently
+  }
+}
+
+function closeDiffDrawer() {
+  state.diffOpen = false;
+  document.getElementById("diffDrawer").classList.add("hidden");
+}
+
+// ------------------------------------------------------------------
+// Modals: Health, Folder Picker, Summary
+// ------------------------------------------------------------------
+async function loadUpdateStatus(checkRemote = false) {
+  try {
+    const st = await apiFetch("/api/update/status");
+    const badge = document.getElementById("updateVersionBadge");
+    if (badge) badge.textContent = `v${st.version || "1.0.0"}`;
+    const repoInp = document.getElementById("updateRepoInput");
+    if (repoInp && !repoInp.value) repoInp.value = st.repo || "";
+    const tokInp = document.getElementById("updateTokenInput");
+    if (tokInp) {
+      tokInp.placeholder = st.has_token
+        ? "Token kayıtlı (değiştirmek için yenisini girin)"
+        : "GitHub Token (sadece gizli repo için)";
+    }
+  } catch {
+    // ignore
+  }
+  if (checkRemote) {
+    await checkForAppUpdate(true);
+  }
+}
+
+async function checkForAppUpdate(silent = false) {
+  const statusEl = document.getElementById("updateStatusText");
+  const applyBtn = document.getElementById("btnApplyUpdate");
+  const bannerBtn = document.getElementById("btnUpdateBanner");
+  if (!silent && statusEl) {
+    statusEl.textContent = "GitHub üzerinden son sürüm kontrol ediliyor...";
+  }
+  try {
+    const res = await apiFetch("/api/update/check");
+    if (!res.ok) {
+      if (!silent && statusEl) {
+        statusEl.textContent = res.error || "Güncelleme kontrol edilemedi.";
+      }
+      if (applyBtn) applyBtn.classList.add("hidden");
+      if (bannerBtn) bannerBtn.classList.add("hidden");
+      return res;
+    }
+    if (res.update_available) {
+      const notes = res.notes ? ` — ${res.notes}` : "";
+      if (statusEl) {
+        statusEl.innerHTML = `<span style="color:#86efac;font-weight:600;">✨ Yeni sürüm hazır: v${escapeHtml(res.latest_version)}</span>${escapeHtml(notes)}`;
+      }
+      if (applyBtn) {
+        applyBtn.textContent = `⬆ v${res.latest_version} Sürümüne Güncelle`;
+        applyBtn.classList.remove("hidden");
+      }
+      if (bannerBtn) {
+        bannerBtn.textContent = `⬆ Güncelle (v${res.latest_version})`;
+        bannerBtn.title = `Yeni sürüm v${res.latest_version}${notes}`;
+        bannerBtn.classList.remove("hidden");
+      }
+    } else {
+      if (!silent && statusEl) {
+        statusEl.innerHTML = `<span style="color:#93c5fd;">✓ Uygulama güncel (v${escapeHtml(res.current_version)}).</span>`;
+      }
+      if (applyBtn) applyBtn.classList.add("hidden");
+      if (bannerBtn) bannerBtn.classList.add("hidden");
+    }
+    return res;
+  } catch (err) {
+    if (!silent && statusEl) {
+      statusEl.textContent = `Kontrol hatası: ${err.message}`;
+    }
+    return null;
+  }
+}
+
+async function applyAppUpdate() {
+  if (!confirm("Uygulama GitHub'daki son sürüme güncellenip otomatik yeniden başlatılacak.\nSohbet geçmişiniz (data/) korunur. Devam edilsin mi?")) {
+    return;
+  }
+  const applyBtn = document.getElementById("btnApplyUpdate");
+  const bannerBtn = document.getElementById("btnUpdateBanner");
+  const statusEl = document.getElementById("updateStatusText");
+  if (applyBtn) {
+    applyBtn.disabled = true;
+    applyBtn.textContent = "⏳ Güncelleniyor...";
+  }
+  if (bannerBtn) {
+    bannerBtn.disabled = true;
+    bannerBtn.textContent = "⏳ Güncelleniyor...";
+  }
+  if (statusEl) statusEl.textContent = "Güncel dosyalar indiriliyor ve uygulanıyor...";
+  try {
+    const res = await apiFetch("/api/update/apply", { method: "POST" });
+    if (statusEl) {
+      statusEl.innerHTML = `<span style="color:#86efac;">✓ v${escapeHtml(res.new_version)} yüklendi (${res.updated_files_count} dosya). Sunucu yeniden başlatılıyor...</span>`;
+    }
+    setTimeout(() => {
+      window.location.reload();
+    }, 3200);
+  } catch (err) {
+    alert(`Güncelleme hatası: ${err.message}`);
+    if (applyBtn) {
+      applyBtn.disabled = false;
+      applyBtn.textContent = "⬆ Şimdi Güncelle";
+    }
+    if (bannerBtn) {
+      bannerBtn.disabled = false;
+      bannerBtn.textContent = "⬆ Güncelle";
+    }
+  }
+}
+
+async function openHealthModal() {
+  await loadHealth();
+  const container = document.getElementById("healthCardsContainer");
+  container.innerHTML = state.providersHealth
+    .map((p) => {
+      const badge = p.installed
+        ? `<span style="color:#4ade80;font-weight:700;">● Hazır</span>`
+        : `<span style="color:#fbbf24;font-weight:700;">● Kurulum Gerekli</span>`;
+      return `
+        <div class="provider-health-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="ai-pill ${escapeHtml(p.provider)}" style="font-size:12.5px;padding:3px 10px;">
+              ${escapeHtml(p.label)}
+            </span>
+            ${badge}
+          </div>
+          <div style="font-size:12.5px;color:var(--text-secondary);">${escapeHtml(p.note || "")}</div>
+          ${
+            p.executable
+              ? `<div style="font-size:11.5px;font-family:Consolas,monospace;color:var(--text-muted);">Yol: ${escapeHtml(p.executable)}</div>`
+              : ""
+          }
+          ${
+            !p.installed && p.install_command
+              ? `<div style="background:var(--bg-root);padding:8px 10px;border-radius:7px;border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <code style="font-family:Consolas,monospace;font-size:12px;color:#93c5fd;">${escapeHtml(p.install_command)}</code>
+                  <button class="btn btn-sm copy-cmd-btn" data-cmd="${escapeHtml(p.install_command)}">Kopyala</button>
+                 </div>`
+              : ""
+          }
+          <div style="display:flex;gap:6px;align-items:center;margin-top:2px;">
+            <input
+              type="text"
+              class="search-input custom-bin-input"
+              data-prov="${escapeHtml(p.provider)}"
+              value="${escapeHtml(p.custom_path || "")}"
+              placeholder="Özel çalıştırılabilir dosya yolu (isteğe bağlı)"
+              style="font-size:12px;padding:5px 8px;"
+            />
+            <button class="btn btn-sm save-bin-btn" data-prov="${escapeHtml(p.provider)}">Kaydet</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+  document.getElementById("healthModal").classList.remove("hidden");
+  loadUpdateStatus(false);
+}
+
+async function openFolderModal(initialPath) {
+  const startPath =
+    initialPath !== undefined ? initialPath : state.selectedProjectPath || "";
+  await navigateFolderBrowser(startPath);
+  document.getElementById("folderModal").classList.remove("hidden");
+}
+
+async function navigateFolderBrowser(targetPath = "") {
+  const data = await apiFetch(`/api/fs/list?path=${encodeURIComponent(targetPath)}`);
+  state.folderBrowserCurrent = data.current;
+  document.getElementById("folderCurrentInput").value = data.current;
+  document.getElementById("btnUpFolder").dataset.parent = data.parent || "";
+
+  document.getElementById("folderShortcuts").innerHTML = (data.shortcuts || [])
+    .map(
+      (s) =>
+        `<button class="btn btn-sm folder-shortcut-btn" data-path="${escapeHtml(s.path)}">📁 ${escapeHtml(s.label)}</button>`
+    )
+    .join("");
+
+  const dirList = document.getElementById("folderDirList");
+  if (!data.directories.length) {
+    dirList.innerHTML = `<div style="padding:14px;color:var(--text-muted);font-size:12.5px;">Alt klasör bulunmuyor.</div>`;
+  } else {
+    dirList.innerHTML = data.directories
+      .map(
+        (d) =>
+          `<div class="dir-row" data-path="${escapeHtml(d.path)}">📁 <span>${escapeHtml(d.name)}</span></div>`
+      )
+      .join("");
+  }
+}
+
+function updateSidebarTabUi() {
+  const isChats = state.sidebarView === "chats";
+  document.getElementById("tabChats").classList.toggle("active", isChats);
+  document.getElementById("tabProjects").classList.toggle("active", !isChats);
+}
+
+// ------------------------------------------------------------------
+// Event Listeners Initialization
+// ------------------------------------------------------------------
+function bindEvents() {
+  document.getElementById("btnToggleSidebar").onclick = () => {
+    document.getElementById("sidebar").classList.toggle("collapsed");
+  };
+
+  document.getElementById("btnNewChat").onclick = () => startNewChatFlow();
+  document.getElementById("btnNewProject").onclick = () => startNewProjectFlow();
+
+  document.getElementById("tabChats").onclick = () => {
+    state.sidebarView = "chats";
+    updateSidebarTabUi();
+    renderSidebarList();
+    if (!state.activeThread) {
+      state.selectedMode = "chat";
+      state.selectedProjectName = null;
+      state.selectedProjectPath = null;
+      renderTopbar();
+      renderComposerState();
+      renderMessages();
+    }
+  };
+
+  document.getElementById("tabProjects").onclick = () => {
+    state.sidebarView = "projects";
+    updateSidebarTabUi();
+    renderSidebarList();
+  };
+
+  document.getElementById("btnSyncLocal").onclick = () => syncLocalHistory(true);
+
+  document.getElementById("btnOpenWebImport").onclick = () => {
+    document.getElementById("webImportStatus").textContent = "";
+    document.getElementById("webImportModal").classList.remove("hidden");
+  };
+  document.getElementById("btnCloseWebImport").onclick = () =>
+    document.getElementById("webImportModal").classList.add("hidden");
+  document.getElementById("btnUploadArchive").onclick = async () => {
+    const fileInp = document.getElementById("archiveFileInput");
+    const statusEl = document.getElementById("webImportStatus");
+    if (!fileInp.files || !fileInp.files[0]) {
+      statusEl.textContent = "Lütfen bir .zip veya conversations.json dosyası seçin.";
+      return;
+    }
+    const fd = new FormData();
+    fd.append("file", fileInp.files[0]);
+    statusEl.textContent = "Yedek dosyası ayrıştırılıyor...";
+    try {
+      const res = await fetch("/api/import-archive", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Yükleme başarısız");
+      statusEl.textContent = `✓ ${data.stats.imported} sohbet başarıyla eklendi (${data.stats.skipped} zaten mevcuttu).`;
+      await loadThreads();
+      setTimeout(() => {
+        document.getElementById("webImportModal").classList.add("hidden");
+      }, 1200);
+    } catch (err) {
+      statusEl.textContent = `Hata: ${err.message}`;
+    }
+  };
+
+  document.getElementById("searchInput").oninput = (e) => {
+    loadThreads(e.target.value);
+  };
+
+  document.getElementById("threadList").onclick = async (e) => {
+    const addProjChatBtn = e.target.closest("[data-new-proj-name]");
+    if (addProjChatBtn) {
+      e.stopPropagation();
+      const pName = addProjChatBtn.getAttribute("data-new-proj-name");
+      const pPath = addProjChatBtn.getAttribute("data-new-proj-path") || null;
+      state.activeThread = null;
+      state.messages = [];
+      state.selectedProjectName = pName;
+      state.selectedProjectPath = pPath;
+      state.selectedMode = "agent";
+      renderSidebarList();
+      renderTopbar();
+      renderComposerState();
+      renderMessages();
+      if (!pPath) {
+        state.folderPickerIntent = "bind";
+        openFolderModal();
+      } else {
+        document.getElementById("promptInput").focus();
+      }
+      return;
+    }
+
+    const toggleHeader = e.target.closest("[data-proj-toggle]");
+    if (toggleHeader) {
+      const key = toggleHeader.getAttribute("data-proj-toggle");
+      if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
+      else state.collapsedProjects.add(key);
+      renderSidebarList();
+      return;
+    }
+
+    const delBtn = e.target.closest("[data-del-tid]");
+    if (delBtn) {
+      e.stopPropagation();
+      const tid = delBtn.getAttribute("data-del-tid");
+      if (confirm("Bu oturumu silmek istediğinize emin misiniz?")) {
+        await apiFetch(`/api/threads/${tid}`, { method: "DELETE" });
+        if (state.activeThread && state.activeThread.id === tid) {
+          state.activeThread = null;
+          state.messages = [];
+          renderMessages();
+          renderTopbar();
+        }
+        await loadThreads();
+      }
+      return;
+    }
+
+    const hubItem = e.target.closest("[data-tid]");
+    if (hubItem) {
+      await selectThread(hubItem.getAttribute("data-tid"));
+    }
+  };
+
+  // Rename Thread Title
+  document.getElementById("activeThreadTitle").onclick = async () => {
+    if (!state.activeThread) return;
+    const next = prompt("Başlığı düzenle:", state.activeThread.title);
+    if (next && next.trim()) {
+      const data = await apiFetch(`/api/threads/${state.activeThread.id}`, {
+        method: "PATCH",
+        body: { title: next.trim() },
+      });
+      state.activeThread = data.thread;
+      upsertThreadInList(data.thread);
+      renderTopbar();
+      renderSidebarList();
+    }
+  };
+
+  document.getElementById("btnRefreshQuotas").onclick = () => loadQuotas(true);
+
+  // MarkItDown / Docling Plugin Pills
+  document.querySelectorAll(".plugin-pill").forEach((btn) => {
+    btn.onclick = () => applyPluginToPendingAttachments(btn.dataset.plugin);
+  });
+
+  // File Attachment Button, Input, Chips & Paste
+  const fileInp = document.getElementById("fileUploadInput");
+  document.getElementById("btnAttachFile").onclick = () => fileInp.click();
+  fileInp.onchange = () => {
+    if (fileInp.files && fileInp.files.length) {
+      uploadSelectedFiles(fileInp.files);
+      fileInp.value = "";
+    }
+  };
+
+  document.getElementById("attachmentStrip").onclick = (e) => {
+    const rem = e.target.closest(".remove-att-btn");
+    if (rem) {
+      const uid = rem.dataset.uid;
+      state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== uid);
+      renderPendingAttachments();
+      return;
+    }
+    const prev = e.target.closest(".preview-md-btn");
+    if (prev) openMarkdownPreview(prev.dataset.uid);
+  };
+
+  document.getElementById("btnCloseMdPreview").onclick = () =>
+    document.getElementById("mdPreviewModal").classList.add("hidden");
+
+  // Drag & Drop anywhere in window
+  let dragDepth = 0;
+  const dropOverlay = document.getElementById("dropOverlay");
+  window.addEventListener("dragenter", (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+      e.preventDefault();
+      dragDepth += 1;
+      dropOverlay.classList.remove("hidden");
+    }
+  });
+  window.addEventListener("dragover", (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+      e.preventDefault();
+    }
+  });
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropOverlay.classList.add("hidden");
+  });
+  window.addEventListener("drop", (e) => {
+    dragDepth = 0;
+    dropOverlay.classList.add("hidden");
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      e.preventDefault();
+      uploadSelectedFiles(e.dataTransfer.files);
+    }
+  });
+
+  // Clipboard Ctrl+V image / file paste into prompt
+  document.getElementById("promptInput").addEventListener("paste", (e) => {
+    const items = e.clipboardData?.files;
+    if (items && items.length) {
+      e.preventDefault();
+      uploadSelectedFiles(items);
+    }
+  });
+
+  // Provider selector pills
+  document.querySelectorAll(".provider-btn").forEach((btn) => {
+    btn.onclick = async () => {
+      state.selectedProvider = btn.getAttribute("data-provider");
+      syncModelAndEffortForProvider(state.selectedProvider);
+      renderComposerState();
+      renderQuotas();
+      if (state.activeThread) {
+        const data = await apiFetch(`/api/threads/${state.activeThread.id}`, {
+          method: "PATCH",
+          body: {
+            active_provider: state.selectedProvider,
+            active_model: state.selectedModel,
+            reasoning_effort: state.selectedEffort,
+          },
+        });
+        state.activeThread = data.thread;
+      }
+    };
+  });
+
+  // Model & Thinking Effort selectors
+  document.getElementById("modelSelect").onchange = async (e) => {
+    const newModel = e.target.value;
+    syncModelAndEffortForProvider(state.selectedProvider, newModel, null);
+    renderComposerState();
+    if (state.activeThread) {
+      const data = await apiFetch(`/api/threads/${state.activeThread.id}`, {
+        method: "PATCH",
+        body: {
+          active_model: state.selectedModel,
+          reasoning_effort: state.selectedEffort,
+        },
+      });
+      state.activeThread = data.thread;
+    }
+  };
+
+  document.getElementById("effortSelect").onchange = async (e) => {
+    state.selectedEffort = e.target.value;
+    state.providerPrefs[state.selectedProvider] = {
+      model: state.selectedModel,
+      effort: state.selectedEffort,
+    };
+    updateSwitchNotice();
+    if (state.activeThread) {
+      const data = await apiFetch(`/api/threads/${state.activeThread.id}`, {
+        method: "PATCH",
+        body: { reasoning_effort: state.selectedEffort },
+      });
+      state.activeThread = data.thread;
+    }
+  };
+
+  // Handoff strategy
+  document.getElementById("handoffSelect").onchange = async (e) => {
+    state.selectedStrategy = e.target.value;
+    if (state.activeThread) {
+      const data = await apiFetch(`/api/threads/${state.activeThread.id}`, {
+        method: "PATCH",
+        body: { handoff_strategy: state.selectedStrategy },
+      });
+      state.activeThread = data.thread;
+    }
+  };
+
+  // Textarea Enter & Auto-resize
+  const promptInput = document.getElementById("promptInput");
+  promptInput.addEventListener("input", () => {
+    promptInput.style.height = "auto";
+    const nextH = Math.min(promptInput.scrollHeight, 200);
+    promptInput.style.height = nextH + "px";
+    promptInput.style.overflowY = promptInput.scrollHeight > 200 ? "auto" : "hidden";
+  });
+  promptInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      if (!state.activeThread || !state.activeThreadIds.has(state.activeThread.id)) {
+        sendMessage();
+      }
+    }
+  });
+
+  document.getElementById("btnSend").onclick = sendMessage;
+  document.getElementById("btnStop").onclick = async () => {
+    if (state.activeThread) {
+      await apiFetch(`/api/threads/${state.activeThread.id}/cancel`, { method: "POST" });
+    }
+  };
+
+  // Copy code & Markdown preview inside messagesInner
+  document.getElementById("messagesInner").onclick = (e) => {
+    const copyBtn = e.target.closest(".copy-code-btn");
+    if (copyBtn) {
+      const code = decodeURIComponent(copyBtn.getAttribute("data-code") || "");
+      navigator.clipboard.writeText(code);
+      copyBtn.textContent = "Kopyalandı ✓";
+      setTimeout(() => (copyBtn.textContent = "Kopyala"), 1500);
+      return;
+    }
+    const prevBtn = e.target.closest(".preview-md-btn");
+    if (prevBtn) {
+      openMarkdownPreview(prevBtn.dataset.uid);
+    }
+  };
+
+  // Diff Drawer
+  document.getElementById("btnToggleDiff").onclick = () => {
+    state.diffOpen = !state.diffOpen;
+    document.getElementById("diffDrawer").classList.toggle("hidden", !state.diffOpen);
+    if (state.diffOpen) refreshDiff();
+  };
+  document.getElementById("btnCloseDiff").onclick = closeDiffDrawer;
+  document.getElementById("btnRefreshDiff").onclick = refreshDiff;
+  document.getElementById("btnResetBaseline").onclick = async () => {
+    if (!state.activeThread) return;
+    await apiFetch(`/api/threads/${state.activeThread.id}/diff/reset`, { method: "POST" });
+    await refreshDiff();
+  };
+
+  // Auto-Update Controls
+  const updateBannerBtn = document.getElementById("btnUpdateBanner");
+  if (updateBannerBtn) updateBannerBtn.onclick = applyAppUpdate;
+  const checkUpdateBtn = document.getElementById("btnCheckUpdate");
+  if (checkUpdateBtn) checkUpdateBtn.onclick = () => checkForAppUpdate(false);
+  const applyUpdateBtn = document.getElementById("btnApplyUpdate");
+  if (applyUpdateBtn) applyUpdateBtn.onclick = applyAppUpdate;
+  const saveUpdateCfgBtn = document.getElementById("btnSaveUpdateConfig");
+  if (saveUpdateCfgBtn) {
+    saveUpdateCfgBtn.onclick = async () => {
+      const repo = document.getElementById("updateRepoInput").value.trim();
+      const tokenVal = document.getElementById("updateTokenInput").value.trim();
+      const body = { repo };
+      if (tokenVal) body.token = tokenVal;
+      await apiFetch("/api/update/config", { method: "POST", body });
+      document.getElementById("updateTokenInput").value = "";
+      await loadUpdateStatus(false);
+      await checkForAppUpdate(false);
+    };
+  }
+
+  // Health Modal
+  document.getElementById("healthStrip").onclick = openHealthModal;
+  document.getElementById("btnCloseHealth").onclick = () =>
+    document.getElementById("healthModal").classList.add("hidden");
+  document.getElementById("btnRescanHealth").onclick = openHealthModal;
+  document.getElementById("healthCardsContainer").onclick = async (e) => {
+    const copyCmd = e.target.closest(".copy-cmd-btn");
+    if (copyCmd) {
+      navigator.clipboard.writeText(copyCmd.dataset.cmd || "");
+      copyCmd.textContent = "Kopyalandı ✓";
+      setTimeout(() => (copyCmd.textContent = "Kopyala"), 1500);
+      return;
+    }
+    const saveBin = e.target.closest(".save-bin-btn");
+    if (saveBin) {
+      const prov = saveBin.dataset.prov;
+      const inp = document.querySelector(`.custom-bin-input[data-prov="${prov}"]`);
+      await apiFetch("/api/providers/settings", {
+        method: "POST",
+        body: { provider: prov, custom_path: inp ? inp.value : "" },
+      });
+      await openHealthModal();
+    }
+  };
+
+  // Folder Picker Modal
+  document.getElementById("btnPickFolder").onclick = () => {
+    state.folderPickerIntent = "bind";
+    openFolderModal();
+  };
+  document.getElementById("btnCloseFolder").onclick = () =>
+    document.getElementById("folderModal").classList.add("hidden");
+  document.getElementById("btnCancelFolder").onclick = () =>
+    document.getElementById("folderModal").classList.add("hidden");
+  document.getElementById("btnGoFolderInput").onclick = () =>
+    navigateFolderBrowser(document.getElementById("folderCurrentInput").value);
+  document.getElementById("btnUpFolder").onclick = (e) => {
+    if (e.currentTarget.dataset.parent) {
+      navigateFolderBrowser(e.currentTarget.dataset.parent);
+    }
+  };
+  document.getElementById("folderShortcuts").onclick = (e) => {
+    const b = e.target.closest(".folder-shortcut-btn");
+    if (b) navigateFolderBrowser(b.dataset.path);
+  };
+  document.getElementById("folderDirList").onclick = (e) => {
+    const r = e.target.closest(".dir-row");
+    if (r) navigateFolderBrowser(r.dataset.path);
+  };
+  document.getElementById("btnCreateSubfolder").onclick = async () => {
+    const nameInp = document.getElementById("newFolderNameInput");
+    const name = nameInp.value.trim();
+    if (!name) return;
+    const res = await apiFetch("/api/fs/mkdir", {
+      method: "POST",
+      body: { parent: state.folderBrowserCurrent, name },
+    });
+    nameInp.value = "";
+    await navigateFolderBrowser(res.path);
+  };
+  document.getElementById("btnConfirmFolder").onclick = async () => {
+    const chosenPath = state.folderBrowserCurrent;
+    const folderName =
+      chosenPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "Proje";
+    document.getElementById("folderModal").classList.add("hidden");
+
+    if (state.folderPickerIntent === "new_project") {
+      const data = await apiFetch("/api/projects", {
+        method: "POST",
+        body: { name: folderName, path: chosenPath },
+      });
+      await loadThreads();
+      state.activeThread = null;
+      state.messages = [];
+      state.selectedMode = "agent";
+      state.selectedProjectName = data.project.name;
+      state.selectedProjectPath = data.project.path;
+      state.sidebarView = "projects";
+      updateSidebarTabUi();
+      renderSidebarList();
+      renderTopbar();
+      renderComposerState();
+      renderMessages();
+      document.getElementById("promptInput").focus();
+      return;
+    }
+
+    state.selectedProjectPath = chosenPath;
+    if (!state.selectedProjectName) {
+      state.selectedProjectName = folderName;
+    }
+    state.selectedMode = "agent";
+    if (state.activeThread) {
+      const data = await apiFetch(`/api/threads/${state.activeThread.id}`, {
+        method: "PATCH",
+        body: {
+          mode: "agent",
+          project_path: state.selectedProjectPath,
+          project_name: state.selectedProjectName,
+        },
+      });
+      state.activeThread = data.thread;
+      upsertThreadInList(data.thread);
+      renderSidebarList();
+      refreshDiff();
+    }
+    renderTopbar();
+    renderComposerState();
+  };
+
+  // Compact Button
+  const compactBtn = document.getElementById("btnCompactThread");
+  if (compactBtn) {
+    compactBtn.onclick = () => runCompact("", true);
+  }
+
+  // Summary Modal
+  document.getElementById("btnSummaryModal").onclick = async () => {
+    const thread = await ensureActiveThread();
+    document.getElementById("summaryTextarea").value = thread.rolling_summary || "";
+    document.getElementById("summaryModal").classList.remove("hidden");
+  };
+  document.getElementById("btnCloseSummary").onclick = () =>
+    document.getElementById("summaryModal").classList.add("hidden");
+  document.getElementById("btnGenerateLocalSummary").onclick = async () => {
+    if (!state.activeThread) return;
+    const data = await apiFetch(`/api/threads/${state.activeThread.id}/summarize`, {
+      method: "POST",
+      body: { use_ai: false },
+    });
+    state.activeThread = data.thread;
+    document.getElementById("summaryTextarea").value = data.summary || "";
+  };
+  document.getElementById("btnGenerateAiSummary").onclick = async (e) => {
+    if (!state.activeThread) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Özetleniyor...";
+    try {
+      const data = await apiFetch(`/api/threads/${state.activeThread.id}/summarize`, {
+        method: "POST",
+        body: { use_ai: true, provider: state.selectedProvider },
+      });
+      state.activeThread = data.thread;
+      document.getElementById("summaryTextarea").value = data.summary || "";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "✨ Seçili AI ile Özetle";
+    }
+  };
+  document.getElementById("btnSaveSummary").onclick = async () => {
+    if (!state.activeThread) return;
+    const val = document.getElementById("summaryTextarea").value.trim() || null;
+    const data = await apiFetch(`/api/threads/${state.activeThread.id}`, {
+      method: "PATCH",
+      body: { rolling_summary: val },
+    });
+    state.activeThread = data.thread;
+    document.getElementById("summaryModal").classList.add("hidden");
+  };
+}
+
+// ------------------------------------------------------------------
+// Boot
+// ------------------------------------------------------------------
+async function init() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+  bindEvents();
+  connectWebSocket();
+  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true)]);
+  await syncLocalHistory(false);
+  updateSidebarTabUi();
+  renderTopbar();
+  renderComposerState();
+  renderMessages();
+  setInterval(() => loadQuotas(false), 120000);
+}
+
+init();

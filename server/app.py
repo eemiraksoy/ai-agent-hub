@@ -1,0 +1,1229 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import uuid
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+from aiohttp import WSMsgType, web
+
+from server.db import HubDatabase
+from server.handoff import (
+    build_handoff_prompt,
+    build_local_structured_summary,
+    estimate_tokens,
+    format_verbatim_messages,
+)
+from server.providers.base import BaseCLIAdapter
+from server.providers.claude_adapter import ClaudeCLIAdapter
+from server.providers.codex_adapter import CodexCLIAdapter
+from server.providers.gemini_adapter import GeminiCLIAdapter
+from server.services.archive_importer import import_web_archive_bytes
+from server.services.attachment_service import (
+    AttachmentService,
+    build_attachment_prompt_block,
+)
+from server.services.diff_service import WorkspaceDiffService
+from server.services.history_scanner import ExternalHistoryScanner
+from server.services.quota_service import QuotaService
+from server.services.update_service import UpdateService
+from server.types import VALID_MODES, VALID_PROVIDERS, VALID_STRATEGIES
+
+
+class OrchestratorHub:
+    def __init__(self, db: HubDatabase | None = None) -> None:
+        self.db = db or HubDatabase()
+        self.diff_service = WorkspaceDiffService()
+        self.history_scanner = ExternalHistoryScanner()
+        self.quota_service = QuotaService()
+        self.attachment_service = AttachmentService()
+        self.update_service = UpdateService()
+        self.ws_clients: set[web.WebSocketResponse] = set()
+        self.active_runs: dict[str, dict[str, Any]] = {}  # thread_id -> run metadata
+
+        self.adapters: dict[str, BaseCLIAdapter] = {
+            "gemini": GeminiCLIAdapter(
+                get_custom_path=lambda: self.db.get_setting("bin_gemini")
+            ),
+            "claude": ClaudeCLIAdapter(
+                get_custom_path=lambda: self.db.get_setting("bin_claude")
+            ),
+            "codex": CodexCLIAdapter(
+                get_custom_path=lambda: self.db.get_setting("bin_codex")
+            ),
+        }
+
+    async def broadcast(self, payload: dict[str, Any]) -> None:
+        if not self.ws_clients:
+            return
+        raw = json.dumps(payload, ensure_ascii=False)
+        stale: list[web.WebSocketResponse] = []
+        for ws in list(self.ws_clients):
+            if ws.closed:
+                stale.append(ws)
+                continue
+            try:
+                await ws.send_str(raw)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            self.ws_clients.discard(ws)
+
+    async def check_all_health(self) -> list[dict[str, Any]]:
+        results = await asyncio.gather(
+            self.adapters["gemini"].check_health(),
+            self.adapters["claude"].check_health(),
+            self.adapters["codex"].check_health(),
+        )
+        out = []
+        for r in results:
+            d = r.to_dict()
+            d["custom_path"] = self.db.get_setting(f"bin_{r.provider}", "")
+            d["catalog"] = self.adapters[r.provider].get_model_catalog()
+            out.append(d)
+        return out
+
+    def get_all_catalogs(self) -> dict[str, Any]:
+        return {
+            p: self.adapters[p].get_model_catalog()
+            for p in VALID_PROVIDERS
+        }
+
+    def resolve_execution_cwd(self, mode: str, project_path: str | None) -> str:
+        if mode == "agent" and project_path:
+            p = Path(project_path)
+            if p.is_dir():
+                return str(p)
+        return str(self.db.chat_sandbox_dir)
+
+    async def compact_thread(
+        self,
+        thread_id: str,
+        provider: str | None = None,
+        use_ai: bool = True,
+        focus_note: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Gemini / Antigravity benzeri /compact işlemi:
+        - Konuşma geçmişini yoğun, yapılandırılmış bir bağlam özetine sıkıştırır.
+        - Eski şişmiş CLI oturumlarını (--resume) sıfırlar.
+        - Sonraki mesajda sıfırdan temiz oturum + sadece sıkıştırılmış özet ile devam edilmesini sağlar.
+        - Sohbete görsel bir sistem kartı (role='system') ekler.
+        """
+        if thread_id in self.active_runs:
+            raise web.HTTPConflict(
+                text=json.dumps(
+                    {"error": "Bu sohbette aktif bir yanıt sürerken /compact çalıştırılamaz."},
+                    ensure_ascii=False,
+                ),
+                content_type="application/json",
+            )
+
+        thread = self.db.get_thread(thread_id)
+        if not thread:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": "Sohbet bulunamadı."}, ensure_ascii=False),
+                content_type="application/json",
+            )
+
+        all_msgs = self.db.list_messages(thread_id)
+        clean_msgs = [
+            m
+            for m in all_msgs
+            if m.role in ("user", "assistant")
+            and m.content.strip()
+            and not m.content.strip().startswith("**Hata (")
+        ]
+        if not clean_msgs:
+            return {
+                "compacted": False,
+                "error": "Sıkıştırılacak yeterli sohbet mesajı bulunmuyor.",
+                "thread": thread.to_dict(),
+            }
+
+        prev_anchor = int(getattr(thread, "compacted_after_seq", 0) or 0)
+        new_since_compact = [m for m in clean_msgs if m.seq > prev_anchor] if prev_anchor > 0 else clean_msgs
+        if not new_since_compact:
+            return {
+                "compacted": False,
+                "error": "Sohbet zaten son mesaja kadar sıkıştırılmış durumda.",
+                "thread": thread.to_dict(),
+            }
+
+        before_tokens = sum(estimate_tokens(m.content) for m in new_since_compact)
+        if prev_anchor > 0 and thread.rolling_summary:
+            before_tokens += estimate_tokens(thread.rolling_summary)
+
+        # Build source material for summarization
+        source_blocks: list[str] = []
+        if prev_anchor > 0 and thread.rolling_summary:
+            source_blocks.append(f"## Önceki Sıkıştırılmış Özet\n{thread.rolling_summary.strip()}")
+        raw_transcript = format_verbatim_messages(new_since_compact)
+        if len(raw_transcript) > 22000:
+            older_part = build_local_structured_summary(new_since_compact[:-4])
+            recent_part = format_verbatim_messages(new_since_compact[-4:])
+            source_blocks.append(f"## Ara Özet\n{older_part}\n\n## Son Mesajlar\n{recent_part}")
+        else:
+            source_blocks.append(f"## Konuşma Mesajları\n{raw_transcript}")
+        source_text = "\n\n".join(source_blocks)
+
+        local_fallback = (
+            ((thread.rolling_summary or "").strip() + "\n\n" if prev_anchor > 0 and thread.rolling_summary else "")
+            + build_local_structured_summary(new_since_compact)
+        ).strip()
+
+        final_summary = local_fallback
+        engine_label = "Yerel Hızlı Sıkıştırma (0 Token)"
+
+        # Prefer Gemini (or requested provider) for high-quality /compact summary
+        chosen_provider = provider if provider in VALID_PROVIDERS else "gemini"
+        if use_ai:
+            adapter = self.adapters.get(chosen_provider)
+            if not adapter or not adapter.resolve_binary():
+                # Fallback to thread's active provider if gemini CLI isn't available
+                chosen_provider = thread.active_provider
+                adapter = self.adapters.get(chosen_provider)
+            if adapter and adapter.resolve_binary():
+                focus_instruction = (
+                    f"\n- Kullanıcının özel odak talimatı: {focus_note.strip()}"
+                    if focus_note and focus_note.strip()
+                    else ""
+                )
+                compact_prompt = (
+                    "Görevin: Bu konuşmayı bağlam penceresini boşaltmak için yoğun ve eksiksiz şekilde sıkıştırmak (/compact).\n"
+                    "Kurallar:\n"
+                    "- Yanıtı doğrudan Türkçe ve temiz Markdown başlıkları/maddeleriyle yaz (giriş/çıkış cümlesi ekleme).\n"
+                    "- Şu bölümleri kısa ve net tut: 1) Amaç & Konu, 2) Alınan Kararlar & Önemli Bulgular, "
+                    "3) Kritik Veriler / Dosyalar / Parametreler, 4) Kaldığımız Yer & Sonraki Adım."
+                    f"{focus_instruction}\n"
+                    "- Gereksiz sohbet detaylarını at, teknik doğruluğu ve kritik değerleri koru.\n\n"
+                    f"<konusma_gecmisi>\n{source_text[:24000]}\n</konusma_gecmisi>"
+                )
+                # Use a fast model when compacting with Gemini to save quota & time
+                fast_model = "gemini-4-hydrogen" if chosen_provider == "gemini" else None
+
+                async def _noop(_ev: dict[str, Any]) -> None:
+                    return None
+
+                try:
+                    res = await adapter.run_turn(
+                        run_id=f"compact-{uuid.uuid4()}",
+                        prompt=compact_prompt,
+                        cwd=str(self.db.chat_sandbox_dir),
+                        mode="chat",
+                        resume_session_id=None,
+                        on_event=_noop,
+                        model=fast_model,
+                        reasoning_effort="low" if chosen_provider == "gemini" else None,
+                    )
+                    if res.text.strip():
+                        final_summary = res.text.strip()
+                        prov_names = {"gemini": "Gemini", "claude": "Claude", "codex": "ChatGPT"}
+                        engine_label = f"{prov_names.get(chosen_provider, chosen_provider)} (/compact)"
+                except Exception:
+                    # Fallback silently to local structured summary
+                    pass
+
+        after_tokens = estimate_tokens(final_summary)
+        saved_pct = (
+            max(0, min(99, round((1 - (after_tokens / before_tokens)) * 100)))
+            if before_tokens > 0
+            else 0
+        )
+
+        # Save compact summary, clear ALL old native CLI sessions, and append visible system divider
+        compact_meta = {
+            "type": "compact",
+            "engine": engine_label,
+            "compacted_messages": len(new_since_compact),
+            "before_tokens": before_tokens,
+            "after_tokens": after_tokens,
+            "saved_pct": saved_pct,
+            "focus_note": focus_note.strip() if focus_note and focus_note.strip() else None,
+        }
+        sys_msg = self.db.add_message(
+            thread_id=thread_id,
+            role="system",
+            content=final_summary,
+            provider=chosen_provider if use_ai else None,
+            handoff_meta=compact_meta,
+        )
+        updated_thread = self.db.update_thread(
+            thread_id,
+            rolling_summary=final_summary,
+            compacted_after_seq=sys_msg.seq,
+        )
+        self.db.clear_all_provider_sessions(thread_id)
+
+        payload = {
+            "compacted": True,
+            "summary": final_summary,
+            "meta": compact_meta,
+            "system_message": sys_msg.to_dict(),
+            "thread": updated_thread.to_dict() if updated_thread else thread.to_dict(),
+        }
+        await self.broadcast({"type": "thread_compacted", **payload})
+        return payload
+
+    async def execute_turn(
+        self,
+        thread_id: str,
+        user_content: str,
+        provider: str,
+        mode: str | None = None,
+        project_path: str | None = None,
+        handoff_strategy: str | None = None,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        attachment_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if thread_id in self.active_runs:
+            raise web.HTTPConflict(
+                text=json.dumps(
+                    {"error": "Bu sohbette zaten çalışan bir AI yanıtı var."},
+                    ensure_ascii=False,
+                ),
+                content_type="application/json",
+            )
+
+        thread = self.db.get_thread(thread_id)
+        if not thread:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": "Sohbet bulunamadı."}, ensure_ascii=False),
+                content_type="application/json",
+            )
+
+        previous_mode = thread.mode
+        previous_model = thread.active_model
+
+        if provider not in VALID_PROVIDERS:
+            provider = thread.active_provider
+
+        catalog = self.adapters[provider].get_model_catalog()
+        valid_model_ids = {m["id"] for m in catalog.get("models", [])}
+        chosen_model = (
+            model
+            if model in valid_model_ids
+            else (
+                thread.active_model
+                if thread.active_model in valid_model_ids
+                else catalog.get("default_model")
+            )
+        )
+        model_entry = next(
+            (m for m in catalog.get("models", []) if m["id"] == chosen_model),
+            None,
+        )
+        allowed_efforts = model_entry.get("efforts", []) if model_entry else []
+        if not allowed_efforts:
+            chosen_effort = None
+        elif reasoning_effort in allowed_efforts:
+            chosen_effort = reasoning_effort
+        elif thread.reasoning_effort in allowed_efforts:
+            chosen_effort = thread.reasoning_effort
+        else:
+            chosen_effort = (
+                model_entry.get("default_effort")
+                if model_entry
+                else catalog.get("default_effort")
+            )
+
+        updates: dict[str, Any] = {
+            "active_provider": provider,
+            "active_model": chosen_model,
+            "reasoning_effort": chosen_effort,
+        }
+        if mode in VALID_MODES:
+            updates["mode"] = mode
+        if project_path is not None:
+            updates["project_path"] = project_path.strip() or None
+        if handoff_strategy in VALID_STRATEGIES:
+            updates["handoff_strategy"] = handoff_strategy
+
+        thread = self.db.update_thread(thread_id, **updates) or thread
+
+        # If mode switched (chat <-> agent) or model changed on same provider,
+        # reset native CLI session so the new mode persona (ChatGPT vs Codex Agent) & model take effect cleanly!
+        if thread.mode != previous_mode or (
+            previous_model and chosen_model and previous_model != chosen_model
+        ):
+            self.db.clear_provider_session(thread_id, provider)
+        # Also if an imported external Codex session is now in pure Chat mode, don't replay its old Codex Agent session
+        if (
+            thread.mode == "chat"
+            and provider == "codex"
+            and thread.source_external_id
+            and thread.source_external_id.startswith("codex:")
+        ):
+            self.db.clear_provider_session(thread_id, "codex")
+
+        # Ensure baseline snapshot exists for Agent mode
+        if thread.mode == "agent" and thread.project_path:
+            self.diff_service.capture_baseline(thread.id, thread.project_path)
+
+        prior_messages = self.db.list_messages(thread_id)
+        prov_session = self.db.get_provider_session(thread_id, provider)
+
+        workspace_changed: list[str] = []
+        if thread.mode == "agent" and thread.project_path:
+            diff_state = self.diff_service.get_workspace_diff(thread.id, thread.project_path)
+            workspace_changed = [f["path"] for f in diff_state.get("files", [])]
+
+        attachments = self.attachment_service.get_attachments(attachment_ids or [])
+        att_block, image_paths, extra_dirs = build_attachment_prompt_block(attachments)
+        prompt_with_attachments = (
+            f"{att_block}\n\n{user_content}".strip() if att_block else user_content
+        )
+
+        handoff = build_handoff_prompt(
+            thread=thread,
+            prior_messages=prior_messages,
+            current_user_message=prompt_with_attachments,
+            target_provider=provider,
+            provider_session=prov_session,
+            strategy_override=thread.handoff_strategy,
+            workspace_modified_files=workspace_changed,
+        )
+
+        user_msg = self.db.add_message(
+            thread_id=thread_id,
+            role="user",
+            content=user_content,
+            provider=None,
+            attachments=attachments,
+        )
+
+        assistant_msg = self.db.add_message(
+            thread_id=thread_id,
+            role="assistant",
+            content="",
+            provider=provider,
+            model=chosen_model,
+            reasoning_effort=chosen_effort,
+            handoff_meta=handoff.to_meta(),
+        )
+
+        updated_thread = self.db.get_thread(thread_id)
+        run_id = str(uuid.uuid4())
+        self.active_runs[thread_id] = {
+            "run_id": run_id,
+            "provider": provider,
+            "assistant_message_id": assistant_msg.id,
+        }
+
+        await self.broadcast(
+            {
+                "type": "turn_started",
+                "thread": updated_thread.to_dict() if updated_thread else thread.to_dict(),
+                "user_message": user_msg.to_dict(),
+                "assistant_message": assistant_msg.to_dict(),
+                "run_id": run_id,
+            }
+        )
+
+        asyncio.create_task(
+            self._run_provider_task(
+                run_id=run_id,
+                thread_id=thread_id,
+                assistant_message_id=assistant_msg.id,
+                assistant_seq=assistant_msg.seq,
+                provider=provider,
+                model=chosen_model,
+                reasoning_effort=chosen_effort,
+                user_content=prompt_with_attachments,
+                prior_messages=prior_messages,
+                workspace_changed=workspace_changed,
+                initial_handoff=handoff,
+                image_paths=image_paths,
+                extra_dirs=extra_dirs,
+            )
+        )
+
+        return {
+            "run_id": run_id,
+            "thread": updated_thread.to_dict() if updated_thread else thread.to_dict(),
+            "user_message": user_msg.to_dict(),
+            "assistant_message": assistant_msg.to_dict(),
+        }
+
+    async def _run_provider_task(
+        self,
+        run_id: str,
+        thread_id: str,
+        assistant_message_id: str,
+        assistant_seq: int,
+        provider: str,
+        model: str | None,
+        reasoning_effort: str | None,
+        user_content: str,
+        prior_messages: list[Any],
+        workspace_changed: list[str],
+        initial_handoff: Any,
+        image_paths: list[str] | None = None,
+        extra_dirs: list[str] | None = None,
+    ) -> None:
+        thread = self.db.get_thread(thread_id)
+        if not thread:
+            self.active_runs.pop(thread_id, None)
+            return
+
+        adapter = self.adapters[provider]
+        exec_cwd = self.resolve_execution_cwd(thread.mode, thread.project_path)
+        before_snap = (
+            self.diff_service.snapshot_single_turn(thread.project_path)
+            if thread.mode == "agent" and thread.project_path
+            else {}
+        )
+
+        accumulated_text: list[str] = []
+        accumulated_tools: list[dict[str, Any]] = []
+
+        async def _on_stream_event(ev: dict[str, Any]) -> None:
+            etype = ev.get("type")
+            if etype == "text_delta":
+                delta = str(ev.get("delta") or "")
+                if delta:
+                    accumulated_text.append(delta)
+                    await self.broadcast(
+                        {
+                            "type": "message_delta",
+                            "thread_id": thread_id,
+                            "message_id": assistant_message_id,
+                            "provider": provider,
+                            "delta": delta,
+                        }
+                    )
+            elif etype == "tool_event":
+                tool = ev.get("tool")
+                if tool:
+                    accumulated_tools.append(tool)
+                    await self.broadcast(
+                        {
+                            "type": "tool_event",
+                            "thread_id": thread_id,
+                            "message_id": assistant_message_id,
+                            "provider": provider,
+                            "tool": tool,
+                        }
+                    )
+
+        handoff_used = initial_handoff
+        try:
+            result = await adapter.run_turn(
+                run_id=run_id,
+                prompt=handoff_used.final_prompt,
+                cwd=exec_cwd,
+                mode=thread.mode,
+                resume_session_id=handoff_used.used_resume_session_id,
+                on_event=_on_stream_event,
+                model=model,
+                reasoning_effort=reasoning_effort,
+                image_paths=image_paths,
+                extra_dirs=extra_dirs,
+            )
+
+            # Automatic fallback if --resume session expired or belonged to another folder
+            if (
+                handoff_used.used_resume_session_id
+                and result.exit_code != 0
+                and not result.cancelled
+                and not result.text.strip()
+            ):
+                self.db.clear_provider_session(thread_id, provider)
+                accumulated_text.clear()
+                accumulated_tools.clear()
+                handoff_used = build_handoff_prompt(
+                    thread=thread,
+                    prior_messages=prior_messages,
+                    current_user_message=user_content,
+                    target_provider=provider,
+                    provider_session=None,
+                    strategy_override=thread.handoff_strategy,
+                    workspace_modified_files=workspace_changed,
+                    force_no_resume=True,
+                )
+                result = await adapter.run_turn(
+                    run_id=run_id,
+                    prompt=handoff_used.final_prompt,
+                    cwd=exec_cwd,
+                    mode=thread.mode,
+                    resume_session_id=None,
+                    on_event=_on_stream_event,
+                    model=model,
+                    reasoning_effort=reasoning_effort,
+                    image_paths=image_paths,
+                    extra_dirs=extra_dirs,
+                )
+
+            after_snap = (
+                self.diff_service.snapshot_single_turn(thread.project_path)
+                if thread.mode == "agent" and thread.project_path
+                else {}
+            )
+            fs_changed = self.diff_service.diff_between_snapshots(before_snap, after_snap)
+            all_modified = list(dict.fromkeys(result.modified_files + fs_changed))
+
+            final_content = result.text.strip() or "".join(accumulated_text).strip()
+            if result.cancelled:
+                final_content = (
+                    (final_content + "\n\n*(Durduruldu)*").strip()
+                    if final_content
+                    else "*(Yanıt kullanıcı tarafından durduruldu.)*"
+                )
+            elif not final_content and result.error:
+                final_content = f"**Hata ({adapter.label}):** {result.error}"
+
+            saved_msg = self.db.update_message(
+                message_id=assistant_message_id,
+                content=final_content or "*(Boş yanıt)*",
+                tool_events=result.tool_events or accumulated_tools,
+                modified_files=all_modified,
+                handoff_meta=handoff_used.to_meta(),
+            )
+
+            # Save native session ID & sync sequence so next turns use native --resume (0 extra tokens!)
+            if result.native_session_id and not result.error and not result.cancelled:
+                self.db.upsert_provider_session(
+                    thread_id=thread_id,
+                    provider=provider,
+                    native_session_id=result.native_session_id,
+                    last_synced_seq=assistant_seq,
+                )
+
+            refreshed_thread = self.db.get_thread(thread_id)
+            await self.broadcast(
+                {
+                    "type": "turn_completed",
+                    "thread_id": thread_id,
+                    "thread": refreshed_thread.to_dict() if refreshed_thread else None,
+                    "message": saved_msg.to_dict() if saved_msg else None,
+                    "error": result.error,
+                    "cancelled": result.cancelled,
+                }
+            )
+        except Exception as exc:
+            err_txt = f"**Beklenmeyen Sunucu Hatası:** {exc}"
+            saved_msg = self.db.update_message(
+                message_id=assistant_message_id,
+                content=err_txt,
+            )
+            await self.broadcast(
+                {
+                    "type": "turn_completed",
+                    "thread_id": thread_id,
+                    "message": saved_msg.to_dict() if saved_msg else None,
+                    "error": str(exc),
+                    "cancelled": False,
+                }
+            )
+        finally:
+            self.active_runs.pop(thread_id, None)
+
+    def cancel_thread_run(self, thread_id: str) -> bool:
+        info = self.active_runs.get(thread_id)
+        if not info:
+            return False
+        adapter = self.adapters.get(info["provider"])
+        if not adapter:
+            return False
+        return adapter.cancel_run(info["run_id"])
+
+
+HUB_KEY = web.AppKey("hub", OrchestratorHub)
+
+
+@web.middleware
+async def no_cache_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    resp = await handler(request)
+    if not isinstance(resp, web.WebSocketResponse):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
+    return resp
+
+
+def create_app(db: HubDatabase | None = None) -> web.Application:
+    hub = OrchestratorHub(db=db)
+    app = web.Application(
+        client_max_size=128 * 1024 * 1024,
+        middlewares=[no_cache_middleware],
+    )
+    app[HUB_KEY] = hub
+
+    client_dir = Path(__file__).resolve().parent.parent / "client"
+
+    # ------------------------------------------------------------------
+    # WebSocket Endpoint
+    # ------------------------------------------------------------------
+    async def ws_handler(request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse(heartbeat=25.0)
+        await ws.prepare(request)
+        hub.ws_clients.add(ws)
+        await ws.send_str(
+            json.dumps(
+                {"type": "connected", "active_thread_ids": list(hub.active_runs.keys())},
+                ensure_ascii=False,
+            )
+        )
+        try:
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    if msg.data == "ping":
+                        await ws.send_str(json.dumps({"type": "pong"}))
+                elif msg.type == WSMsgType.ERROR:
+                    break
+        finally:
+            hub.ws_clients.discard(ws)
+        return ws
+
+    # ------------------------------------------------------------------
+    # Providers Health & Binary Config
+    # ------------------------------------------------------------------
+    async def api_providers_health(_request: web.Request) -> web.Response:
+        health = await hub.check_all_health()
+        return web.json_response(
+            {"providers": health, "catalogs": hub.get_all_catalogs()}
+        )
+
+    async def api_quotas(request: web.Request) -> web.Response:
+        force = request.query.get("force") in ("1", "true", "yes")
+        data = await hub.quota_service.get_all_quotas(force=force)
+        return web.json_response(data)
+
+    async def api_providers_settings(request: web.Request) -> web.Response:
+        body = await request.json()
+        provider = body.get("provider")
+        custom_path = str(body.get("custom_path") or "").strip()
+        if provider not in VALID_PROVIDERS:
+            return web.json_response({"error": "Geçersiz sağlayıcı."}, status=400)
+        hub.db.set_setting(f"bin_{provider}", custom_path)
+        health = await hub.check_all_health()
+        return web.json_response({"providers": health})
+
+    # ------------------------------------------------------------------
+    # Threads CRUD & Summarization
+    # ------------------------------------------------------------------
+    async def api_list_threads(request: web.Request) -> web.Response:
+        q = request.query.get("q")
+        threads = [t.to_dict() for t in hub.db.list_threads(search=q)]
+        projects = [p.to_dict() for p in hub.db.list_projects()]
+        return web.json_response(
+            {
+                "threads": threads,
+                "projects": projects,
+                "active_thread_ids": list(hub.active_runs.keys()),
+            }
+        )
+
+    async def api_create_project(request: web.Request) -> web.Response:
+        body = await request.json()
+        name = str(body.get("name") or "").strip()
+        path = str(body.get("path") or "").strip() or None
+        if not name:
+            return web.json_response({"error": "Proje adı gerekli."}, status=400)
+        proj = hub.db.upsert_project(name=name, path=path, source="manual")
+        return web.json_response({"project": proj.to_dict()}, status=201)
+
+    async def api_sync_local(_request: web.Request) -> web.Response:
+        stats = hub.history_scanner.sync_all_into_db(hub.db)
+        threads = [t.to_dict() for t in hub.db.list_threads()]
+        projects = [p.to_dict() for p in hub.db.list_projects()]
+        return web.json_response(
+            {
+                "stats": stats,
+                "threads": threads,
+                "projects": projects,
+            }
+        )
+
+    async def api_import_archive(request: web.Request) -> web.Response:
+        reader = await request.multipart()
+        field = await reader.next()
+        if field is None:
+            return web.json_response({"error": "Dosya seçilmedi."}, status=400)
+        filename = getattr(field, "filename", None) or "conversations.json"
+        raw_bytes = await field.read(decode=False)
+        try:
+            stats = import_web_archive_bytes(filename, raw_bytes, hub.db)
+        except Exception as exc:
+            return web.json_response(
+                {"error": f"Yedek dosyası ayrıştırılamadı: {exc}"}, status=400
+            )
+        return web.json_response({"stats": stats})
+
+    async def api_create_thread(request: web.Request) -> web.Response:
+        body = await request.json()
+        mode = body.get("mode", "chat")
+        if mode not in VALID_MODES:
+            mode = "chat"
+        provider = body.get("active_provider", "gemini")
+        if provider not in VALID_PROVIDERS:
+            provider = "gemini"
+        strategy = body.get("handoff_strategy", "auto")
+        if strategy not in VALID_STRATEGIES:
+            strategy = "auto"
+        project_path = body.get("project_path")
+        project_name = body.get("project_name")
+        title = body.get("title") or "Yeni Sohbet"
+
+        thread = hub.db.create_thread(
+            title=title,
+            mode=mode,
+            project_path=project_path,
+            project_name=project_name,
+            active_provider=provider,
+            active_model=body.get("active_model"),
+            reasoning_effort=body.get("reasoning_effort"),
+            handoff_strategy=strategy,
+        )
+        if thread.mode == "agent" and thread.project_path:
+            hub.diff_service.capture_baseline(thread.id, thread.project_path, force=True)
+        return web.json_response({"thread": thread.to_dict()}, status=201)
+
+    async def api_get_thread(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        thread = hub.db.get_thread(tid)
+        if not thread:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+        messages = [m.to_dict() for m in hub.db.list_messages(tid)]
+        return web.json_response(
+            {
+                "thread": thread.to_dict(),
+                "messages": messages,
+                "is_running": tid in hub.active_runs,
+            }
+        )
+
+    async def api_patch_thread(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        body = await request.json()
+        updates: dict[str, Any] = {}
+        if "title" in body and str(body["title"]).strip():
+            updates["title"] = str(body["title"]).strip()
+        if body.get("mode") in VALID_MODES:
+            updates["mode"] = body["mode"]
+        if "project_path" in body:
+            updates["project_path"] = str(body["project_path"] or "").strip() or None
+        if "project_name" in body:
+            updates["project_name"] = str(body["project_name"] or "").strip() or None
+        if body.get("active_provider") in VALID_PROVIDERS:
+            updates["active_provider"] = body["active_provider"]
+        if "active_model" in body:
+            updates["active_model"] = body["active_model"] or None
+        if "reasoning_effort" in body:
+            updates["reasoning_effort"] = body["reasoning_effort"] or None
+        if body.get("handoff_strategy") in VALID_STRATEGIES:
+            updates["handoff_strategy"] = body["handoff_strategy"]
+        if "rolling_summary" in body:
+            updates["rolling_summary"] = body["rolling_summary"]
+
+        thread = hub.db.update_thread(tid, **updates)
+        if not thread:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+        if thread.mode == "agent" and thread.project_path:
+            hub.diff_service.capture_baseline(thread.id, thread.project_path)
+        return web.json_response({"thread": thread.to_dict()})
+
+    async def api_delete_thread(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        hub.cancel_thread_run(tid)
+        deleted = hub.db.delete_thread(tid)
+        return web.json_response({"deleted": deleted})
+
+    async def api_send_message(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        body = await request.json()
+        content = str(body.get("content") or "").strip()
+        attachment_ids = body.get("attachment_ids") or []
+        if not content and not attachment_ids:
+            return web.json_response({"error": "Mesaj veya dosya gerekli."}, status=400)
+        if not content and attachment_ids:
+            content = "Ekli dosyaları incele ve değerlendir."
+
+        res = await hub.execute_turn(
+            thread_id=tid,
+            user_content=content,
+            provider=body.get("provider"),
+            mode=body.get("mode"),
+            project_path=body.get("project_path"),
+            handoff_strategy=body.get("handoff_strategy"),
+            model=body.get("model"),
+            reasoning_effort=body.get("reasoning_effort"),
+            attachment_ids=attachment_ids,
+        )
+        return web.json_response(res)
+
+    # ------------------------------------------------------------------
+    # Auto-Update (GitHub Public & Private Token Support)
+    # ------------------------------------------------------------------
+    async def api_update_status(_request: web.Request) -> web.Response:
+        manifest = hub.update_service.get_local_manifest()
+        repo = hub.db.get_setting("update_repo") or manifest.get("repo") or "eemiraksoy/ai-agent-hub"
+        branch = hub.db.get_setting("update_branch") or manifest.get("branch") or "main"
+        has_token = bool((hub.db.get_setting("update_token") or "").strip())
+        return web.json_response(
+            {
+                "version": manifest.get("version", "1.0.0"),
+                "notes": manifest.get("notes", ""),
+                "repo": repo,
+                "branch": branch,
+                "has_token": has_token,
+            }
+        )
+
+    async def api_update_config(request: web.Request) -> web.Response:
+        body = await request.json()
+        if "repo" in body:
+            hub.db.set_setting("update_repo", str(body.get("repo") or "").strip())
+        if "branch" in body:
+            hub.db.set_setting("update_branch", str(body.get("branch") or "main").strip() or "main")
+        if "token" in body and body.get("token") is not None:
+            tok = str(body.get("token") or "").strip()
+            hub.db.set_setting("update_token", tok)
+        return await api_update_status(request)
+
+    async def api_update_check(_request: web.Request) -> web.Response:
+        repo = hub.db.get_setting("update_repo")
+        branch = hub.db.get_setting("update_branch")
+        token = hub.db.get_setting("update_token")
+        res = await hub.update_service.check_for_updates(
+            repo_override=repo, branch_override=branch, token=token
+        )
+        return web.json_response(res)
+
+    async def api_update_apply(_request: web.Request) -> web.Response:
+        repo = hub.db.get_setting("update_repo")
+        branch = hub.db.get_setting("update_branch")
+        token = hub.db.get_setting("update_token")
+        try:
+            res = await hub.update_service.apply_update(
+                repo_override=repo, branch_override=branch, token=token
+            )
+        except Exception as exc:
+            return web.json_response({"updated": False, "error": str(exc)}, status=500)
+
+        # Schedule clean restart right after sending HTTP response
+        async def _restart_soon() -> None:
+            await asyncio.sleep(0.6)
+            try:
+                hub.update_service.trigger_self_restart()
+            finally:
+                os._exit(0)
+
+        asyncio.create_task(_restart_soon())
+        return web.json_response(res)
+
+    # ------------------------------------------------------------------
+    # File Uploads & MarkItDown / Docling Converter Plugins
+    # ------------------------------------------------------------------
+    async def api_plugins_status(_request: web.Request) -> web.Response:
+        return web.json_response({"plugins": hub.attachment_service.get_plugin_status()})
+
+    async def api_upload_files(request: web.Request) -> web.Response:
+        converter = request.query.get("converter", "raw").strip().lower()
+        reader = await request.multipart()
+        uploaded: list[dict[str, Any]] = []
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            if field.name == "converter":
+                converter = (await field.text()).strip().lower()
+                continue
+            filename = getattr(field, "filename", None) or "dosya"
+            raw_bytes = await field.read(decode=False)
+            meta = hub.attachment_service.save_upload(filename, raw_bytes)
+            if converter in ("markitdown", "docling") and meta.get("convertible"):
+                try:
+                    meta = await hub.attachment_service.convert_to_markdown(meta["id"], converter)
+                except Exception as exc:
+                    meta["error"] = str(exc)
+            uploaded.append(meta)
+        if not uploaded:
+            return web.json_response({"error": "Yüklenecek dosya bulunamadı."}, status=400)
+        return web.json_response({"attachments": uploaded}, status=201)
+
+    async def api_convert_upload(request: web.Request) -> web.Response:
+        uid = request.match_info["id"]
+        body = await request.json()
+        engine = str(body.get("engine") or "markitdown").strip().lower()
+        if engine == "raw":
+            meta = hub.attachment_service.revert_to_raw(uid)
+            if not meta:
+                return web.json_response({"error": "Dosya bulunamadı."}, status=404)
+            return web.json_response({"attachment": meta})
+        try:
+            meta = await hub.attachment_service.convert_to_markdown(uid, engine)
+            return web.json_response({"attachment": meta})
+        except FileNotFoundError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        except Exception as exc:
+            return web.json_response({"error": f"Dönüştürme hatası ({engine}): {exc}"}, status=500)
+
+    async def api_upload_markdown(request: web.Request) -> web.Response:
+        uid = request.match_info["id"]
+        md = hub.attachment_service.get_markdown_content(uid)
+        if md is None:
+            return web.json_response({"error": "Markdown çıktısı bulunamadı."}, status=404)
+        return web.json_response({"markdown": md})
+
+    async def api_upload_file_serve(request: web.Request) -> web.StreamResponse:
+        uid = request.match_info["id"]
+        meta = hub.attachment_service.get_attachment(uid)
+        if not meta or not Path(meta["path"]).is_file():
+            return web.json_response({"error": "Dosya bulunamadı."}, status=404)
+        return web.FileResponse(Path(meta["path"]))
+
+    async def api_cancel_run(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        stopped = hub.cancel_thread_run(tid)
+        return web.json_response({"cancelled": stopped})
+
+    async def api_build_summary(request: web.Request) -> web.Response:
+        """Seçili sohbet için yerel (0 token) veya isteğe bağlı AI destekli bağlam özeti üretir."""
+        tid = request.match_info["id"]
+        body = await request.json() if request.can_read_body else {}
+        use_ai = bool(body.get("use_ai", False))
+        thread = hub.db.get_thread(tid)
+        if not thread:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+        msgs = hub.db.list_messages(tid)
+        if not msgs:
+            return web.json_response({"summary": "", "thread": thread.to_dict()})
+
+        local_summary = build_local_structured_summary(msgs)
+        final_summary = local_summary
+
+        if use_ai:
+            provider = body.get("provider") or thread.active_provider
+            adapter = hub.adapters.get(provider)
+            if adapter and adapter.resolve_binary():
+                prompt = (
+                    "Aşağıdaki konuşmayı başka bir AI modeline devretmek üzere en fazla 10 maddede, "
+                    "alınan teknik kararları, hedefleri ve son durumu koruyarak Türkçe özetle:\n\n"
+                    f"{local_summary[:12000]}"
+                )
+                async def _noop(_ev: dict[str, Any]) -> None:
+                    return None
+                res = await adapter.run_turn(
+                    run_id=f"sum-{uuid.uuid4()}",
+                    prompt=prompt,
+                    cwd=str(hub.db.chat_sandbox_dir),
+                    mode="chat",
+                    resume_session_id=None,
+                    on_event=_noop,
+                )
+                if res.text.strip():
+                    final_summary = res.text.strip()
+
+        updated = hub.db.update_thread(tid, rolling_summary=final_summary)
+        return web.json_response(
+            {
+                "summary": final_summary,
+                "thread": updated.to_dict() if updated else thread.to_dict(),
+            }
+        )
+
+    async def api_compact_thread(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        body = await request.json() if request.can_read_body else {}
+        use_ai = bool(body.get("use_ai", True))
+        provider = body.get("provider")
+        focus_note = body.get("focus_note")
+        res = await hub.compact_thread(
+            thread_id=tid,
+            provider=provider,
+            use_ai=use_ai,
+            focus_note=focus_note,
+        )
+        status = 200 if res.get("compacted") else 400
+        return web.json_response(res, status=status)
+
+    # ------------------------------------------------------------------
+    # Workspace Diff & Folder Browser (for Agent Mode)
+    # ------------------------------------------------------------------
+    async def api_thread_diff(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        thread = hub.db.get_thread(tid)
+        if not thread:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+        diff_data = hub.diff_service.get_workspace_diff(tid, thread.project_path)
+        return web.json_response(diff_data)
+
+    async def api_thread_diff_reset(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        thread = hub.db.get_thread(tid)
+        if not thread:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+        hub.diff_service.reset_baseline(tid, thread.project_path)
+        diff_data = hub.diff_service.get_workspace_diff(tid, thread.project_path)
+        return web.json_response(diff_data)
+
+    async def api_fs_list(request: web.Request) -> web.Response:
+        raw_path = request.query.get("path", "").strip()
+        home = Path(os.path.expanduser("~"))
+        shortcuts = [
+            {"label": "Ana Klasör", "path": str(home)},
+            {"label": "Masaüstü", "path": str(home / "Desktop")},
+            {"label": "Belgeler", "path": str(home / "Documents")},
+            {
+                "label": "Antigravity Scratch",
+                "path": str(home / ".gemini" / "antigravity" / "scratch"),
+            },
+        ]
+        shortcuts = [s for s in shortcuts if Path(s["path"]).is_dir()]
+
+        target = Path(raw_path) if raw_path else home
+        if not target.is_dir():
+            target = home
+
+        subdirs: list[dict[str, str]] = []
+        try:
+            for entry in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+                if entry.is_dir() and not entry.name.startswith("$"):
+                    subdirs.append({"name": entry.name, "path": str(entry)})
+        except Exception:
+            pass
+
+        parent = str(target.parent) if target.parent != target else None
+        return web.json_response(
+            {
+                "current": str(target),
+                "parent": parent,
+                "shortcuts": shortcuts,
+                "directories": subdirs[:200],
+            }
+        )
+
+    async def api_fs_mkdir(request: web.Request) -> web.Response:
+        body = await request.json()
+        parent = Path(str(body.get("parent") or ""))
+        name = str(body.get("name") or "").strip()
+        if not parent.is_dir() or not name or any(c in name for c in r'\/:*?"<>|'):
+            return web.json_response({"error": "Geçersiz klasör adı veya dizin."}, status=400)
+        new_dir = parent / name
+        new_dir.mkdir(parents=True, exist_ok=True)
+        return web.json_response({"path": str(new_dir)})
+
+    # ------------------------------------------------------------------
+    # External CLI History Sync (~/.codex, ~/.gemini, ~/.claude)
+    # ------------------------------------------------------------------
+    async def api_external_list(request: web.Request) -> web.Response:
+        prov = request.query.get("provider") or None
+        items = [s.to_dict() for s in hub.history_scanner.scan_all(provider_filter=prov)]
+        return web.json_response({"sessions": items})
+
+    async def api_external_detail(request: web.Request) -> web.Response:
+        ext_id = unquote(request.match_info["external_id"])
+        detail = hub.history_scanner.get_external_session_detail(ext_id)
+        if not detail:
+            return web.json_response({"error": "Dış oturum bulunamadı."}, status=404)
+        return web.json_response({"session": detail})
+
+    async def api_external_import(request: web.Request) -> web.Response:
+        body = await request.json()
+        ext_id = str(body.get("external_id") or "")
+        target_provider = body.get("active_provider")
+        detail = hub.history_scanner.get_external_session_detail(ext_id)
+        if not detail:
+            return web.json_response({"error": "Dış oturum bulunamadı."}, status=404)
+
+        existing = hub.db.get_thread_by_external_id(ext_id)
+        if existing:
+            if target_provider in VALID_PROVIDERS:
+                existing = hub.db.update_thread(existing.id, active_provider=target_provider) or existing
+            return web.json_response({"thread": existing.to_dict(), "already_imported": True})
+
+        cwd = detail.get("cwd")
+        has_valid_cwd = bool(cwd and Path(cwd).is_dir())
+        mode = "agent" if has_valid_cwd else "chat"
+        active_prov = (
+            target_provider
+            if target_provider in VALID_PROVIDERS
+            else detail["provider"]
+        )
+
+        thread = hub.db.create_thread(
+            title=detail["title"],
+            mode=mode,
+            project_path=cwd if has_valid_cwd else None,
+            active_provider=active_prov,
+            handoff_strategy="auto",
+            source_external_id=ext_id,
+        )
+
+        last_msg = None
+        for m in detail["messages"]:
+            last_msg = hub.db.add_message(
+                thread_id=thread.id,
+                role=m["role"],
+                content=m["content"],
+                provider=m.get("provider"),
+                created_at=m.get("created_at"),
+            )
+
+        # Register native session ID for original provider so continuing with same AI uses native --resume!
+        if last_msg and detail.get("native_session_id"):
+            hub.db.upsert_provider_session(
+                thread_id=thread.id,
+                provider=detail["provider"],
+                native_session_id=detail["native_session_id"],
+                last_synced_seq=last_msg.seq,
+            )
+
+        refreshed = hub.db.get_thread(thread.id)
+        return web.json_response(
+            {
+                "thread": refreshed.to_dict() if refreshed else thread.to_dict(),
+                "already_imported": False,
+            },
+            status=201,
+        )
+
+    # ------------------------------------------------------------------
+    # Static UI & PWA Routes
+    # ------------------------------------------------------------------
+    async def serve_index(_request: web.Request) -> web.FileResponse:
+        return web.FileResponse(client_dir / "index.html")
+
+    app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/api/providers/health", api_providers_health)
+    app.router.add_get("/api/quotas", api_quotas)
+    app.router.add_get("/api/update/status", api_update_status)
+    app.router.add_post("/api/update/config", api_update_config)
+    app.router.add_get("/api/update/check", api_update_check)
+    app.router.add_post("/api/update/apply", api_update_apply)
+    app.router.add_get("/api/plugins/status", api_plugins_status)
+    app.router.add_post("/api/uploads", api_upload_files)
+    app.router.add_post("/api/uploads/{id}/convert", api_convert_upload)
+    app.router.add_get("/api/uploads/{id}/markdown", api_upload_markdown)
+    app.router.add_get("/api/uploads/{id}/file", api_upload_file_serve)
+    app.router.add_post("/api/providers/settings", api_providers_settings)
+    app.router.add_get("/api/threads", api_list_threads)
+    app.router.add_post("/api/threads", api_create_thread)
+    app.router.add_post("/api/projects", api_create_project)
+    app.router.add_post("/api/sync-local", api_sync_local)
+    app.router.add_post("/api/import-archive", api_import_archive)
+    app.router.add_get("/api/threads/{id}", api_get_thread)
+    app.router.add_patch("/api/threads/{id}", api_patch_thread)
+    app.router.add_delete("/api/threads/{id}", api_delete_thread)
+    app.router.add_post("/api/threads/{id}/messages", api_send_message)
+    app.router.add_post("/api/threads/{id}/cancel", api_cancel_run)
+    app.router.add_post("/api/threads/{id}/summarize", api_build_summary)
+    app.router.add_post("/api/threads/{id}/compact", api_compact_thread)
+    app.router.add_get("/api/threads/{id}/diff", api_thread_diff)
+    app.router.add_post("/api/threads/{id}/diff/reset", api_thread_diff_reset)
+    app.router.add_get("/api/fs/list", api_fs_list)
+    app.router.add_post("/api/fs/mkdir", api_fs_mkdir)
+    app.router.add_get("/api/external-sessions", api_external_list)
+    app.router.add_get("/api/external-sessions/{external_id}", api_external_detail)
+    app.router.add_post("/api/external-sessions/import", api_external_import)
+
+    app.router.add_get("/", serve_index)
+    if client_dir.exists():
+        app.router.add_static("/", client_dir, show_index=False)
+
+    return app

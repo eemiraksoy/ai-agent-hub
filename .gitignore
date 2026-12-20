@@ -1,0 +1,17 @@
+# Kişisel sohbet geçmişi, veritabanı, yüklenen dosyalar ve loglar ASLA git'e gitmez
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+
+# Python önbellek ve sanal ortam
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Geçici dosyalar
+.DS_Store
+Thumbs.db
+*.zip

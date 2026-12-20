@@ -1,0 +1,446 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from aiohttp import ClientSession, web
+
+from server.app import create_app
+from server.db import HubDatabase
+from server.handoff import build_handoff_prompt
+from server.providers.codex_adapter import parse_codex_jsonl_line
+from server.providers.gemini_adapter import parse_gemini_or_agy_jsonl_line
+from server.services.archive_importer import import_web_archive_bytes
+from server.services.attachment_service import (
+    AttachmentService,
+    build_attachment_prompt_block,
+)
+from server.services.diff_service import WorkspaceDiffService
+from server.services.history_scanner import ExternalHistoryScanner
+
+
+class TestContextHandoffAndDatabase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = HubDatabase(Path(self.tmp.name) / "test.sqlite")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_10_turns_same_ai_then_switch_and_delta_return(self) -> None:
+        """
+        Kullanıcı senaryosu:
+        1) İlk 5 tur (10 mesaj: kullanıcı + asistan) Gemini ile konuşulur -> native_resume, 0 ek geçmiş yükü.
+        2) 11. mesajda Claude'a geçilir -> Smart Handoff (ilk mesajların özeti + son 3 mesaj + değişen dosyalar).
+        3) Sonraki mesajda tekrar Gemini'ye dönülür -> Gemini zaten ilk 10 mesajı bildiği için sadece Claude deltası aktarılır!
+        """
+        thread = self.db.create_thread(
+            title="Yeni Sohbet",
+            mode="agent",
+            project_path="C:/ornek/proje",
+            active_provider="gemini",
+            handoff_strategy="auto",
+        )
+
+        # Turn 1: fresh start on Gemini
+        h1 = build_handoff_prompt(
+            thread=thread,
+            prior_messages=[],
+            current_user_message="Mimariyi tasarlayalım ```python\ndef init_app():\n    return True\n```",
+            target_provider="gemini",
+            provider_session=None,
+        )
+        self.assertFalse(h1.handoff_applied)
+        self.assertEqual(h1.strategy_used, "fresh_start")
+        self.assertEqual(h1.estimated_handoff_tokens, 0)
+
+        # Simulate 5 full user+gemini turns (10 messages total)
+        last_msg = None
+        for i in range(1, 6):
+            self.db.add_message(thread.id, "user", f"Kullanıcı mesajı #{i}: modül {i} detayları")
+            last_msg = self.db.add_message(
+                thread.id,
+                "assistant",
+                f"Gemini yanıtı #{i}: modül {i} kuruldu.\n```python\ndef mod_{i}():\n    return {i}\n```",
+                provider="gemini",
+                modified_files=[f"src/mod_{i}.py"] if i == 5 else [],
+            )
+        assert last_msg is not None
+        self.db.upsert_provider_session(thread.id, "gemini", "gem-native-123", last_msg.seq)
+
+        # Auto-title check
+        updated_thread = self.db.get_thread(thread.id)
+        assert updated_thread is not None
+        self.assertIn("Kullanıcı mesajı #1", updated_thread.title)
+
+        # Continuing with Gemini on turn 6 -> must use native --resume with ZERO handoff tokens!
+        prior = self.db.list_messages(thread.id)
+        gem_sess = self.db.get_provider_session(thread.id, "gemini")
+        h_same = build_handoff_prompt(
+            thread=updated_thread,
+            prior_messages=prior,
+            current_user_message="Gemini ile devam ediyoruz",
+            target_provider="gemini",
+            provider_session=gem_sess,
+        )
+        self.assertFalse(h_same.handoff_applied)
+        self.assertEqual(h_same.strategy_used, "native_resume")
+        self.assertEqual(h_same.used_resume_session_id, "gem-native-123")
+        self.assertEqual(h_same.estimated_handoff_tokens, 0)
+        # Verify Claude & Codex have no sessions at all
+        self.assertIsNone(self.db.get_provider_session(thread.id, "claude"))
+        self.assertIsNone(self.db.get_provider_session(thread.id, "codex"))
+
+        # Now 11th message: Switch to Claude! (> 6 messages -> Auto picks Smart Handoff)
+        h_claude = build_handoff_prompt(
+            thread=updated_thread,
+            prior_messages=prior,
+            current_user_message="Claude, yukarıdaki mimaride güvenlik açığı var mı?",
+            target_provider="claude",
+            provider_session=None,
+            workspace_modified_files=["src/mod_5.py", "src/extra.py"],
+        )
+        self.assertTrue(h_claude.handoff_applied)
+        self.assertEqual(h_claude.strategy_used, "smart")
+        self.assertEqual(h_claude.from_provider, "gemini")
+        self.assertEqual(h_claude.to_provider, "claude")
+        self.assertEqual(h_claude.delta_message_count, 10)
+        self.assertIn("Önceki Mesajların Özeti (7 mesaj sıkıştırıldı)", h_claude.final_prompt)
+        self.assertIn("Son 3 Mesaj (Tam Metin)", h_claude.final_prompt)
+        self.assertIn("src/mod_5.py", h_claude.final_prompt)
+        self.assertIn("src/extra.py", h_claude.final_prompt)
+
+        # Also verify explicit 'full' strategy option
+        h_claude_full = build_handoff_prompt(
+            thread=updated_thread,
+            prior_messages=prior,
+            current_user_message="Tam geçmişle incele",
+            target_provider="claude",
+            provider_session=None,
+            strategy_override="full",
+        )
+        self.assertEqual(h_claude_full.strategy_used, "full")
+        self.assertIn("Konuşma Geçmişi (Tam Aktarım)", h_claude_full.final_prompt)
+
+        # Record Claude's turn (seq 11 & 12)
+        self.db.add_message(thread.id, "user", "Claude, güvenlik açığı var mı?")
+        claude_reply = self.db.add_message(
+            thread.id,
+            "assistant",
+            "Claude incelemesi: JWT doğrulaması eklenmeli.",
+            provider="claude",
+        )
+        self.db.upsert_provider_session(thread.id, "claude", "cla-native-999", claude_reply.seq)
+
+        # Switch BACK to Gemini -> Must resume gem-native-123 and ONLY send delta (2 messages: seq 11 & 12)!
+        prior_after_claude = self.db.list_messages(thread.id)
+        h_back_to_gemini = build_handoff_prompt(
+            thread=updated_thread,
+            prior_messages=prior_after_claude,
+            current_user_message="Claude'un söylediği JWT doğrulamasını uygula.",
+            target_provider="gemini",
+            provider_session=gem_sess,
+        )
+        self.assertTrue(h_back_to_gemini.handoff_applied)
+        self.assertEqual(h_back_to_gemini.used_resume_session_id, "gem-native-123")
+        self.assertEqual(h_back_to_gemini.delta_message_count, 2)
+        self.assertEqual(h_back_to_gemini.strategy_used, "delta_full")
+        self.assertIn("JWT doğrulaması eklenmeli", h_back_to_gemini.final_prompt)
+
+
+class TestStreamParsersAndServices(unittest.TestCase):
+    def test_gemini_agy_jsonl_parser(self) -> None:
+        state = {
+            "session_id": None,
+            "got_stream_deltas": False,
+            "text_parts": [],
+            "plain_lines": [],
+            "tool_events": [],
+            "modified_files": [],
+            "error": None,
+        }
+        parse_gemini_or_agy_jsonl_line('{"type":"system","session_id":"agy-conv-42"}', state)
+        evs1 = parse_gemini_or_agy_jsonl_line(
+            '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Merhaba "}}}',
+            state,
+        )
+        evs2 = parse_gemini_or_agy_jsonl_line(
+            '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"write_file","input":{"Path":"app.py"}}]}}',
+            state,
+        )
+        self.assertEqual(state["session_id"], "agy-conv-42")
+        self.assertEqual(evs1[0]["delta"], "Merhaba ")
+        self.assertEqual(evs2[0]["type"], "tool_event")
+        self.assertIn("app.py", state["modified_files"])
+
+    def test_codex_jsonl_parser(self) -> None:
+        state = {
+            "session_id": None,
+            "got_deltas": False,
+            "text_parts": [],
+            "plain_lines": [],
+            "tool_events": [],
+            "modified_files": [],
+            "error": None,
+        }
+        parse_codex_jsonl_line('{"type":"thread.started","thread_id":"codex-uuid-77"}', state)
+        parse_codex_jsonl_line(
+            '{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"index.ts","kind":"update"}]}}',
+            state,
+        )
+        evs = parse_codex_jsonl_line(
+            '{"type":"item.completed","item":{"type":"agent_message","text":"Dosya güncellendi."}}',
+            state,
+        )
+        self.assertEqual(state["session_id"], "codex-uuid-77")
+        self.assertIn("index.ts", state["modified_files"])
+        self.assertEqual(evs[0]["delta"], "Dosya güncellendi.")
+
+    def test_pure_python_snapshot_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "hello.py").write_text("print('eski')\n", encoding="utf-8")
+
+            svc = WorkspaceDiffService()
+            svc.capture_baseline("t1", str(root), force=True)
+
+            # Modify hello.py and add new.py
+            (root / "hello.py").write_text("print('yeni')\n", encoding="utf-8")
+            (root / "new.py").write_text("x = 42\n", encoding="utf-8")
+
+            diff = svc.get_workspace_diff("t1", str(root))
+            self.assertEqual(diff["engine"], "snapshot")
+            paths = {f["path"]: f["status"] for f in diff["files"]}
+            self.assertEqual(paths.get("hello.py"), "modified")
+            self.assertEqual(paths.get("new.py"), "added")
+            self.assertIn("+print('yeni')", diff["unified_diff"])
+            self.assertIn("-print('eski')", diff["unified_diff"])
+
+    def test_external_history_scanner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            # Create fake Codex session with internal tags + real user/assistant chat
+            codex_file = home / ".codex" / "sessions" / "2026" / "12" / "rollout-1.jsonl"
+            codex_file.parent.mkdir(parents=True)
+            codex_lines = [
+                json.dumps({"type": "session_meta", "payload": {"session_id": "cx-1", "cwd": str(home)}}),
+                json.dumps({
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": "<environment_context>internal</environment_context>"},
+                            {"type": "input_text", "text": "RF filtre hesabı yapalım"},
+                        ],
+                    },
+                }),
+                json.dumps({
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "Kesim frekansı 2.4 GHz seçildi."}],
+                    },
+                }),
+            ]
+            codex_file.write_text("\n".join(codex_lines), encoding="utf-8")
+
+            # Create fake Antigravity Gemini transcript
+            agy_log = home / ".gemini" / "antigravity" / "brain" / "conv-99" / ".system_generated" / "logs" / "transcript.jsonl"
+            agy_log.parent.mkdir(parents=True)
+            agy_lines = [
+                json.dumps({"type": "USER_INPUT", "content": "<USER_REQUEST>\nMerhaba Gemini\n</USER_REQUEST>"}),
+                json.dumps({"type": "PLANNER_RESPONSE", "content": "Merhaba, nasıl yardımcı olabilirim?"}),
+            ]
+            agy_log.write_text("\n".join(agy_lines), encoding="utf-8")
+
+            scanner = ExternalHistoryScanner(home_dir=home)
+            items = scanner.scan_all()
+            self.assertEqual(len(items), 2)
+            codex_detail = scanner.get_external_session_detail("codex:cx-1")
+            assert codex_detail is not None
+            self.assertEqual(codex_detail["messages"][0]["content"], "RF filtre hesabı yapalım")
+
+            # Verify automatic bulk sync into HubDatabase
+            db = HubDatabase(home / "sync_test.sqlite")
+            stats = scanner.sync_all_into_db(db)
+            self.assertEqual(stats["threads_imported"], 2)
+            self.assertEqual(len(db.list_threads()), 2)
+
+    def test_web_archive_importer_chatgpt_and_claude(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = HubDatabase(Path(tmp) / "web.sqlite")
+            chatgpt_json = json.dumps([
+                {
+                    "id": "cgpt-1",
+                    "title": "Mikrodalga LNA Tasarımı",
+                    "create_time": 1700000000,
+                    "current_node": "n2",
+                    "mapping": {
+                        "n1": {
+                            "parent": None,
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {"parts": ["BFU730F gürültü katsayısı nedir?"]},
+                            },
+                        },
+                        "n2": {
+                            "parent": "n1",
+                            "message": {
+                                "author": {"role": "assistant"},
+                                "content": {"parts": ["2.45 GHz için NF_min yaklaşık 0.6 dB'dir."]},
+                            },
+                        },
+                    },
+                }
+            ]).encode("utf-8")
+            stats = import_web_archive_bytes("conversations.json", chatgpt_json, db)
+            self.assertEqual(stats["imported"], 1)
+            threads = db.list_threads()
+            self.assertEqual(threads[0].title, "Mikrodalga LNA Tasarımı")
+            self.assertEqual(len(db.list_messages(threads[0].id)), 2)
+
+    def test_attachment_markitdown_conversion_and_prompt_block(self) -> None:
+        import asyncio
+        import io
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = AttachmentService(uploads_root=Path(tmp) / "uploads")
+            status = svc.get_plugin_status()
+            self.assertTrue(status["markitdown"])
+            self.assertTrue(status["docling"])
+
+            # Create a small HTML document & ZIP to test MarkItDown conversion
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("notlar.html", "<h1>RF Filtre</h1><p>Kesim frekansı 2.45 GHz</p>")
+            meta = svc.save_upload("ders_notlari.zip", buf.getvalue())
+            self.assertTrue(meta["convertible"])
+
+            converted = asyncio.run(svc.convert_to_markdown(meta["id"], "markitdown"))
+            self.assertTrue(converted["converted"])
+            self.assertEqual(converted["converter"], "markitdown")
+            self.assertTrue(converted["md_name"].endswith(".md"))
+            self.assertGreater(converted["estimated_tokens"], 0)
+
+            block, imgs, dirs = build_attachment_prompt_block([converted])
+            self.assertEqual(imgs, [])
+            self.assertIn("RF Filtre", block)
+            self.assertIn('donusturucu="markitdown"', block)
+            self.assertNotIn("ham dosyayı ekledi", block)
+
+
+class TestHttpAndWebSocketServer(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = HubDatabase(Path(self.tmp.name) / "api.sqlite")
+        self.app = create_app(db=self.db)
+        self.runner = web.AppRunner(self.app)
+        await self.runner.setup()
+        self.site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await self.site.start()
+        # Extract dynamic port
+        sockets = self.site._server.sockets  # type: ignore[attr-defined]
+        self.port = sockets[0].getsockname()[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+
+    async def asyncTearDown(self) -> None:
+        await self.runner.cleanup()
+        self.tmp.cleanup()
+
+    async def test_api_and_websocket_lifecycle(self) -> None:
+        async with ClientSession() as session:
+            # Index HTML
+            async with session.get(f"{self.base_url}/") as r:
+                self.assertEqual(r.status, 200)
+                html = await r.text()
+                self.assertIn("AI Agent Hub", html)
+
+            # Create thread
+            async with session.post(
+                f"{self.base_url}/api/threads",
+                json={"title": "Test Oturumu", "mode": "chat", "active_provider": "gemini"},
+            ) as r:
+                self.assertEqual(r.status, 201)
+                data = await r.json()
+                tid = data["thread"]["id"]
+
+            # WebSocket handshake
+            async with session.ws_connect(f"{self.base_url}/ws") as ws:
+                hello = await ws.receive_json()
+                self.assertEqual(hello["type"], "connected")
+
+            # Thread list
+            async with session.get(f"{self.base_url}/api/threads") as r:
+                self.assertEqual(r.status, 200)
+                listed = await r.json()
+                self.assertEqual(len(listed["threads"]), 1)
+                self.assertEqual(listed["threads"][0]["id"], tid)
+
+            # Seed messages + native session, then test /compact (local mode, 0 external CLI call)
+            self.db.add_message(tid, "user", "Uzun bir RF filtre sorusu " + ("detay " * 80))
+            m2 = self.db.add_message(tid, "assistant", "Chebyshev 5. derece hesaplandı. " + ("not " * 80), provider="gemini")
+            self.db.upsert_provider_session(tid, "gemini", "old-gem-session-1", m2.seq)
+
+            async with session.post(
+                f"{self.base_url}/api/threads/{tid}/compact",
+                json={"use_ai": False, "focus_note": "Chebyshev parametrelerini koru"},
+            ) as r:
+                self.assertEqual(r.status, 200)
+                cdata = await r.json()
+                self.assertTrue(cdata["compacted"])
+                self.assertGreater(cdata["thread"]["compacted_after_seq"], 0)
+                self.assertEqual(cdata["system_message"]["role"], "system")
+                self.assertEqual(cdata["meta"]["type"], "compact")
+
+            # Old native session must be cleared so next message starts fresh with compacted summary
+            self.assertIsNone(self.db.get_provider_session(tid, "gemini"))
+
+            # Verify handoff prompt uses compacted summary and excludes old raw messages
+            refreshed = self.db.get_thread(tid)
+            assert refreshed is not None
+            h_res = build_handoff_prompt(
+                thread=refreshed,
+                prior_messages=self.db.list_messages(tid),
+                current_user_message="Şimdi L1 değerini hesapla.",
+                target_provider="gemini",
+                provider_session=None,
+            )
+            self.assertEqual(h_res.strategy_used, "compacted")
+            self.assertIn("Sıkıştırılmış Sohbet Özeti (/compact)", h_res.final_prompt)
+            self.assertIsNone(h_res.used_resume_session_id)
+
+            # Verify UpdateService applies zip safely without touching data/
+            import io
+            import zipfile
+            from server.services.update_service import UpdateService, is_newer_version
+
+            self.assertTrue(is_newer_version("1.0.1", "1.0.0"))
+            self.assertFalse(is_newer_version("1.0.0", "1.0.0"))
+            with tempfile.TemporaryDirectory() as utmp:
+                uroot = Path(utmp)
+                (uroot / "data").mkdir()
+                (uroot / "data" / "ai_hub.sqlite").write_text("USER_DB_SAFE", encoding="utf-8")
+                (uroot / "version.json").write_text('{"version":"1.0.0"}', encoding="utf-8")
+
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as zf:
+                    zf.writestr("ai-agent-hub-main/version.json", '{"version":"1.0.1","notes":"Test"}')
+                    zf.writestr("ai-agent-hub-main/client/test.js", "console.log('v1.0.1');")
+                    zf.writestr("ai-agent-hub-main/data/ai_hub.sqlite", "MALICIOUS_OVERWRITE")
+
+                svc = UpdateService(base_dir=uroot)
+                ures = svc._apply_zip_bytes(buf.getvalue())
+                self.assertTrue(ures["updated"])
+                self.assertEqual(ures["new_version"], "1.0.1")
+                # data/ must remain untouched!
+                self.assertEqual((uroot / "data" / "ai_hub.sqlite").read_text(encoding="utf-8"), "USER_DB_SAFE")
+                self.assertTrue((uroot / "client" / "test.js").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

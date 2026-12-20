@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import difflib
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+IGNORED_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    "dist",
+    "build",
+    ".idea",
+    ".vscode",
+    "target",
+    "coverage",
+}
+
+BINARY_EXTENSIONS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".pdf",
+    ".zip",
+    ".gz",
+    ".tar",
+    ".7z",
+    ".exe",
+    ".dll",
+    ".so",
+    ".dylib",
+    ".sqlite",
+    ".db",
+    ".pyc",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".mp4",
+    ".mp3",
+}
+
+MAX_FILE_BYTES = 384 * 1024  # 384 KB per file for fast snapshot
+MAX_TRACKED_FILES = 1200
+
+
+class WorkspaceDiffService:
+    """
+    Hem Git kurulu olan klasörlerde (`git status` + `git diff`)
+    hem de Git kurulu OLMAYAN bilgisayarlarda/klasörlerde yerleşik Python `difflib`
+    snapshot karşılaştırması ile canlı dosya farklarını (Unified Diff) üretir.
+    """
+
+    def __init__(self) -> None:
+        self._baselines: dict[str, dict[str, str]] = {}
+
+    def capture_baseline(self, thread_id: str, project_path: str | None, force: bool = False) -> None:
+        if not project_path:
+            return
+        root = Path(project_path)
+        if not root.is_dir():
+            return
+        if thread_id in self._baselines and not force:
+            return
+        self._baselines[thread_id] = self._read_workspace_snapshot(root)
+
+    def reset_baseline(self, thread_id: str, project_path: str | None) -> None:
+        self.capture_baseline(thread_id, project_path, force=True)
+
+    def snapshot_single_turn(self, project_path: str | None) -> dict[str, str]:
+        if not project_path:
+            return {}
+        root = Path(project_path)
+        if not root.is_dir():
+            return {}
+        return self._read_workspace_snapshot(root)
+
+    def diff_between_snapshots(
+        self, before: dict[str, str], after: dict[str, str]
+    ) -> list[str]:
+        changed: list[str] = []
+        all_paths = sorted(set(before.keys()) | set(after.keys()))
+        for rel in all_paths:
+            if before.get(rel) != after.get(rel):
+                changed.append(rel)
+        return changed
+
+    def get_workspace_diff(self, thread_id: str, project_path: str | None) -> dict[str, Any]:
+        if not project_path:
+            return {
+                "engine": "none",
+                "project_path": None,
+                "branch": None,
+                "files": [],
+                "unified_diff": "",
+            }
+        root = Path(project_path)
+        if not root.is_dir():
+            return {
+                "engine": "none",
+                "project_path": project_path,
+                "branch": None,
+                "files": [],
+                "unified_diff": "",
+                "error": "Proje klasörü bulunamadı.",
+            }
+
+        git_exe = shutil.which("git")
+        if git_exe and (root / ".git").exists():
+            git_res = self._try_git_diff(git_exe, root)
+            if git_res is not None:
+                return git_res
+
+        # Fallback: Pure-Python Snapshot Diff
+        if thread_id not in self._baselines:
+            self.capture_baseline(thread_id, project_path, force=True)
+        baseline = self._baselines.get(thread_id, {})
+        current = self._read_workspace_snapshot(root)
+        return self._compute_snapshot_diff(project_path, baseline, current)
+
+    def _try_git_diff(self, git_exe: str, root: Path) -> dict[str, Any] | None:
+        try:
+            branch_proc = subprocess.run(
+                [git_exe, "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=4,
+            )
+            branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else None
+
+            status_proc = subprocess.run(
+                [git_exe, "status", "--porcelain"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+            )
+            if status_proc.returncode != 0:
+                return None
+
+            diff_proc = subprocess.run(
+                [git_exe, "diff", "HEAD"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=6,
+            )
+            unified = diff_proc.stdout if diff_proc.returncode == 0 else ""
+
+            files: list[dict[str, Any]] = []
+            for ln in status_proc.stdout.splitlines():
+                if len(ln) < 4:
+                    continue
+                code = ln[:2].strip()
+                rel_path = ln[3:].strip()
+                st = "added" if "?" in code or "A" in code else ("deleted" if "D" in code else "modified")
+                files.append({"path": rel_path, "status": st, "additions": 0, "deletions": 0})
+
+            return {
+                "engine": "git",
+                "project_path": str(root),
+                "branch": branch,
+                "files": files,
+                "unified_diff": unified[:200_000],
+            }
+        except Exception:
+            return None
+
+    def _read_workspace_snapshot(self, root: Path) -> dict[str, str]:
+        snapshot: dict[str, str] = {}
+        count = 0
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames if d not in IGNORED_DIRS and not d.startswith(".git")
+            ]
+            for fn in filenames:
+                if count >= MAX_TRACKED_FILES:
+                    return snapshot
+                ext = Path(fn).suffix.lower()
+                if ext in BINARY_EXTENSIONS:
+                    continue
+                full = Path(dirpath) / fn
+                try:
+                    st = full.stat()
+                    if st.st_size > MAX_FILE_BYTES:
+                        continue
+                    raw = full.read_bytes()
+                    if b"\x00" in raw[:2048]:
+                        continue
+                    rel = full.relative_to(root).as_posix()
+                    snapshot[rel] = raw.decode("utf-8", errors="replace")
+                    count += 1
+                except Exception:
+                    continue
+        return snapshot
+
+    def _compute_snapshot_diff(
+        self,
+        project_path: str,
+        baseline: dict[str, str],
+        current: dict[str, str],
+    ) -> dict[str, Any]:
+        files: list[dict[str, Any]] = []
+        diff_chunks: list[str] = []
+
+        all_paths = sorted(set(baseline.keys()) | set(current.keys()))
+        for rel in all_paths:
+            old_txt = baseline.get(rel)
+            new_txt = current.get(rel)
+            if old_txt == new_txt:
+                continue
+
+            if old_txt is None:
+                status = "added"
+                old_lines: list[str] = []
+                new_lines = (new_txt or "").splitlines()
+            elif new_txt is None:
+                status = "deleted"
+                old_lines = (old_txt or "").splitlines()
+                new_lines = []
+            else:
+                status = "modified"
+                old_lines = old_txt.splitlines()
+                new_lines = new_txt.splitlines()
+
+            udiff = list(
+                difflib.unified_diff(
+                    old_lines,
+                    new_lines,
+                    fromfile=f"a/{rel}",
+                    tofile=f"b/{rel}",
+                    lineterm="",
+                )
+            )
+            adds = sum(1 for ln in udiff if ln.startswith("+") and not ln.startswith("+++"))
+            dels = sum(1 for ln in udiff if ln.startswith("-") and not ln.startswith("---"))
+            files.append(
+                {
+                    "path": rel,
+                    "status": status,
+                    "additions": adds,
+                    "deletions": dels,
+                }
+            )
+            if udiff:
+                diff_chunks.append("\n".join(udiff))
+
+        return {
+            "engine": "snapshot",
+            "project_path": project_path,
+            "branch": "Yerel Snapshot Takibi",
+            "files": files,
+            "unified_diff": "\n\n".join(diff_chunks)[:200_000],
+        }
