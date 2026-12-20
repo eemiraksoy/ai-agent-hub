@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "İlk sürüm: Gemini • Claude • ChatGPT birleşik arayüz, /compact, Canlı Kotalar, MarkItDown & Docling ve Tek Tık Güncelleme"
+  "notes": "Canlı ChatGPT/Codex kota okuma (codex app-server RPC) düzeltildi"
 }
