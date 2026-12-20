@@ -12,7 +12,8 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261220f" />
+  <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <link rel="stylesheet" href="/styles.css?v=20261221a" />
 </head>
 <body>
   <div class="app-shell">
@@ -34,14 +35,9 @@
       </div>
 
       <div class="sidebar-controls">
-        <div class="tab-bar">
-          <button id="tabChats" class="tab-btn active">💬 Sohbetler</button>
-          <button id="tabProjects" class="tab-btn">📂 Projeler (Agent)</button>
-        </div>
-
         <div class="sync-bar">
           <button id="btnSyncLocal" class="btn btn-sm" title="Bilgisayardaki Codex, T3 Code, Gemini ve Claude geçmişlerini otomatik getir">
-            🔄 Yerel Senkronize
+            🔄 Senkronize
           </button>
           <button id="btnOpenWebImport" class="btn btn-sm" title="ChatGPT veya Claude.ai Web veri dışa aktarımını (.zip / .json) yükle">
             📥 Web Yedeği
@@ -52,7 +48,7 @@
           id="searchInput"
           type="text"
           class="search-input"
-          placeholder="Proje, sohbet veya içerik ara..."
+          placeholder="Ara... (Ctrl+K)"
         />
       </div>
 
@@ -95,6 +91,11 @@
           <!-- Folder Selector (visible in Project/Agent Mode) -->
           <button id="btnPickFolder" class="folder-chip empty hidden" title="Proje Çalışma Klasörünü Seç / Değiştir">
             📁 Klasör Seç...
+          </button>
+
+          <!-- Export (PDF / Markdown) Button -->
+          <button id="btnExportModal" class="btn btn-sm" title="Sohbeti PDF veya Markdown ders notu olarak dışa aktar">
+            ⬇ Dışa Aktar
           </button>
 
           <!-- Compact Button -->
@@ -161,6 +162,12 @@
                     🔬 Docling (.md)
                   </button>
                   <span id="pluginStatusHint" class="plugin-hint"></span>
+                  <span id="contextTokenBadge" class="context-token-badge" title="Mevcut sohbetin tahmini aktif bağlam boyutu">~0 token</span>
+                </div>
+
+                <div id="compactSuggestBar" class="compact-suggest-bar hidden">
+                  <span id="compactSuggestText">💡 Bağlam büyüdü — token tasarrufu için sıkıştırabilirsiniz.</span>
+                  <button id="btnQuickCompact" class="btn btn-sm btn-primary">🗜️ /compact ile Sıkıştır</button>
                 </div>
 
                 <div id="switchNotice" class="switch-notice hidden"></div>
@@ -168,19 +175,27 @@
                 <!-- Pending Attachments Chips -->
                 <div id="attachmentStrip" class="attachment-strip hidden"></div>
 
-                <div class="composer-box">
-                  <input id="fileUploadInput" type="file" multiple class="hidden" />
-                  <button id="btnAttachFile" class="attach-btn" title="Dosya veya görsel ekle (PDF, PNG/JPG, PPTX, DOCX, Excel, ZIP, Kod... veya Ctrl+V ile yapıştır)">
-                    📎
-                  </button>
-                  <textarea
-                    id="promptInput"
-                    class="composer-textarea"
-                    rows="1"
-                    placeholder="Mesajınızı yazın veya dosya/görsel sürükleyip bırakın..."
-                  ></textarea>
-                  <button id="btnSend" class="btn btn-primary">Gönder ↵</button>
-                  <button id="btnStop" class="btn btn-danger hidden">■ Durdur</button>
+                <div class="composer-box-wrap">
+                  <!-- Slash Template Autocomplete Popup -->
+                  <div id="slashMenu" class="slash-menu hidden"></div>
+
+                  <div class="composer-box">
+                    <input id="fileUploadInput" type="file" multiple class="hidden" />
+                    <button id="btnAttachFile" class="attach-btn" title="Dosya veya görsel ekle (PDF, PNG/JPG, PPTX, DOCX, Excel, ZIP, Kod... veya Ctrl+V ile yapıştır)">
+                      📎
+                    </button>
+                    <button id="btnVoiceInput" class="attach-btn" title="Sesli yazdırma (Türkçe mikrofon dikte)">
+                      🎙️
+                    </button>
+                    <textarea
+                      id="promptInput"
+                      class="composer-textarea"
+                      rows="1"
+                      placeholder="Mesajınızı yazın, / ile kısayol seçin veya dosya sürükleyin..."
+                    ></textarea>
+                    <button id="btnSend" class="btn btn-primary">Gönder ↵</button>
+                    <button id="btnStop" class="btn btn-danger hidden">■ Durdur</button>
+                  </div>
                 </div>
               </div>
 
@@ -230,6 +245,38 @@
           Bu uygulama API anahtarı harcamaz; yalnızca o an seçtiğiniz AI'ın yerel CLI aracını çalıştırır. Seçili olmayan AI'lar arka planda <b>0 token</b> tüketir.
         </div>
         <div id="healthCardsContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+
+        <!-- APPEARANCE & THEMES -->
+        <div class="update-settings-card">
+          <div style="font-weight:700;font-size:13px;">🎨 Görünüm, Tema ve Yazı Boyutu</div>
+          <div class="theme-grid" id="themePickerGrid">
+            <button class="theme-chip" data-theme="charcoal"><span class="theme-dot" style="background:#212121;"></span>Kömür (ChatGPT)</button>
+            <button class="theme-chip" data-theme="oled"><span class="theme-dot" style="background:#000000;"></span>Saf Siyah (OLED)</button>
+            <button class="theme-chip" data-theme="slate"><span class="theme-dot" style="background:#161b26;"></span>Gece Arduvazı</button>
+            <button class="theme-chip" data-theme="espresso"><span class="theme-dot" style="background:#1f1b18;"></span>Sıcak Sepya</button>
+            <button class="theme-chip" data-theme="light"><span class="theme-dot" style="background:#f8f9fa;border:1px solid #cbd5e1;"></span>Aydınlık</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;">
+            <span style="font-size:12px;color:var(--text-secondary);">Yazı Boyutu:</span>
+            <button class="btn btn-sm font-size-btn" data-fontsize="sm">Küçük (14px)</button>
+            <button class="btn btn-sm font-size-btn" data-fontsize="md">Normal (15px)</button>
+            <button class="btn btn-sm font-size-btn" data-fontsize="lg">Büyük (16.5px)</button>
+          </div>
+        </div>
+
+        <!-- PERSONAL SLASH TEMPLATES -->
+        <div class="update-settings-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-weight:700;font-size:13px;">⚡ Kişisel / Kısayol Şablonları</span>
+            <span style="font-size:11px;color:var(--text-muted);">Mesaj kutusuna / yazarak çağırın</span>
+          </div>
+          <div id="templatesList" style="display:flex;flex-direction:column;gap:6px;max-height:160px;overflow-y:auto;"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <input id="tplCmdInput" type="text" class="search-input" style="width:120px;font-size:12px;padding:5px 8px;" placeholder="/komut" />
+            <input id="tplPromptInput" type="text" class="search-input" style="flex:1;min-width:180px;font-size:12px;padding:5px 8px;" placeholder="Otomatik eklenecek prompt metni..." />
+            <button id="btnAddTemplate" class="btn btn-sm btn-primary">+ Ekle</button>
+          </div>
+        </div>
 
         <!-- AUTO-UPDATE SECTION -->
         <div class="update-settings-card">
@@ -343,6 +390,94 @@
     </div>
   </div>
 
+  <!-- MODAL 6: PROJECT CREATE / CUSTOM INSTRUCTIONS -->
+  <div id="projectModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-header">
+        <span id="projectModalTitle">📂 Yeni Proje / Ders Klasörü</span>
+        <button id="btnCloseProjectModal" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <label style="font-size:12px;color:var(--text-secondary);">Proje / Ders Adı</label>
+        <input id="projNameInput" type="text" class="search-input" placeholder="örn: Sistem Teorisi veya RF Filtre Tasarımı" />
+
+        <label style="font-size:12px;color:var(--text-secondary);margin-top:4px;">Bilgisayar Klasörü (İsteğe Bağlı — Agent/Kodlama Modu İçin)</label>
+        <div style="display:flex;gap:6px;">
+          <input id="projPathInput" type="text" class="search-input" style="flex:1;" placeholder="Boş bırakırsanız ders/sohbet klasörü olur" />
+          <button id="btnBrowseProjPath" class="btn btn-sm">📁 Seç</button>
+        </div>
+
+        <label style="font-size:12px;color:var(--text-secondary);margin-top:4px;">⭐ Kalıcı Talimatlar (Custom Instructions — Bu projedeki tüm sohbetlere otomatik uygulanır)</label>
+        <textarea
+          id="projInstructionsInput"
+          class="search-input"
+          rows="5"
+          style="resize:vertical;font-family:inherit;line-height:1.5;"
+          placeholder="Örn: Her zaman önce fiziksel sezgiyi anlat, sonra matris/LaTeX formülünü ver, en sona 1 sınav tuzağı ekle."
+        ></textarea>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button id="btnDeleteProject" class="btn btn-danger btn-sm hidden">🗑 Projeyi Sil</button>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button id="btnCancelProjectModal" class="btn">İptal</button>
+          <button id="btnSaveProjectModal" class="btn btn-primary">Kaydet</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 7: MOVE CHAT TO PROJECT -->
+  <div id="moveProjectModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:420px;">
+      <div class="modal-header">
+        <span>📁 Sohbeti Projeye Ekle / Taşı</span>
+        <button id="btnCloseMoveModal" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="moveProjectList" style="display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow-y:auto;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 8: EXPORT (PDF / MARKDOWN) -->
+  <div id="exportModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-header">
+        <span>⬇ Sohbeti / Ders Notunu Dışa Aktar</span>
+        <button id="btnCloseExportModal" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:13px;color:var(--text-secondary);">
+          Mevcut sohbeti tüm LaTeX matematik formülleri, tablolar ve kod bloklarıyla birlikte kaydedebilirsiniz.
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
+          <button id="btnExportPdf" class="btn btn-primary">🖨️ PDF Olarak Yazdır / Kaydet (Formüller Dahil)</button>
+          <button id="btnExportMarkdown" class="btn">📄 Markdown (.md) Dosyası Olarak İndir</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 9: COMMAND PALETTE (Ctrl+K) -->
+  <div id="cmdPaletteModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:540px;">
+      <div class="modal-header">
+        <span>⌨️ Hızlı Arama ve Komutlar (Ctrl+K)</span>
+        <button id="btnCloseCmdPalette" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <input id="cmdPaletteInput" type="text" class="search-input" placeholder="Sohbet ara veya komut yaz (yeni sohbet, compact, tema...)" />
+        <div id="cmdPaletteResults" style="display:flex;flex-direction:column;gap:4px;max-height:46vh;overflow-y:auto;"></div>
+        <div style="font-size:11px;color:var(--text-muted);display:flex;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border);">
+          <span><code>Ctrl+K</code> Komut Paleti</span>
+          <span><code>Ctrl+N</code> Yeni Sohbet</span>
+          <span><code>Alt+1/2/3</code> Gemini / Claude / ChatGPT</span>
+          <span><code>Ctrl+Shift+C</code> /compact</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- DRAG & DROP OVERLAY -->
   <div id="dropOverlay" class="drop-overlay hidden">
     <div class="drop-overlay-box">
@@ -354,6 +489,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261220f"></script>
+  <script type="module" src="/app.js?v=20261221a"></script>
 </body>
 </html>

@@ -39,6 +39,14 @@ const state = {
   threads: [],
   projects: [],
   collapsedProjects: new Set(),
+  projectsSectionCollapsed: false,
+  templates: [],
+  editingProjectId: null,
+  movingThreadId: null,
+  voiceRecognition: null,
+  voiceActive: false,
+  theme: localStorage.getItem("aihub_theme") || "charcoal",
+  fontSize: localStorage.getItem("aihub_fontsize") || "md",
   activeThread: null,
   messages: [],
   activeThreadIds: new Set(),
@@ -135,8 +143,12 @@ function renderMarkdown(raw) {
 
   let text = String(raw).replace(/\r\n/g, "\n");
 
-  // 1. Protect fenced code blocks first
+  // 1. Protect fenced code blocks first (and Mermaid diagrams)
   text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
+    const lowLang = String(lang || "").trim().toLowerCase();
+    if (lowLang === "mermaid") {
+      return hold(`<div class="mermaid-wrap"><div class="mermaid">${escapeHtml(code.trim())}</div></div>`);
+    }
     const cleanLang = escapeHtml(lang || "kod");
     const escapedCode = escapeHtml(code.replace(/\n$/, ""));
     return hold(
@@ -612,10 +624,8 @@ async function selectThread(threadId) {
   state.messages = data.messages || [];
   if (data.is_running) state.activeThreadIds.add(threadId);
 
-  const isProjectThread = Boolean(
-    state.activeThread.project_name || state.activeThread.project_path
-  );
-  const desiredMode = isProjectThread ? "agent" : "chat";
+  const hasDiskFolder = Boolean(state.activeThread.project_path);
+  const desiredMode = hasDiskFolder ? "agent" : "chat";
 
   state.selectedProvider = state.activeThread.active_provider;
   state.selectedMode = desiredMode;
@@ -667,33 +677,19 @@ function renderHealthStrip() {
     .join("");
 }
 
-function renderThreadItemHtml(t) {
+function renderChatRowHtml(t) {
   const isActive = state.activeThread && state.activeThread.id === t.id;
   const isRunning = state.activeThreadIds.has(t.id);
-  const isProj = Boolean(t.project_name || t.project_path);
-  const itemMode = isProj ? "agent" : "chat";
-
-  const provs = (t.providers_used && t.providers_used.length
-    ? t.providers_used
-    : [t.active_provider]
-  )
-    .map((p) => {
-      const m = getProviderMeta(p, itemMode);
-      return `<span class="ai-pill ${escapeHtml(p)}">${escapeHtml(m.short)}</span>`;
-    })
-    .join("");
+  const pinIcon = t.pinned ? "📌" : "📍";
+  const pinTitle = t.pinned ? "Sabitlemeyi Kaldır" : "Üste Sabitle";
 
   return `
-    <div class="thread-item ${isActive ? "active" : ""}" data-tid="${escapeHtml(t.id)}">
-      <div class="thread-item-top">
-        <div class="thread-title">${isRunning ? '<span class="streaming-pulse"></span> ' : ""}${escapeHtml(t.title)}</div>
-        <button class="thread-delete-btn" data-del-tid="${escapeHtml(t.id)}" title="Sil">✕</button>
-      </div>
-      <div class="thread-meta">
-        <div class="badge-row">
-          ${provs}
-        </div>
-        <span>${formatTime(t.updated_at)}</span>
+    <div class="chat-row-item ${isActive ? "active" : ""}" data-tid="${escapeHtml(t.id)}" title="${escapeHtml(t.title)}">
+      <div class="chat-row-title">${isRunning ? '<span class="streaming-pulse"></span> ' : ""}${escapeHtml(t.title)}</div>
+      <div class="chat-row-actions">
+        <button class="row-icon-btn" data-pin-tid="${escapeHtml(t.id)}" title="${pinTitle}">${pinIcon}</button>
+        <button class="row-icon-btn" data-move-tid="${escapeHtml(t.id)}" title="Projeye Ekle / Taşı">📁</button>
+        <button class="row-icon-btn" data-del-tid="${escapeHtml(t.id)}" title="Sil">✕</button>
       </div>
     </div>
   `;
@@ -702,25 +698,16 @@ function renderThreadItemHtml(t) {
 function renderSidebarList() {
   const listEl = document.getElementById("threadList");
 
-  if (state.sidebarView === "chats") {
-    // Pure Chat threads (no project attached)
-    const chatThreads = state.threads.filter((t) => !t.project_name && !t.project_path);
-    if (!chatThreads.length) {
-      listEl.innerHTML = `<div style="padding:22px 12px;text-align:center;color:var(--text-muted);font-size:12.5px;">
-        Henüz genel sohbet yok.<br/>Yukarıdan <b>+ Sohbet</b> butonuna basarak ChatGPT, Gemini veya Claude ile sohbete başlayın.
-      </div>`;
-      return;
-    }
-    listEl.innerHTML = chatThreads.map((t) => renderThreadItemHtml(t)).join("");
-    return;
-  }
+  const pinnedThreads = state.threads.filter((t) => t.pinned);
+  const recentThreads = state.threads.filter((t) => !t.project_name && !t.project_path && !t.pinned);
 
-  // "projects" view -> Agent workspaces
   const groups = new Map();
   for (const p of state.projects) {
     groups.set(p.name.toLowerCase(), {
+      id: p.id,
       name: p.name,
       path: p.path || null,
+      custom_instructions: p.custom_instructions || null,
       threads: [],
     });
   }
@@ -731,8 +718,10 @@ function renderSidebarList() {
       const key = pName.toLowerCase();
       if (!groups.has(key)) {
         groups.set(key, {
+          id: null,
           name: pName,
           path: t.project_path || null,
+          custom_instructions: null,
           threads: [],
         });
       }
@@ -748,40 +737,67 @@ function renderSidebarList() {
     return bLatest - aLatest || a.name.localeCompare(b.name, "tr");
   });
 
-  if (!sortedGroups.length) {
-    listEl.innerHTML = `<div style="padding:22px 12px;text-align:center;color:var(--text-muted);font-size:12.5px;">
-      Henüz bağlı proje yok.<br/>Yukarıdan <b>+ Proje</b> butonuna tıklayıp proje klasörünüzü seçerek Agent modunda çalışmaya başlayın.
-    </div>`;
-    return;
+  let html = "";
+
+  if (pinnedThreads.length) {
+    html += `<div class="sidebar-section-head" style="cursor:default;"><span>📌 Sabitlenenler</span></div>`;
+    html += pinnedThreads.map((t) => renderChatRowHtml(t)).join("");
   }
 
-  let html = "";
-  for (const g of sortedGroups) {
-    const key = g.name.toLowerCase();
-    const collapsed = state.collapsedProjects.has(key);
-    const arrow = collapsed ? "▸" : "▾";
-    const childrenHtml = collapsed
-      ? ""
-      : g.threads.length
-      ? `<div class="project-group-children">${g.threads
-          .map((t) => renderThreadItemHtml(t))
-          .join("")}</div>`
-      : `<div class="project-group-children"><div style="font-size:11.5px;color:var(--text-muted);padding:4px 8px;">Bu projede henüz oturum yok (＋ ile yeni Agent görevi başlatın)</div></div>`;
+  const projSecArrow = state.projectsSectionCollapsed ? "▸" : "∨";
+  html += `
+    <div class="sidebar-section-head" id="btnToggleProjectsSection">
+      <span>Projeler ${projSecArrow}</span>
+      <span style="font-size:11px;opacity:0.75;">${sortedGroups.length}</span>
+    </div>
+  `;
 
-    html += `
-      <div class="project-group">
-        <div class="project-group-header" data-proj-toggle="${escapeHtml(key)}">
-          <span>${arrow} 📁 ${escapeHtml(g.name)} <span style="color:var(--text-muted);font-weight:500;">(${g.threads.length})</span></span>
-          <button
-            class="project-add-chat-btn"
-            data-new-proj-name="${escapeHtml(g.name)}"
-            data-new-proj-path="${escapeHtml(g.path || "")}"
-            title="${escapeHtml(g.name)} projesinde yeni Agent oturumu başlat"
-          >＋</button>
-        </div>
-        ${childrenHtml}
-      </div>
-    `;
+  if (!state.projectsSectionCollapsed) {
+    if (!sortedGroups.length) {
+      html += `<div style="padding:4px 10px 8px;font-size:12px;color:var(--text-muted);">+ Proje ile ders veya kodlama klasörü ekleyin</div>`;
+    } else {
+      for (const g of sortedGroups) {
+        const key = g.name.toLowerCase();
+        const collapsed = state.collapsedProjects.has(key);
+        const folderIcon = collapsed ? "📁" : "📂";
+        const instrBadge = g.custom_instructions ? ' <span title="Kalıcı talimat aktif" style="font-size:10px;opacity:0.8;">⭐</span>' : "";
+        const childrenHtml = collapsed
+          ? ""
+          : g.threads.length
+          ? `<div class="proj-folder-children">${g.threads.map((t) => renderChatRowHtml(t)).join("")}</div>`
+          : `<div class="proj-folder-children"><div style="font-size:11.5px;color:var(--text-muted);padding:3px 8px;">Sohbet yok (＋ ile başlatın)</div></div>`;
+
+        html += `
+          <div class="project-group">
+            <div class="proj-folder-row" data-proj-toggle="${escapeHtml(key)}">
+              <div class="proj-folder-title">${folderIcon} <span>${escapeHtml(g.name)}</span>${instrBadge}</div>
+              <div class="proj-folder-actions">
+                <button
+                  class="row-icon-btn"
+                  data-edit-proj-name="${escapeHtml(g.name)}"
+                  data-edit-proj-id="${escapeHtml(g.id || "")}"
+                  title="Proje Ayarları & Kalıcı Talimatlar"
+                >📝</button>
+                <button
+                  class="row-icon-btn"
+                  data-new-proj-name="${escapeHtml(g.name)}"
+                  data-new-proj-path="${escapeHtml(g.path || "")}"
+                  title="${escapeHtml(g.name)} içinde yeni sohbet başlat"
+                >＋</button>
+              </div>
+            </div>
+            ${childrenHtml}
+          </div>
+        `;
+      }
+    }
+  }
+
+  html += `<div class="sidebar-section-head" style="cursor:default;margin-top:10px;"><span>Yakın zamanlılar</span></div>`;
+  if (!recentThreads.length) {
+    html += `<div style="padding:6px 10px;font-size:12px;color:var(--text-muted);">Henüz genel sohbet yok.</div>`;
+  } else {
+    html += recentThreads.map((t) => renderChatRowHtml(t)).join("");
   }
 
   listEl.innerHTML = html;
@@ -983,9 +999,61 @@ function renderMessages(scrollToBottom = false) {
     )
     .join("");
 
+  updateContextTokenCounter();
+  renderMermaidDiagrams();
+
   if (scrollToBottom) {
     const sc = document.getElementById("messagesScroll");
     sc.scrollTop = sc.scrollHeight;
+  }
+}
+
+function updateContextTokenCounter() {
+  const badge = document.getElementById("contextTokenBadge");
+  const suggestBar = document.getElementById("compactSuggestBar");
+  const suggestText = document.getElementById("compactSuggestText");
+  if (!badge) return;
+
+  const anchor = Number(state.activeThread?.compacted_after_seq || 0);
+  const activeMsgs = (state.messages || []).filter(
+    (m) => (m.role === "user" || m.role === "assistant") && Number(m.seq || 0) > anchor
+  );
+  let chars = activeMsgs.reduce((acc, m) => acc + (m.content ? m.content.length : 0), 0);
+  if (anchor > 0 && state.activeThread?.rolling_summary) {
+    chars += state.activeThread.rolling_summary.length;
+  }
+  const estTokens = chars ? Math.max(1, Math.round(chars / 3.8)) : 0;
+  const label = estTokens >= 1000 ? `~${(estTokens / 1000).toFixed(1)}K token` : `~${estTokens} token`;
+  badge.textContent = label;
+  const isHeavy = estTokens >= 12000 || activeMsgs.length >= 14;
+  badge.classList.toggle("warn", isHeavy);
+
+  if (suggestBar) {
+    if (isHeavy && state.activeThread) {
+      if (suggestText) {
+        suggestText.textContent = `💡 Bağlam büyüdü (${label} • ${activeMsgs.length} mesaj) — token tasarrufu için sıkıştırabilirsiniz.`;
+      }
+      suggestBar.classList.remove("hidden");
+    } else {
+      suggestBar.classList.add("hidden");
+    }
+  }
+}
+
+function renderMermaidDiagrams() {
+  if (typeof window === "undefined" || !window.mermaid) return;
+  const nodes = document.querySelectorAll("#messagesInner .mermaid:not([data-processed='true'])");
+  if (!nodes.length) return;
+  try {
+    const isLight = state.theme === "light";
+    window.mermaid.initialize({
+      startOnLoad: false,
+      theme: isLight ? "default" : "dark",
+      securityLevel: "loose",
+    });
+    window.mermaid.run({ nodes: Array.from(nodes) }).catch(() => {});
+  } catch {
+    // ignore mermaid syntax errors
   }
 }
 
@@ -1105,6 +1173,29 @@ function renderSingleMessageHtml(msg, isStreaming) {
       .join("")}</div>`;
   }
 
+  let actionsHtml = "";
+  if (!isStreaming && msg.id) {
+    if (isUser) {
+      actionsHtml = `
+        <div class="msg-actions-bar">
+          <button class="msg-act-btn" data-copy-mid="${escapeHtml(msg.id)}" title="Mesajı Kopyala">📋 Kopyala</button>
+          <button class="msg-act-btn" data-del-mid="${escapeHtml(msg.id)}" title="Mesajı Sil">🗑 Sil</button>
+        </div>
+      `;
+    } else {
+      const altProv = prov === "codex" ? "gemini" : "codex";
+      const altLabel = altProv === "codex" ? "ChatGPT" : "Gemini";
+      actionsHtml = `
+        <div class="msg-actions-bar">
+          <button class="msg-act-btn" data-copy-mid="${escapeHtml(msg.id)}" title="Markdown Olarak Kopyala">📋 Kopyala</button>
+          <button class="msg-act-btn" data-regen-mid="${escapeHtml(msg.id)}" title="Aynı modelle yeniden üret">↻ Yeniden Üret</button>
+          <button class="msg-act-btn cross-check-btn" data-verify-mid="${escapeHtml(msg.id)}" data-verify-prov="${altProv}" title="Bu cevabı ${altLabel} ile teknik ve matematiksel olarak doğrulat">🔍 ${altLabel} ile Doğrula</button>
+          <button class="msg-act-btn" data-del-mid="${escapeHtml(msg.id)}" title="Mesajı Sil">🗑 Sil</button>
+        </div>
+      `;
+    }
+  }
+
   return `
     ${handoffBanner}
     <article class="msg-card ${isUser ? "user" : `assistant ${escapeHtml(prov)}`}" data-msgid="${escapeHtml(msg.id || "")}">
@@ -1116,6 +1207,7 @@ function renderSingleMessageHtml(msg, isStreaming) {
       <div class="msg-content">${bodyHtml}</div>
       ${toolsHtml}
       ${filesHtml}
+      ${actionsHtml}
     </article>
   `;
 }
@@ -1136,8 +1228,6 @@ function updateStreamingMessageDom(msg) {
 // Flows: Start New Chat vs Start New Project (Agent)
 // ------------------------------------------------------------------
 function startNewChatFlow() {
-  state.sidebarView = "chats";
-  updateSidebarTabUi();
   state.activeThread = null;
   state.messages = [];
   state.selectedMode = "chat";
@@ -1149,15 +1239,12 @@ function startNewChatFlow() {
   renderTopbar();
   renderComposerState();
   renderMessages();
+  updateContextTokenCounter();
   document.getElementById("promptInput").focus();
 }
 
 function startNewProjectFlow() {
-  state.sidebarView = "projects";
-  updateSidebarTabUi();
-  state.folderPickerIntent = "new_project";
-  renderSidebarList();
-  openFolderModal("");
+  openProjectModal(null);
 }
 
 async function ensureActiveThread() {
@@ -1372,23 +1459,39 @@ async function runCompact(focusNote = "", useAi = true) {
   }
 }
 
-async function sendMessage() {
+async function sendMessage(overrideText = null, overrideProvider = null) {
   const input = document.getElementById("promptInput");
-  const text = input.value.trim();
-  const readyAtts = state.pendingAttachments.filter((a) => !a._converting);
+  let text = overrideText !== null ? String(overrideText).trim() : input.value.trim();
+  const readyAtts = overrideText !== null ? [] : state.pendingAttachments.filter((a) => !a._converting);
   if (!text && !readyAtts.length) return;
+
+  // Hide slash menu if open
+  const slashMenu = document.getElementById("slashMenu");
+  if (slashMenu) slashMenu.classList.add("hidden");
 
   // Slash command: /compact [optional focus note] or /compact local
   if (/^\/compact(\s|$)/i.test(text) && !readyAtts.length) {
     const arg = text.replace(/^\/compact\s*/i, "").trim();
     const isLocal = /^local$/i.test(arg);
-    input.value = "";
-    input.style.height = "auto";
+    if (overrideText === null) {
+      input.value = "";
+      input.style.height = "auto";
+    }
     await runCompact(isLocal ? "" : arg, !isLocal);
     return;
   }
 
-  if (state.pendingAttachments.some((a) => a._converting)) {
+  // Personal /slash prompt templates expansion
+  if (text.startsWith("/") && state.templates.length) {
+    const firstWord = text.split(/\s+/)[0].toLowerCase();
+    const matched = state.templates.find((t) => t.cmd.toLowerCase() === firstWord);
+    if (matched) {
+      const rest = text.slice(firstWord.length).trim();
+      text = rest ? `${matched.prompt}\n\n${rest}` : matched.prompt;
+    }
+  }
+
+  if (state.pendingAttachments.some((a) => a._converting) && overrideText === null) {
     alert("Dosya dönüştürme işlemi henüz devam ediyor, lütfen 1-2 saniye bekleyin.");
     return;
   }
@@ -1399,11 +1502,21 @@ async function sendMessage() {
     return;
   }
 
+  const targetProv = overrideProvider || state.selectedProvider;
+  if (overrideProvider && overrideProvider !== state.selectedProvider) {
+    state.selectedProvider = overrideProvider;
+    syncModelAndEffortForProvider(overrideProvider);
+    renderComposerState();
+    renderQuotas();
+  }
+
   const attIds = readyAtts.map((a) => a.id);
-  input.value = "";
-  input.style.height = "auto";
-  state.pendingAttachments = [];
-  renderPendingAttachments();
+  if (overrideText === null) {
+    input.value = "";
+    input.style.height = "auto";
+    state.pendingAttachments = [];
+    renderPendingAttachments();
+  }
 
   try {
     const thread = await ensureActiveThread();
@@ -1411,7 +1524,7 @@ async function sendMessage() {
       method: "POST",
       body: {
         content: text,
-        provider: state.selectedProvider,
+        provider: targetProv,
         model: state.selectedModel,
         reasoning_effort: state.selectedEffort,
         mode: state.selectedMode,
@@ -1422,9 +1535,11 @@ async function sendMessage() {
     });
   } catch (err) {
     alert(`Mesaj gönderilemedi: ${err.message}`);
-    input.value = text;
-    state.pendingAttachments = readyAtts;
-    renderPendingAttachments();
+    if (overrideText === null) {
+      input.value = text;
+      state.pendingAttachments = readyAtts;
+      renderPendingAttachments();
+    }
   }
 }
 
@@ -1675,9 +1790,242 @@ async function navigateFolderBrowser(targetPath = "") {
 }
 
 function updateSidebarTabUi() {
-  const isChats = state.sidebarView === "chats";
-  document.getElementById("tabChats").classList.toggle("active", isChats);
-  document.getElementById("tabProjects").classList.toggle("active", !isChats);
+  // Unified ChatGPT-style sidebar (no tabs)
+}
+
+// ------------------------------------------------------------------
+// Themes, Font Size, Templates, Projects, Export, Voice, Cmd Palette
+// ------------------------------------------------------------------
+function applyAppearance(theme = state.theme, fontSize = state.fontSize) {
+  state.theme = theme || "charcoal";
+  state.fontSize = fontSize || "md";
+  localStorage.setItem("aihub_theme", state.theme);
+  localStorage.setItem("aihub_fontsize", state.fontSize);
+  document.documentElement.setAttribute("data-theme", state.theme);
+  document.documentElement.setAttribute("data-fontsize", state.fontSize);
+
+  document.querySelectorAll(".theme-chip").forEach((el) => {
+    el.classList.toggle("active", el.dataset.theme === state.theme);
+  });
+  document.querySelectorAll(".font-size-btn").forEach((el) => {
+    el.classList.toggle("active", el.dataset.fontsize === state.fontSize);
+  });
+}
+
+async function loadTemplates() {
+  try {
+    const data = await apiFetch("/api/templates");
+    state.templates = data.templates || [];
+    renderTemplatesList();
+  } catch {
+    state.templates = [];
+  }
+}
+
+function renderTemplatesList() {
+  const el = document.getElementById("templatesList");
+  if (!el) return;
+  if (!state.templates.length) {
+    el.innerHTML = `<div style="font-size:12px;color:var(--text-muted);">Henüz kısayol şablonu yok.</div>`;
+    return;
+  }
+  el.innerHTML = state.templates
+    .map(
+      (t, idx) => `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:7px;background:var(--bg-root);border:1px solid var(--border);font-size:12px;">
+        <div style="min-width:0;flex:1;">
+          <span class="slash-cmd">${escapeHtml(t.cmd)}</span>
+          <span style="color:var(--text-secondary);margin-left:6px;">${escapeHtml(t.prompt.slice(0, 75))}${t.prompt.length > 75 ? "…" : ""}</span>
+        </div>
+        <button class="row-icon-btn del-tpl-btn" data-tpl-idx="${idx}" title="Sil">✕</button>
+      </div>
+    `
+    )
+    .join("");
+}
+
+function renderSlashMenu(rawInput) {
+  const menu = document.getElementById("slashMenu");
+  if (!menu) return;
+  if (!rawInput.startsWith("/") || rawInput.includes(" ")) {
+    menu.classList.add("hidden");
+    return;
+  }
+  const q = rawInput.toLowerCase();
+  const builtIn = [
+    { cmd: "/compact", prompt: "Sohbeti özetleyip bağlam penceresini sıkıştır (token tasarrufu)" },
+    { cmd: "/compact local", prompt: "0 token ile hızlı yerel bağlam sıkıştırma" },
+  ];
+  const all = [...builtIn, ...state.templates].filter((x) =>
+    x.cmd.toLowerCase().startsWith(q)
+  );
+  if (!all.length) {
+    menu.classList.add("hidden");
+    return;
+  }
+  menu.innerHTML = all
+    .map(
+      (x) => `
+      <div class="slash-item" data-slash-cmd="${escapeHtml(x.cmd)}">
+        <span class="slash-cmd">${escapeHtml(x.cmd)}</span>
+        <span style="color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(x.prompt)}</span>
+      </div>
+    `
+    )
+    .join("");
+  menu.classList.remove("hidden");
+}
+
+function openProjectModal(projectObj = null) {
+  state.editingProjectId = projectObj ? projectObj.id : null;
+  document.getElementById("projectModalTitle").textContent = projectObj
+    ? `📝 Proje Ayarları — ${projectObj.name}`
+    : "📂 Yeni Proje / Ders Klasörü";
+  document.getElementById("projNameInput").value = projectObj ? projectObj.name || "" : "";
+  document.getElementById("projPathInput").value = projectObj ? projectObj.path || "" : "";
+  document.getElementById("projInstructionsInput").value = projectObj
+    ? projectObj.custom_instructions || ""
+    : "";
+  const delBtn = document.getElementById("btnDeleteProject");
+  if (delBtn) delBtn.classList.toggle("hidden", !projectObj || !projectObj.id);
+  document.getElementById("projectModal").classList.remove("hidden");
+  document.getElementById("projNameInput").focus();
+}
+
+function openMoveProjectModal(threadId) {
+  state.movingThreadId = threadId;
+  const listEl = document.getElementById("moveProjectList");
+  const t = state.threads.find((x) => x.id === threadId);
+  const currentProj = (t?.project_name || "").toLowerCase();
+
+  let html = `
+    <button class="btn" style="justify-content:flex-start;" data-assign-proj="" data-assign-path="">
+      💬 Projeden Çıkar (Yakın zamanlılara taşı)
+    </button>
+  `;
+  for (const p of state.projects) {
+    const isCurrent = p.name.toLowerCase() === currentProj;
+    html += `
+      <button class="btn ${isCurrent ? "btn-primary" : ""}" style="justify-content:flex-start;" data-assign-proj="${escapeHtml(p.name)}" data-assign-path="${escapeHtml(p.path || "")}">
+        📂 ${escapeHtml(p.name)} ${isCurrent ? " (Mevcut)" : ""}
+      </button>
+    `;
+  }
+  listEl.innerHTML = html;
+  document.getElementById("moveProjectModal").classList.remove("hidden");
+}
+
+function exportThreadMarkdown() {
+  if (!state.activeThread || !state.messages.length) {
+    alert("Dışa aktarılacak mesaj bulunmuyor.");
+    return;
+  }
+  const title = state.activeThread.title || "Ders-Notu";
+  const lines = [`# ${title}`, ""];
+  for (const m of state.messages) {
+    if (m.role === "system") continue;
+    const who = m.role === "user" ? "## Kullanıcı" : `## ${getProviderMeta(m.provider, state.selectedMode).label}`;
+    lines.push(who, "", m.content || "", "", "---", "");
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const safeName = title.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60) || "sohbet";
+  a.href = url;
+  a.download = `${safeName}.md`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  document.getElementById("exportModal").classList.add("hidden");
+}
+
+function exportThreadPdf() {
+  if (!state.activeThread || !state.messages.length) {
+    alert("Yazdırılacak mesaj bulunmuyor.");
+    return;
+  }
+  document.getElementById("exportModal").classList.add("hidden");
+  setTimeout(() => window.print(), 150);
+}
+
+function toggleVoiceInput() {
+  const btn = document.getElementById("btnVoiceInput");
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    alert("Tarayıcınız sesli dikte (Web Speech API) desteklemiyor. Chrome veya Edge ile kullanabilirsiniz.");
+    return;
+  }
+  if (state.voiceActive && state.voiceRecognition) {
+    state.voiceRecognition.stop();
+    return;
+  }
+  const rec = new SpeechRec();
+  rec.lang = "tr-TR";
+  rec.interimResults = false;
+  rec.continuous = false;
+  state.voiceRecognition = rec;
+  state.voiceActive = true;
+  if (btn) btn.classList.add("voice-recording");
+
+  rec.onresult = (ev) => {
+    const transcript = Array.from(ev.results || [])
+      .map((r) => r[0]?.transcript || "")
+      .join(" ")
+      .trim();
+    if (transcript) {
+      const inp = document.getElementById("promptInput");
+      inp.value = inp.value ? `${inp.value} ${transcript}` : transcript;
+      inp.dispatchEvent(new Event("input"));
+      inp.focus();
+    }
+  };
+  rec.onerror = () => {
+    state.voiceActive = false;
+    if (btn) btn.classList.remove("voice-recording");
+  };
+  rec.onend = () => {
+    state.voiceActive = false;
+    if (btn) btn.classList.remove("voice-recording");
+  };
+  rec.start();
+}
+
+function openCmdPalette() {
+  const modal = document.getElementById("cmdPaletteModal");
+  const inp = document.getElementById("cmdPaletteInput");
+  inp.value = "";
+  renderCmdPalette("");
+  modal.classList.remove("hidden");
+  inp.focus();
+}
+
+function renderCmdPalette(query) {
+  const resEl = document.getElementById("cmdPaletteResults");
+  const q = String(query || "").trim().toLowerCase();
+  const cmds = [
+    { id: "cmd:new_chat", label: "➕ Yeni Sohbet Başlat (Ctrl+N)" },
+    { id: "cmd:new_proj", label: "📂 Yeni Proje / Ders Klasörü Oluştur" },
+    { id: "cmd:compact", label: "🗜️ Sohbeti Sıkıştır (/compact)" },
+    { id: "cmd:export", label: "⬇ PDF / Markdown Olarak Dışa Aktar" },
+    { id: "cmd:settings", label: "⚙ Ayarlar, Temalar & Kısayol Şablonları" },
+  ].filter((c) => !q || c.label.toLowerCase().includes(q));
+
+  const matchedThreads = state.threads
+    .filter((t) => !q || (t.title || "").toLowerCase().includes(q) || (t.project_name || "").toLowerCase().includes(q))
+    .slice(0, 12);
+
+  let html = cmds
+    .map((c) => `<div class="slash-item" data-pal-action="${c.id}"><span>${escapeHtml(c.label)}</span></div>`)
+    .join("");
+  if (matchedThreads.length) {
+    html += `<div style="font-size:11px;color:var(--text-muted);padding:6px 8px 2px;">Sohbetler</div>`;
+    html += matchedThreads
+      .map(
+        (t) =>
+          `<div class="slash-item" data-pal-tid="${escapeHtml(t.id)}"><span>💬 ${escapeHtml(t.title)}</span><span style="font-size:11px;color:var(--text-muted);">${escapeHtml(t.project_name || "")}</span></div>`
+      )
+      .join("");
+  }
+  resEl.innerHTML = html || `<div style="padding:10px;font-size:12px;color:var(--text-muted);">Sonuç bulunamadı.</div>`;
 }
 
 // ------------------------------------------------------------------
@@ -1690,26 +2038,6 @@ function bindEvents() {
 
   document.getElementById("btnNewChat").onclick = () => startNewChatFlow();
   document.getElementById("btnNewProject").onclick = () => startNewProjectFlow();
-
-  document.getElementById("tabChats").onclick = () => {
-    state.sidebarView = "chats";
-    updateSidebarTabUi();
-    renderSidebarList();
-    if (!state.activeThread) {
-      state.selectedMode = "chat";
-      state.selectedProjectName = null;
-      state.selectedProjectPath = null;
-      renderTopbar();
-      renderComposerState();
-      renderMessages();
-    }
-  };
-
-  document.getElementById("tabProjects").onclick = () => {
-    state.sidebarView = "projects";
-    updateSidebarTabUi();
-    renderSidebarList();
-  };
 
   document.getElementById("btnSyncLocal").onclick = () => syncLocalHistory(true);
 
@@ -1748,6 +2076,27 @@ function bindEvents() {
   };
 
   document.getElementById("threadList").onclick = async (e) => {
+    if (e.target.closest("#btnToggleProjectsSection")) {
+      state.projectsSectionCollapsed = !state.projectsSectionCollapsed;
+      renderSidebarList();
+      return;
+    }
+
+    const editProjBtn = e.target.closest("[data-edit-proj-name]");
+    if (editProjBtn) {
+      e.stopPropagation();
+      const pId = editProjBtn.getAttribute("data-edit-proj-id");
+      const pName = editProjBtn.getAttribute("data-edit-proj-name");
+      let projObj = state.projects.find((p) => (pId && p.id === pId) || p.name.toLowerCase() === pName.toLowerCase());
+      if (!projObj) {
+        const created = await apiFetch("/api/projects", { method: "POST", body: { name: pName } });
+        projObj = created.project;
+        await loadThreads();
+      }
+      openProjectModal(projObj);
+      return;
+    }
+
     const addProjChatBtn = e.target.closest("[data-new-proj-name]");
     if (addProjChatBtn) {
       e.stopPropagation();
@@ -1757,17 +2106,13 @@ function bindEvents() {
       state.messages = [];
       state.selectedProjectName = pName;
       state.selectedProjectPath = pPath;
-      state.selectedMode = "agent";
+      state.selectedMode = pPath ? "agent" : "chat";
       renderSidebarList();
       renderTopbar();
       renderComposerState();
       renderMessages();
-      if (!pPath) {
-        state.folderPickerIntent = "bind";
-        openFolderModal();
-      } else {
-        document.getElementById("promptInput").focus();
-      }
+      updateContextTokenCounter();
+      document.getElementById("promptInput").focus();
       return;
     }
 
@@ -1777,6 +2122,29 @@ function bindEvents() {
       if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
       else state.collapsedProjects.add(key);
       renderSidebarList();
+      return;
+    }
+
+    const pinBtn = e.target.closest("[data-pin-tid]");
+    if (pinBtn) {
+      e.stopPropagation();
+      const tid = pinBtn.getAttribute("data-pin-tid");
+      const t = state.threads.find((x) => x.id === tid);
+      if (t) {
+        const res = await apiFetch(`/api/threads/${tid}`, {
+          method: "PATCH",
+          body: { pinned: !t.pinned },
+        });
+        if (state.activeThread && state.activeThread.id === tid) state.activeThread = res.thread;
+        await loadThreads();
+      }
+      return;
+    }
+
+    const moveBtn = e.target.closest("[data-move-tid]");
+    if (moveBtn) {
+      e.stopPropagation();
+      openMoveProjectModal(moveBtn.getAttribute("data-move-tid"));
       return;
     }
 
@@ -1845,7 +2213,53 @@ function bindEvents() {
       return;
     }
     const prev = e.target.closest(".preview-md-btn");
-    if (prev) openMarkdownPreview(prev.dataset.uid);
+    if (prev) {
+      openMarkdownPreview(prev.dataset.uid);
+      return;
+    }
+
+    const copyMsgBtn = e.target.closest("[data-copy-mid]");
+    if (copyMsgBtn) {
+      const mid = copyMsgBtn.getAttribute("data-copy-mid");
+      const m = state.messages.find((x) => x.id === mid);
+      if (m) {
+        navigator.clipboard.writeText(m.content || "");
+        copyMsgBtn.textContent = "✓ Kopyalandı";
+        setTimeout(() => (copyMsgBtn.textContent = "📋 Kopyala"), 1400);
+      }
+      return;
+    }
+
+    const delMsgBtn = e.target.closest("[data-del-mid]");
+    if (delMsgBtn && state.activeThread) {
+      const mid = delMsgBtn.getAttribute("data-del-mid");
+      if (confirm("Bu mesajı silmek istiyor musunuz?")) {
+        await apiFetch(`/api/threads/${state.activeThread.id}/messages/${mid}`, { method: "DELETE" });
+        state.messages = state.messages.filter((x) => x.id !== mid);
+        renderMessages(false);
+      }
+      return;
+    }
+
+    const regenBtn = e.target.closest("[data-regen-mid]");
+    if (regenBtn && state.activeThread) {
+      const mid = regenBtn.getAttribute("data-regen-mid");
+      const idx = state.messages.findIndex((x) => x.id === mid);
+      const prevUser = [...state.messages.slice(0, idx)].reverse().find((x) => x.role === "user");
+      if (prevUser) {
+        await sendMessage(prevUser.content, state.messages[idx]?.provider || state.selectedProvider);
+      }
+      return;
+    }
+
+    const verifyBtn = e.target.closest("[data-verify-mid]");
+    if (verifyBtn && state.activeThread) {
+      const targetProv = verifyBtn.getAttribute("data-verify-prov");
+      const promptVerify =
+        "Yukarıdaki son yanıtı bağımsız olarak kontrol et: matematiksel işlemler, formüller, mantık ve teknik doğruluk açısından bir hata veya eksik var mı? Varsa net şekilde düzelt, doğruysa kısaca onayla.";
+      await sendMessage(promptVerify, targetProv);
+      return;
+    }
   };
 
   document.getElementById("btnCloseMdPreview").onclick = () =>
@@ -2095,6 +2509,11 @@ function bindEvents() {
       chosenPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "Proje";
     document.getElementById("folderModal").classList.add("hidden");
 
+    if (state.folderPickerIntent === "project_modal_path") {
+      document.getElementById("projPathInput").value = chosenPath;
+      return;
+    }
+
     if (state.folderPickerIntent === "new_project") {
       const data = await apiFetch("/api/projects", {
         method: "POST",
@@ -2138,6 +2557,182 @@ function bindEvents() {
     renderTopbar();
     renderComposerState();
   };
+
+  // Quick Compact Suggestion & Voice & Slash Menu
+  const quickCompactBtn = document.getElementById("btnQuickCompact");
+  if (quickCompactBtn) quickCompactBtn.onclick = () => runCompact("", true);
+
+  const voiceBtn = document.getElementById("btnVoiceInput");
+  if (voiceBtn) voiceBtn.onclick = toggleVoiceInput;
+
+  const promptEl = document.getElementById("promptInput");
+  promptEl.addEventListener("input", () => renderSlashMenu(promptEl.value));
+  document.getElementById("slashMenu").onclick = (e) => {
+    const item = e.target.closest("[data-slash-cmd]");
+    if (!item) return;
+    const cmd = item.getAttribute("data-slash-cmd");
+    promptEl.value = cmd + " ";
+    document.getElementById("slashMenu").classList.add("hidden");
+    promptEl.focus();
+  };
+
+  // Export Modal
+  document.getElementById("btnExportModal").onclick = () =>
+    document.getElementById("exportModal").classList.remove("hidden");
+  document.getElementById("btnCloseExportModal").onclick = () =>
+    document.getElementById("exportModal").classList.add("hidden");
+  document.getElementById("btnExportMarkdown").onclick = exportThreadMarkdown;
+  document.getElementById("btnExportPdf").onclick = exportThreadPdf;
+
+  // Project Create / Custom Instructions Modal
+  document.getElementById("btnCloseProjectModal").onclick = () =>
+    document.getElementById("projectModal").classList.add("hidden");
+  document.getElementById("btnCancelProjectModal").onclick = () =>
+    document.getElementById("projectModal").classList.add("hidden");
+  document.getElementById("btnBrowseProjPath").onclick = () => {
+    state.folderPickerIntent = "project_modal_path";
+    openFolderModal(document.getElementById("projPathInput").value || "");
+  };
+  document.getElementById("btnSaveProjectModal").onclick = async () => {
+    const name = document.getElementById("projNameInput").value.trim();
+    const pathVal = document.getElementById("projPathInput").value.trim() || null;
+    const instrVal = document.getElementById("projInstructionsInput").value.trim() || null;
+    if (!name) {
+      alert("Lütfen bir proje veya ders adı girin.");
+      return;
+    }
+    if (state.editingProjectId) {
+      await apiFetch(`/api/projects/${state.editingProjectId}`, {
+        method: "PATCH",
+        body: { name, path: pathVal, custom_instructions: instrVal },
+      });
+    } else {
+      const created = await apiFetch("/api/projects", {
+        method: "POST",
+        body: { name, path: pathVal },
+      });
+      if (instrVal && created.project?.id) {
+        await apiFetch(`/api/projects/${created.project.id}`, {
+          method: "PATCH",
+          body: { custom_instructions: instrVal },
+        });
+      }
+    }
+    document.getElementById("projectModal").classList.add("hidden");
+    await loadThreads();
+  };
+  document.getElementById("btnDeleteProject").onclick = async () => {
+    if (!state.editingProjectId) return;
+    if (!confirm("Bu projeyi silmek istiyor musunuz? (İçindeki sohbetler silinmez, Yakın zamanlılara taşınır.)")) return;
+    await apiFetch(`/api/projects/${state.editingProjectId}`, { method: "DELETE" });
+    document.getElementById("projectModal").classList.add("hidden");
+    await loadThreads();
+  };
+
+  // Move Chat to Project Modal
+  document.getElementById("btnCloseMoveModal").onclick = () =>
+    document.getElementById("moveProjectModal").classList.add("hidden");
+  document.getElementById("moveProjectList").onclick = async (e) => {
+    const btn = e.target.closest("[data-assign-proj]");
+    if (!btn || !state.movingThreadId) return;
+    const pName = btn.getAttribute("data-assign-proj") || null;
+    const pPath = btn.getAttribute("data-assign-path") || null;
+    const res = await apiFetch(`/api/threads/${state.movingThreadId}`, {
+      method: "PATCH",
+      body: {
+        project_name: pName,
+        project_path: pPath,
+        mode: pPath ? "agent" : "chat",
+      },
+    });
+    if (state.activeThread && state.activeThread.id === state.movingThreadId) {
+      state.activeThread = res.thread;
+      state.selectedProjectName = res.thread.project_name;
+      state.selectedProjectPath = res.thread.project_path;
+      state.selectedMode = res.thread.mode;
+      renderTopbar();
+      renderComposerState();
+    }
+    document.getElementById("moveProjectModal").classList.add("hidden");
+    await loadThreads();
+  };
+
+  // Appearance (5 Themes + 3 Font Sizes) & Templates
+  document.getElementById("themePickerGrid").onclick = (e) => {
+    const chip = e.target.closest(".theme-chip");
+    if (chip) applyAppearance(chip.dataset.theme, state.fontSize);
+  };
+  document.querySelectorAll(".font-size-btn").forEach((b) => {
+    b.onclick = () => applyAppearance(state.theme, b.dataset.fontsize);
+  });
+  document.getElementById("btnAddTemplate").onclick = async () => {
+    let cmd = document.getElementById("tplCmdInput").value.trim().toLowerCase();
+    const promptTxt = document.getElementById("tplPromptInput").value.trim();
+    if (!cmd || !promptTxt) return;
+    if (!cmd.startsWith("/")) cmd = "/" + cmd;
+    const next = [...state.templates.filter((t) => t.cmd !== cmd), { cmd, title: cmd, prompt: promptTxt }];
+    const data = await apiFetch("/api/templates", { method: "POST", body: { templates: next } });
+    state.templates = data.templates || [];
+    document.getElementById("tplCmdInput").value = "";
+    document.getElementById("tplPromptInput").value = "";
+    renderTemplatesList();
+  };
+  document.getElementById("templatesList").onclick = async (e) => {
+    const del = e.target.closest(".del-tpl-btn");
+    if (!del) return;
+    const idx = Number(del.dataset.tplIdx);
+    const next = state.templates.filter((_, i) => i !== idx);
+    const data = await apiFetch("/api/templates", { method: "POST", body: { templates: next } });
+    state.templates = data.templates || [];
+    renderTemplatesList();
+  };
+
+  // Command Palette (Ctrl+K) & Global Keyboard Shortcuts
+  document.getElementById("btnCloseCmdPalette").onclick = () =>
+    document.getElementById("cmdPaletteModal").classList.add("hidden");
+  document.getElementById("cmdPaletteInput").oninput = (e) => renderCmdPalette(e.target.value);
+  document.getElementById("cmdPaletteResults").onclick = async (e) => {
+    const act = e.target.closest("[data-pal-action]");
+    const tidEl = e.target.closest("[data-pal-tid]");
+    document.getElementById("cmdPaletteModal").classList.add("hidden");
+    if (tidEl) {
+      await selectThread(tidEl.getAttribute("data-pal-tid"));
+      return;
+    }
+    if (act) {
+      const a = act.getAttribute("data-pal-action");
+      if (a === "cmd:new_chat") startNewChatFlow();
+      else if (a === "cmd:new_proj") startNewProjectFlow();
+      else if (a === "cmd:compact") runCompact("", true);
+      else if (a === "cmd:export") document.getElementById("exportModal").classList.remove("hidden");
+      else if (a === "cmd:settings") openHealthModal();
+    }
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      openCmdPalette();
+    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      startNewChatFlow();
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      runCompact("", true);
+    } else if (e.altKey && ["1", "2", "3"].includes(e.key)) {
+      e.preventDefault();
+      const map = { "1": "gemini", "2": "claude", "3": "codex" };
+      const pBtn = document.querySelector(`.provider-btn[data-provider="${map[e.key]}"]`);
+      if (pBtn) pBtn.click();
+    } else if (e.key === "Escape") {
+      ["cmdPaletteModal", "exportModal", "moveProjectModal", "projectModal", "mdPreviewModal"].forEach((id) => {
+        const m = document.getElementById(id);
+        if (m) m.classList.add("hidden");
+      });
+      const sm = document.getElementById("slashMenu");
+      if (sm) sm.classList.add("hidden");
+    }
+  });
 
   // Compact Button
   const compactBtn = document.getElementById("btnCompactThread");
@@ -2198,9 +2793,10 @@ async function init() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
+  applyAppearance(state.theme, state.fontSize);
   bindEvents();
   connectWebSocket();
-  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true)]);
+  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true), loadTemplates()]);
   await syncLocalHistory(false);
   updateSidebarTabUi();
   renderTopbar();

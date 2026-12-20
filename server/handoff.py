@@ -119,6 +119,7 @@ def build_handoff_prompt(
     strategy_override: HandoffStrategy | None = None,
     workspace_modified_files: list[str] | None = None,
     force_no_resume: bool = False,
+    project_instructions: str | None = None,
 ) -> HandoffResult:
     """
     Aynı modelle devam ediliyorsa native --resume kullanır (0 ek geçmiş yükü).
@@ -151,7 +152,7 @@ def build_handoff_prompt(
 
     # 1. Yeni sohbetin ilk mesajı (ve compact özeti yok)
     if not effective_prior and not has_compact_anchor:
-        prompt = _apply_mode_framing(thread, current_user_message)
+        prompt = _apply_mode_framing(thread, current_user_message, project_instructions)
         return HandoffResult(
             final_prompt=prompt,
             used_resume_session_id=None,
@@ -289,8 +290,15 @@ def build_handoff_prompt(
             f"geçmişi tekrar özetleme ve doğrudan <yeni_istek> bölümündeki mesaja yanıt vererek devam et."
         )
 
+    proj_rule_block = (
+        f"<proje_kalici_talimati>\n{project_instructions.strip()}\n</proje_kalici_talimati>\n\n"
+        if project_instructions and project_instructions.strip()
+        else ""
+    )
+
     final_prompt = (
         f"{intro}\n\n"
+        f"{proj_rule_block}"
         f"<baglam_devri>\n{handoff_body}\n</baglam_devri>\n\n"
         f"<yeni_istek>\n{current_user_message.strip()}\n</yeni_istek>"
     )
@@ -308,7 +316,15 @@ def build_handoff_prompt(
     )
 
 
-def _apply_mode_framing(thread: Thread, user_message: str) -> str:
-    if thread.mode == "chat":
-        return user_message.strip()
-    return user_message.strip()
+def _apply_mode_framing(
+    thread: Thread, user_message: str, project_instructions: str | None = None
+) -> str:
+    msg = user_message.strip()
+    if project_instructions and project_instructions.strip():
+        return (
+            f"Bu sohbet '{thread.project_name or 'Proje'}' klasörüne bağlıdır. "
+            f"Aşağıdaki kalıcı proje talimatlarına uyarak yanıt ver:\n"
+            f"<proje_kalici_talimati>\n{project_instructions.strip()}\n</proje_kalici_talimati>\n\n"
+            f"{msg}"
+        )
+    return msg

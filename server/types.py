@@ -18,6 +18,7 @@ class Project:
     name: str
     path: str | None
     source: str = "local"
+    custom_instructions: str | None = None
     created_at: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -34,6 +35,7 @@ class Thread:
     handoff_strategy: HandoffStrategy = "auto"
     rolling_summary: str | None = None
     compacted_after_seq: int = 0
+    pinned: bool = False
     source_external_id: str | None = None
     project_name: str | None = None
     active_model: str | None = None

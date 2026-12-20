@@ -378,6 +378,13 @@ class OrchestratorHub:
             f"{att_block}\n\n{user_content}".strip() if att_block else user_content
         )
 
+        proj_obj = (
+            self.db.get_project_by_name_or_path(thread.project_name, thread.project_path)
+            if (thread.project_name or thread.project_path)
+            else None
+        )
+        proj_instructions = proj_obj.custom_instructions if proj_obj else None
+
         handoff = build_handoff_prompt(
             thread=thread,
             prior_messages=prior_messages,
@@ -386,6 +393,7 @@ class OrchestratorHub:
             provider_session=prov_session,
             strategy_override=thread.handoff_strategy,
             workspace_modified_files=workspace_changed,
+            project_instructions=proj_instructions,
         )
 
         user_msg = self.db.add_message(
@@ -819,6 +827,8 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
             updates["handoff_strategy"] = body["handoff_strategy"]
         if "rolling_summary" in body:
             updates["rolling_summary"] = body["rolling_summary"]
+        if "pinned" in body:
+            updates["pinned"] = 1 if body["pinned"] else 0
 
         thread = hub.db.update_thread(tid, **updates)
         if not thread:
@@ -832,6 +842,90 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         hub.cancel_thread_run(tid)
         deleted = hub.db.delete_thread(tid)
         return web.json_response({"deleted": deleted})
+
+    async def api_delete_message(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        mid = request.match_info["msg_id"]
+        deleted = hub.db.delete_message(tid, mid)
+        return web.json_response({"deleted": deleted})
+
+    async def api_patch_project(request: web.Request) -> web.Response:
+        pid = request.match_info["id"]
+        body = await request.json()
+        updates: dict[str, Any] = {}
+        if "name" in body and str(body["name"]).strip():
+            updates["name"] = str(body["name"]).strip()
+        if "path" in body:
+            updates["path"] = str(body["path"] or "").strip() or None
+        if "custom_instructions" in body:
+            ci = str(body["custom_instructions"] or "").strip()
+            updates["custom_instructions"] = ci or None
+        proj = hub.db.update_project(pid, **updates)
+        if not proj:
+            return web.json_response({"error": "Proje bulunamadı."}, status=404)
+        return web.json_response({"project": proj.to_dict()})
+
+    async def api_delete_project(request: web.Request) -> web.Response:
+        pid = request.match_info["id"]
+        deleted = hub.db.delete_project(pid)
+        return web.json_response({"deleted": deleted})
+
+    DEFAULT_TEMPLATES = [
+        {
+            "cmd": "/ozetle",
+            "title": "Hızlı Özet",
+            "prompt": "Aşağıdaki konuyu veya son cevabı maddeler halinde, ana formülleri ve kritik noktaları kaybetmeden kısa ve net özetle:",
+        },
+        {
+            "cmd": "/sinav-sorusu",
+            "title": "Sınav Sorusu Üret",
+            "prompt": "Bu konuyla ilgili üniversite sınavı seviyesinde 2 çözümlü klasik soru ve 1 zorlayıcı sınav tuzağı sorusu hazırla:",
+        },
+        {
+            "cmd": "/hata-bul",
+            "title": "Hata & Mantık Kontrolü",
+            "prompt": "Aşağıdaki çözümü veya kodu adım adım kontrol et; matematiksel, teknik veya mantıksal bir hata varsa göster ve doğrusuyla düzelt:",
+        },
+        {
+            "cmd": "/tek-sayfa-not",
+            "title": "Tek Sayfa Ders Notu",
+            "prompt": "Bu konuyu tek sayfalık deftere yazılacak ders notu formatında (Sezgi + Ana Formüller + Örnek + Sınav Tuzakları) düzenle:",
+        },
+    ]
+
+    async def api_get_templates(_request: web.Request) -> web.Response:
+        saved = hub.db.get_setting("prompt_templates")
+        if not isinstance(saved, list) or not saved:
+            saved = DEFAULT_TEMPLATES
+        return web.json_response({"templates": saved})
+
+    async def api_save_templates(request: web.Request) -> web.Response:
+        body = await request.json()
+        raw_list = body.get("templates")
+        if not isinstance(raw_list, list):
+            return web.json_response({"error": "Geçersiz şablon listesi."}, status=400)
+        cleaned = []
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            cmd = str(item.get("cmd") or "").strip().lower()
+            if not cmd:
+                continue
+            if not cmd.startswith("/"):
+                cmd = "/" + cmd
+            cmd = cmd.split()[0]
+            prompt_txt = str(item.get("prompt") or "").strip()
+            if not prompt_txt:
+                continue
+            cleaned.append(
+                {
+                    "cmd": cmd,
+                    "title": str(item.get("title") or cmd).strip(),
+                    "prompt": prompt_txt,
+                }
+            )
+        hub.db.set_setting("prompt_templates", cleaned)
+        return web.json_response({"templates": cleaned})
 
     async def api_send_message(request: web.Request) -> web.Response:
         tid = request.match_info["id"]
@@ -1205,11 +1299,16 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     app.router.add_get("/api/threads", api_list_threads)
     app.router.add_post("/api/threads", api_create_thread)
     app.router.add_post("/api/projects", api_create_project)
+    app.router.add_patch("/api/projects/{id}", api_patch_project)
+    app.router.add_delete("/api/projects/{id}", api_delete_project)
+    app.router.add_get("/api/templates", api_get_templates)
+    app.router.add_post("/api/templates", api_save_templates)
     app.router.add_post("/api/sync-local", api_sync_local)
     app.router.add_post("/api/import-archive", api_import_archive)
     app.router.add_get("/api/threads/{id}", api_get_thread)
     app.router.add_patch("/api/threads/{id}", api_patch_thread)
     app.router.add_delete("/api/threads/{id}", api_delete_thread)
+    app.router.add_delete("/api/threads/{id}/messages/{msg_id}", api_delete_message)
     app.router.add_post("/api/threads/{id}/messages", api_send_message)
     app.router.add_post("/api/threads/{id}/cancel", api_cancel_run)
     app.router.add_post("/api/threads/{id}/summarize", api_build_summary)

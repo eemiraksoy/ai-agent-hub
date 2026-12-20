@@ -1,6 +1,6 @@
 {
-  "version": "1.0.2",
+  "version": "1.1.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "KaTeX matematik formül desteği, GFM tablo/alıntı renderı, ChatGPT tarzı göz yormayan yeni koyu tema, Inter yazı tipi ve geniş okuma alanı"
+  "notes": "ChatGPT tarzı açılır-kapanır proje/sohbet menüsü, 5 tema + yazı boyutu, canlı token sayacı & /compact önerisi, küçük Diğer AI ile Doğrula butonu, proje kalıcı talimatları, Mermaid diyagramlar, PDF/Markdown dışa aktarma, / şablonları, sesli dikte ve Ctrl+K komut paleti"
 }

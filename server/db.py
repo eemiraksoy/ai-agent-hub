@@ -137,6 +137,17 @@ class HubDatabase:
                 conn.execute(
                     "ALTER TABLE threads ADD COLUMN compacted_after_seq INTEGER NOT NULL DEFAULT 0;"
                 )
+            if "pinned" not in cols:
+                conn.execute(
+                    "ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;"
+                )
+
+            pcols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(projects)").fetchall()
+            }
+            if "custom_instructions" not in pcols:
+                conn.execute("ALTER TABLE projects ADD COLUMN custom_instructions TEXT;")
 
             mcols = {
                 r["name"]
@@ -211,14 +222,88 @@ class HubDatabase:
                     name=updated["name"],
                     path=updated["path"],
                     source=updated["source"],
+                    custom_instructions=updated["custom_instructions"]
+                    if "custom_instructions" in updated.keys()
+                    else None,
                     created_at=updated["created_at"],
                 )
             pid = str(uuid.uuid4())
             conn.execute(
-                "INSERT INTO projects (id, name, path, source, created_at) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO projects (id, name, path, source, custom_instructions, created_at) VALUES (?, ?, ?, ?, NULL, ?)",
                 (pid, clean_name, clean_path, source, now),
             )
-            return Project(id=pid, name=clean_name, path=clean_path, source=source, created_at=now)
+            return Project(
+                id=pid,
+                name=clean_name,
+                path=clean_path,
+                source=source,
+                custom_instructions=None,
+                created_at=now,
+            )
+
+    def get_project_by_name_or_path(
+        self, name: str | None = None, path: str | None = None
+    ) -> Project | None:
+        with self._connect() as conn:
+            row = None
+            if path and path.strip():
+                row = conn.execute(
+                    "SELECT * FROM projects WHERE LOWER(path) = LOWER(?)",
+                    (path.strip(),),
+                ).fetchone()
+            if not row and name and name.strip():
+                row = conn.execute(
+                    "SELECT * FROM projects WHERE LOWER(name) = LOWER(?)",
+                    (name.strip(),),
+                ).fetchone()
+            if not row:
+                return None
+            return Project(
+                id=row["id"],
+                name=row["name"],
+                path=row["path"],
+                source=row["source"],
+                custom_instructions=row["custom_instructions"]
+                if "custom_instructions" in row.keys()
+                else None,
+                created_at=row["created_at"],
+            )
+
+    def update_project(self, project_id: str, **fields: Any) -> Project | None:
+        allowed = {"name", "path", "custom_instructions"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return None
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        params = list(updates.values()) + [project_id]
+        with self._connect() as conn:
+            conn.execute(f"UPDATE projects SET {set_clause} WHERE id = ?", params)
+            row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if not row:
+                return None
+            return Project(
+                id=row["id"],
+                name=row["name"],
+                path=row["path"],
+                source=row["source"],
+                custom_instructions=row["custom_instructions"]
+                if "custom_instructions" in row.keys()
+                else None,
+                created_at=row["created_at"],
+            )
+
+    def delete_project(self, project_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT name, path FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if not row:
+                return False
+            # Detach threads instead of deleting user chats
+            conn.execute(
+                "UPDATE threads SET project_name = NULL, project_path = NULL WHERE LOWER(project_name) = LOWER(?)",
+                (row["name"],),
+            )
+            cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+            return cur.rowcount > 0
 
     def list_projects(self) -> list[Project]:
         with self._connect() as conn:
@@ -231,6 +316,9 @@ class HubDatabase:
                     name=r["name"],
                     path=r["path"],
                     source=r["source"],
+                    custom_instructions=r["custom_instructions"]
+                    if "custom_instructions" in r.keys()
+                    else None,
                     created_at=r["created_at"],
                 )
                 for r in rows
@@ -270,6 +358,7 @@ class HubDatabase:
             compacted_after_seq=int(row["compacted_after_seq"] or 0)
             if "compacted_after_seq" in row.keys()
             else 0,
+            pinned=bool(row["pinned"]) if "pinned" in row.keys() else False,
             source_external_id=row["source_external_id"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -373,6 +462,7 @@ class HubDatabase:
             "handoff_strategy",
             "rolling_summary",
             "compacted_after_seq",
+            "pinned",
             "updated_at",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
@@ -534,6 +624,14 @@ class HubDatabase:
                 (thread_id,),
             ).fetchall()
             return [self._row_to_message(r) for r in rows]
+
+    def delete_message(self, thread_id: str, message_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM messages WHERE thread_id = ? AND id = ?",
+                (thread_id, message_id),
+            )
+            return cur.rowcount > 0
 
     # ------------------------------------------------------------------
     # Provider Native Sessions (for same-provider --resume & delta tracking)
