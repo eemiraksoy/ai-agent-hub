@@ -1,6 +1,6 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "2 aşamalı geniş /compact teknik özeti (5 başlık), canlı sıra sıra Agent adım listesi ve ChatGPT tarzı 3 seçenekli Onay/Yetki menüsü (Onay iste / Benim için onayla / Tam erişim) eklendi"
+  "notes": "Sağda açılır kapanır Genel Bakış (Overview) paneli eklendi: dosyalar, eklentiler, agent adımları, oluşturulan dosyalar ve yüklenenler tek bakışta"
 }

@@ -71,6 +71,9 @@ const state = {
   activePlugin: "raw", // "raw" | "markitdown" | "docling"
   pendingAttachments: [],
   diffOpen: false,
+  overviewOpen: localStorage.getItem("relay_overview_open") === "1",
+  overviewShowAllUploads: false,
+  overviewShowAllSteps: false,
   folderBrowserCurrent: "",
   ws: null,
 };
@@ -1207,12 +1210,182 @@ function renderMessages(scrollToBottom = false) {
     .join("");
 
   updateContextTokenCounter();
+  renderOverviewPanel();
   renderMermaidDiagrams();
 
   if (scrollToBottom) {
     const sc = document.getElementById("messagesScroll");
     sc.scrollTop = sc.scrollHeight;
   }
+}
+
+function renderOverviewPanel() {
+  const drawer = document.getElementById("overviewDrawer");
+  const body = document.getElementById("overviewBody");
+  const toggleBtn = document.getElementById("btnToggleOverview");
+  if (!drawer || !body) return;
+
+  drawer.classList.toggle("hidden", !state.overviewOpen);
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("btn-primary", state.overviewOpen);
+  }
+  if (!state.overviewOpen) return;
+
+  const msgs = state.messages || [];
+
+  // 1. Collect Uploads (newest first)
+  const uploads = [];
+  const seenUploadIds = new Set();
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    for (const a of m.attachments || []) {
+      const key = a.id || a.path || a.name;
+      if (key && !seenUploadIds.has(key)) {
+        seenUploadIds.add(key);
+        uploads.push({ ...a, _msgId: m.id });
+      }
+    }
+  }
+
+  // 2. Collect Generated Files / Artifacts (file:/// links in assistant messages + modified_files)
+  const artifacts = [];
+  const seenArt = new Set();
+  const fileLinkRe = /\[([^\]]+)\]\(file:\/\/\/([^)\s]+)\)/g;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.role === "assistant" && m.content) {
+      let match;
+      while ((match = fileLinkRe.exec(m.content)) !== null) {
+        const label = match[1].trim();
+        let fpath = decodeURIComponent(match[2].trim()).replace(/\//g, "\\");
+        if (!seenArt.has(fpath.toLowerCase())) {
+          seenArt.add(fpath.toLowerCase());
+          artifacts.push({ label, path: fpath, icon: label.toLowerCase().endsWith(".pdf") ? "📕" : "📄" });
+        }
+      }
+    }
+    for (const mf of m.modified_files || []) {
+      const key = String(mf).toLowerCase();
+      if (!seenArt.has(key)) {
+        seenArt.add(key);
+        artifacts.push({ label: String(mf).split(/[\\/]/).pop(), path: String(mf), icon: "📝" });
+      }
+    }
+  }
+
+  // 3. Collect Agent Steps / Background Tasks
+  const steps = [];
+  for (const m of msgs) {
+    for (const t of m.tool_events || []) {
+      steps.push({ name: t.name || "işlem", summary: t.summary || "", msgId: m.id });
+    }
+  }
+
+  const pluginNames = { raw: "Ham Dosya", markitdown: "MarkItDown", docling: "Docling" };
+  const activePluginLabel = pluginNames[state.activePlugin] || "Ham Dosya";
+  const tokText = document.getElementById("contextTokenBadge")?.textContent || "~0 token";
+
+  const visibleSteps = state.overviewShowAllSteps ? steps.slice().reverse() : steps.slice(-4).reverse();
+  const stepsHtml = visibleSteps.length
+    ? visibleSteps
+        .map(
+          (s) =>
+            `<button type="button" class="overview-row" data-ov-jump="${escapeHtml(s.msgId)}" title="${escapeHtml(s.summary || s.name)}">` +
+            `<span class="overview-row-icon">⚙</span>` +
+            `<span class="overview-row-text">${escapeHtml(s.name)}${s.summary ? " — " + escapeHtml(s.summary) : ""}</span>` +
+            `</button>`
+        )
+        .join("") +
+      (steps.length > 4
+        ? `<button type="button" class="overview-see-all" data-ov-toggle="steps">${
+            state.overviewShowAllSteps ? "Daha az göster" : `Tümünü gör (${steps.length})`
+          }</button>`
+        : "")
+    : `<div class="overview-empty">Bu sohbette henüz agent işlemi yok.</div>`;
+
+  const artifactsHtml = artifacts.length
+    ? artifacts
+        .slice(0, 12)
+        .map(
+          (a) =>
+            `<button type="button" class="overview-row" data-ov-reveal="${escapeHtml(a.path)}" title="Klasörde göster: ${escapeHtml(a.path)}">` +
+            `<span class="overview-row-icon">${a.icon}</span>` +
+            `<span class="overview-row-text">${escapeHtml(a.label)}</span>` +
+            `<span class="overview-row-meta">📂</span>` +
+            `</button>`
+        )
+        .join("")
+    : `<div class="overview-empty">Oluşturulan dosya veya not yok.</div>`;
+
+  const visibleUploads = state.overviewShowAllUploads ? uploads : uploads.slice(0, 5);
+  const uploadsHtml = visibleUploads.length
+    ? visibleUploads
+        .map((u) => {
+          const icon = u.kind === "image" ? "🖼️" : u.converted ? "⚡" : "📎";
+          const actionAttr =
+            u.converted && u.id
+              ? `data-ov-preview="${escapeHtml(u.id)}"`
+              : u.path
+              ? `data-ov-reveal="${escapeHtml(u.path)}"`
+              : "";
+          return (
+            `<button type="button" class="overview-row" ${actionAttr} title="${escapeHtml(u.name || "dosya")}">` +
+            `<span class="overview-row-icon">${icon}</span>` +
+            `<span class="overview-row-text">${escapeHtml(u.name || "dosya")}</span>` +
+            `</button>`
+          );
+        })
+        .join("") +
+      (uploads.length > 5
+        ? `<button type="button" class="overview-see-all" data-ov-toggle="uploads">${
+            state.overviewShowAllUploads ? "Daha az göster" : `Tümünü gör (${uploads.length})`
+          }</button>`
+        : "")
+    : `<div class="overview-empty">Bu sohbete dosya yüklenmedi.</div>`;
+
+  body.innerHTML = `
+    <div class="overview-section first">
+      <button type="button" class="overview-row" data-ov-action="files">
+        <span class="overview-row-icon">📄</span>
+        <span class="overview-row-text">Dosyalar</span>
+        <span class="overview-row-meta">${artifacts.length || ""}</span>
+      </button>
+      <button type="button" class="overview-row" data-ov-action="plugins">
+        <span class="overview-row-icon">🧩</span>
+        <span class="overview-row-text">Eklentiler</span>
+        <span class="overview-row-meta">${escapeHtml(activePluginLabel)} ›</span>
+      </button>
+      <button type="button" class="overview-row" data-ov-action="summary">
+        <span class="overview-row-icon">🧠</span>
+        <span class="overview-row-text">Bağlam &amp; Özet</span>
+        <span class="overview-row-meta">${escapeHtml(tokText)}</span>
+      </button>
+    </div>
+
+    <div class="overview-section">
+      <div class="overview-section-title">
+        <span>Agent İşlemleri</span>
+        <span class="overview-count-pill">${steps.length}</span>
+      </div>
+      ${stepsHtml}
+    </div>
+
+    <div class="overview-section">
+      <div class="overview-section-title">
+        <span>Oluşturulan Dosyalar</span>
+        <span class="overview-count-pill">${artifacts.length}</span>
+      </div>
+      ${artifactsHtml}
+    </div>
+
+    <div class="overview-section">
+      <div class="overview-section-title">
+        <span>Yüklenenler</span>
+        <span class="overview-count-pill">${uploads.length}</span>
+      </div>
+      ${uploadsHtml}
+    </div>
+  `;
 }
 
 function updateContextTokenCounter() {
@@ -2893,6 +3066,73 @@ function bindEvents() {
     await apiFetch(`/api/threads/${state.activeThread.id}/diff/reset`, { method: "POST" });
     await refreshDiff();
   };
+
+  // Right Collapsible Overview Panel
+  const btnToggleOverview = document.getElementById("btnToggleOverview");
+  const btnCloseOverview = document.getElementById("btnCloseOverview");
+  const overviewBody = document.getElementById("overviewBody");
+  function setOverviewOpen(open) {
+    state.overviewOpen = Boolean(open);
+    localStorage.setItem("relay_overview_open", state.overviewOpen ? "1" : "0");
+    renderOverviewPanel();
+  }
+  if (btnToggleOverview) btnToggleOverview.onclick = () => setOverviewOpen(!state.overviewOpen);
+  if (btnCloseOverview) btnCloseOverview.onclick = () => setOverviewOpen(false);
+  if (overviewBody) {
+    overviewBody.onclick = async (e) => {
+      const toggleEl = e.target.closest("[data-ov-toggle]");
+      if (toggleEl) {
+        if (toggleEl.dataset.ovToggle === "uploads") {
+          state.overviewShowAllUploads = !state.overviewShowAllUploads;
+        } else if (toggleEl.dataset.ovToggle === "steps") {
+          state.overviewShowAllSteps = !state.overviewShowAllSteps;
+        }
+        renderOverviewPanel();
+        return;
+      }
+      const previewEl = e.target.closest("[data-ov-preview]");
+      if (previewEl) {
+        openMarkdownPreview(previewEl.dataset.ovPreview);
+        return;
+      }
+      const revealEl = e.target.closest("[data-ov-reveal]");
+      if (revealEl) {
+        try {
+          await apiFetch("/api/fs/open", {
+            method: "POST",
+            body: { path: revealEl.dataset.ovReveal, action: "reveal" },
+          });
+        } catch (err) {
+          alert(`Dosya konumu açılamadı: ${err.message}`);
+        }
+        return;
+      }
+      const jumpEl = e.target.closest("[data-ov-jump]");
+      if (jumpEl) {
+        const card = document.querySelector(`[data-msgid="${CSS.escape(jumpEl.dataset.ovJump)}"]`);
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      const actEl = e.target.closest("[data-ov-action]");
+      if (actEl) {
+        const act = actEl.dataset.ovAction;
+        if (act === "files") {
+          if (state.selectedMode === "agent") {
+            state.diffOpen = !state.diffOpen;
+            document.getElementById("diffDrawer").classList.toggle("hidden", !state.diffOpen);
+            if (state.diffOpen) refreshDiff();
+          } else {
+            document.getElementById("btnExportModal")?.click();
+          }
+        } else if (act === "plugins") {
+          openHealthModal();
+        } else if (act === "summary") {
+          document.getElementById("btnSummaryModal")?.click();
+        }
+      }
+    };
+  }
+  renderOverviewPanel();
 
   // Auto-Update Controls
   const updateBannerBtn = document.getElementById("btnUpdateBanner");

@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261221l" />
+  <link rel="stylesheet" href="/styles.css?v=20261221m" />
 </head>
 <body>
   <div class="app-shell">
@@ -115,6 +115,11 @@
           <!-- Diff Drawer Button (visible in Project/Agent Mode) -->
           <button id="btnToggleDiff" class="btn btn-sm hidden" title="Değişen Dosyalar ve Kod Farkları (Diff)">
             ± Diff <span id="diffCountBadge" class="mode-tag">0</span>
+          </button>
+
+          <!-- Right Overview Panel Toggle -->
+          <button id="btnToggleOverview" class="btn btn-sm" title="Sağ Genel Bakış (Overview) panelini aç/kapat">
+            ◫ Genel Bakış
           </button>
         </div>
       </header>
@@ -263,6 +268,17 @@
           </div>
           <div id="diffFilesList" class="diff-files-list"></div>
           <div id="diffContent" class="diff-content"></div>
+        </aside>
+
+        <!-- RIGHT COLLAPSIBLE OVERVIEW PANEL -->
+        <aside id="overviewDrawer" class="overview-drawer hidden">
+          <div id="overviewCard" class="overview-card">
+            <div class="overview-head">
+              <span>Genel Bakış</span>
+              <button id="btnCloseOverview" class="overview-close-btn" title="Paneli Kapat">✕</button>
+            </div>
+            <div id="overviewBody" class="overview-body"></div>
+          </div>
         </aside>
       </div>
     </main>
@@ -534,6 +550,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261221l"></script>
+  <script type="module" src="/app.js?v=20261221m"></script>
 </body>
 </html>
