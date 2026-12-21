@@ -1,6 +1,6 @@
 {
-  "version": "1.1.7",
+  "version": "1.1.8",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "RAR/7z/iç içe ZIP arşiv otomatik açma + Ham Dosya modunda arşiv okuma ve Alt+Enter ile alt satıra inme desteği eklendi"
+  "notes": "/compact motoru son mesaj öncelikli (55K karakter güncel bağlam + orta örnekleme) olacak şekilde düzeltildi ve sıkıştırma kartına ↩️ Geri Al butonu eklendi"
 }

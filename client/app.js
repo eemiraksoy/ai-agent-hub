@@ -1095,6 +1095,7 @@ function renderSingleMessageHtml(msg, isStreaming) {
               <span>${meta.compacted_messages || 0} mesaj özetlendi</span>
               ${tokText ? `<span>${tokText}</span>` : ""}
               ${savedPill}
+              <button class="btn btn-sm" data-uncompact="1" title="Sıkıştırmayı geri al (tüm eski mesajlar korunur)" style="padding:2px 8px;font-size:11px;">↩️ Geri Al</button>
             </span>
           </div>
           ${focusTag}
@@ -2524,6 +2525,17 @@ function bindEvents() {
 
   // Copy code, local file links, Markdown preview & message actions inside messagesInner
   document.getElementById("messagesInner").onclick = async (e) => {
+    const uncompactBtn = e.target.closest("[data-uncompact]");
+    if (uncompactBtn && state.activeThread) {
+      e.preventDefault();
+      try {
+        await apiFetch(`/api/threads/${state.activeThread.id}/uncompact`, { method: "POST" });
+        await selectThread(state.activeThread.id);
+      } catch (err) {
+        alert(`Sıkıştırma geri alınamadı: ${err.message}`);
+      }
+      return;
+    }
     const revealLink = e.target.closest("[data-revealpath]");
     if (revealLink) {
       e.preventDefault();

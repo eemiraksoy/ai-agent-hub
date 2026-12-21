@@ -159,22 +159,60 @@ class OrchestratorHub:
         if prev_anchor > 0 and thread.rolling_summary:
             before_tokens += estimate_tokens(thread.rolling_summary)
 
-        # Build source material for summarization
+        # Build recency-first source material for summarization (NEVER chop off the end!)
         source_blocks: list[str] = []
         if prev_anchor > 0 and thread.rolling_summary:
-            source_blocks.append(f"## Önceki Sıkıştırılmış Özet\n{thread.rolling_summary.strip()}")
+            source_blocks.append(
+                f"## Önceki Sıkıştırılmış Özet\n{thread.rolling_summary.strip()[:12000]}"
+            )
         raw_transcript = format_verbatim_messages(new_since_compact)
-        if len(raw_transcript) > 22000:
-            older_part = build_local_structured_summary(new_since_compact[:-4])
-            recent_part = format_verbatim_messages(new_since_compact[-4:])
-            source_blocks.append(f"## Ara Özet\n{older_part}\n\n## Son Mesajlar\n{recent_part}")
+        if len(raw_transcript) <= 85000:
+            source_blocks.append(f"## Tüm Konuşma Mesajları\n{raw_transcript}")
         else:
-            source_blocks.append(f"## Konuşma Mesajları\n{raw_transcript}")
+            # 1) Take MOST RECENT messages from the end backwards (up to 55,000 chars verbatim!)
+            recent_msgs = []
+            recent_chars = 0
+            for m in reversed(new_since_compact):
+                chunk = format_verbatim_messages([m])
+                if recent_msgs and recent_chars + len(chunk) > 55000:
+                    break
+                recent_msgs.append(m)
+                recent_chars += len(chunk)
+            recent_msgs.reverse()
+            recent_count = len(recent_msgs)
+            older_msgs = new_since_compact[:-recent_count] if recent_count < len(new_since_compact) else []
+
+            # 2) Brief opening context (first 4 messages, max 4,000 chars)
+            if older_msgs:
+                opening = build_local_structured_summary(older_msgs[:4])[:4000]
+                if opening:
+                    source_blocks.append(f"## İlk Başlangıç Bağlamı (Eski)\n{opening}")
+
+            # 3) Evenly sampled middle milestones (weighted slightly toward later messages, max 22,000 chars)
+            middle_msgs = older_msgs[4:] if len(older_msgs) > 4 else []
+            if middle_msgs:
+                target_samples = min(len(middle_msgs), 65)
+                if len(middle_msgs) <= target_samples:
+                    sampled = middle_msgs
+                else:
+                    step = len(middle_msgs) / target_samples
+                    sampled = [middle_msgs[min(len(middle_msgs) - 1, int(i * step))] for i in range(target_samples)]
+                middle_summary = build_local_structured_summary(sampled)
+                if len(middle_summary) > 22000:
+                    # Keep the LATER part of the middle summary (more recent milestones!)
+                    middle_summary = "...\n" + middle_summary[-22000:]
+                source_blocks.append(f"## Orta Aşamalar Özeti (Kronolojik Örnekleme)\n{middle_summary}")
+
+            # 4) Verbatim recent conversation (HIGHEST PRIORITY!)
+            recent_verbatim = format_verbatim_messages(recent_msgs)
+            source_blocks.append(
+                f"## EN GÜNCEL MESAJLAR (Son {recent_count} mesaj — EN YÜKSEK ÖNCELİK)\n{recent_verbatim}"
+            )
         source_text = "\n\n".join(source_blocks)
 
         local_fallback = (
             ((thread.rolling_summary or "").strip() + "\n\n" if prev_anchor > 0 and thread.rolling_summary else "")
-            + build_local_structured_summary(new_since_compact)
+            + build_local_structured_summary(new_since_compact[-40:])
         ).strip()
 
         final_summary = local_fallback
@@ -195,14 +233,21 @@ class OrchestratorHub:
                     else ""
                 )
                 compact_prompt = (
-                    "Görevin: Bu konuşmayı bağlam penceresini boşaltmak için yoğun ve eksiksiz şekilde sıkıştırmak (/compact).\n"
-                    "Kurallar:\n"
+                    "Görevin: Bu konuşmayı bağlam penceresini rahatlatmak ama HİÇBİR KRİTİK TEKNİK DETAYI KAYBETMEMEK için "
+                    "yapılandırılmış ve kapsamlı bir devir özetine sıkıştırmak (/compact).\n"
+                    "KRİTİK KURALLAR:\n"
+                    "- EN GÜNCEL MESAJLAR bölümüne en yüksek ağırlığı ver! Sohbetin en başında konuşulup sonradan değişen veya "
+                    "biten eski konuları sadece 1-2 cümleyle geç; şu an aktif olarak üzerinde çalışılan konuyu, son kararları, "
+                    "kesin sayısal parametreleri, devre/kod/formül/kütüphane isimlerini ve kaldığımız son soruyu eksiksiz yaz.\n"
                     "- Yanıtı doğrudan Türkçe ve temiz Markdown başlıkları/maddeleriyle yaz (giriş/çıkış cümlesi ekleme).\n"
-                    "- Şu bölümleri kısa ve net tut: 1) Amaç & Konu, 2) Alınan Kararlar & Önemli Bulgular, "
-                    "3) Kritik Veriler / Dosyalar / Parametreler, 4) Kaldığımız Yer & Sonraki Adım."
+                    "- Bölümler:\n"
+                    "  1) **Güncel Aktif Konu & Hedef** (şu an ne üzerinde çalışıyoruz?)\n"
+                    "  2) **Kesinleşen Kararlar, Parametreler & Teknik Detaylar** (sayılar, topoloji, kütüphane, dosya, formül)\n"
+                    "  3) **Önceki Aşamaların Kısa Geçmişi** (varsa eski konular 2-3 maddede)\n"
+                    "  4) **Tam Kaldığımız Yer & Sonraki Adım** (son sorulan soru / bekleyen karar dahil)"
                     f"{focus_instruction}\n"
-                    "- Gereksiz sohbet detaylarını at, teknik doğruluğu ve kritik değerleri koru.\n\n"
-                    f"<konusma_gecmisi>\n{source_text[:24000]}\n</konusma_gecmisi>"
+                    "- Çok kısa ve yüzeysel kesme; uzun teknik sohbetlerde 1200-3000 token civarında doyurucu bir teknik özet yaz.\n\n"
+                    f"<konusma_gecmisi>\n{source_text}\n</konusma_gecmisi>"
                 )
                 # Use a fast model when compacting with Gemini to save quota & time
                 fast_model = "gemini-4-hydrogen" if chosen_provider == "gemini" else None
@@ -219,7 +264,7 @@ class OrchestratorHub:
                         resume_session_id=None,
                         on_event=_noop,
                         model=fast_model,
-                        reasoning_effort="low" if chosen_provider == "gemini" else None,
+                        reasoning_effort="medium" if chosen_provider == "gemini" else None,
                     )
                     if res.text.strip():
                         final_summary = res.text.strip()
@@ -1144,6 +1189,19 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         status = 200 if res.get("compacted") else 400
         return web.json_response(res, status=status)
 
+    async def api_uncompact_thread(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        thread = hub.db.get_thread(tid)
+        if not thread:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+        # Remove compact system cards and restore full message history anchor
+        for m in hub.db.list_messages(tid):
+            if m.role == "system" and (m.handoff_meta or {}).get("type") == "compact":
+                hub.db.delete_message(tid, m.id)
+        hub.db.clear_all_provider_sessions(tid)
+        updated = hub.db.update_thread(tid, compacted_after_seq=0, rolling_summary=None)
+        return web.json_response({"uncompacted": True, "thread": updated.to_dict() if updated else None})
+
     # ------------------------------------------------------------------
     # Workspace Diff & Folder Browser (for Agent Mode)
     # ------------------------------------------------------------------
@@ -1393,6 +1451,7 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     app.router.add_post("/api/threads/{id}/cancel", api_cancel_run)
     app.router.add_post("/api/threads/{id}/summarize", api_build_summary)
     app.router.add_post("/api/threads/{id}/compact", api_compact_thread)
+    app.router.add_post("/api/threads/{id}/uncompact", api_uncompact_thread)
     app.router.add_get("/api/threads/{id}/diff", api_thread_diff)
     app.router.add_post("/api/threads/{id}/diff/reset", api_thread_diff_reset)
     app.router.add_get("/api/fs/list", api_fs_list)
