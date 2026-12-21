@@ -1,6 +1,6 @@
 {
-  "version": "1.1.5",
+  "version": "1.1.6",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Web Yedeği içe aktarımına çoklu dosya seçimi ve otomatik ChatGPT Proje gruplama (g-p-*) + sabitlenen sohbet koruması eklendi; proje yeniden adlandırmada sohbet bağları korunur"
+  "notes": "Gönder butonuna tıklanınca [object PointerEvent] gönderilmesi hatası düzeltildi"
 }

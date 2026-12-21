@@ -1475,9 +1475,10 @@ async function runCompact(focusNote = "", useAi = true) {
 }
 
 async function sendMessage(overrideText = null, overrideProvider = null) {
+  const hasOverride = typeof overrideText === "string";
   const input = document.getElementById("promptInput");
-  let text = overrideText !== null ? String(overrideText).trim() : input.value.trim();
-  const readyAtts = overrideText !== null ? [] : state.pendingAttachments.filter((a) => !a._converting);
+  let text = hasOverride ? overrideText.trim() : input.value.trim();
+  const readyAtts = hasOverride ? [] : state.pendingAttachments.filter((a) => !a._converting);
   if (!text && !readyAtts.length) return;
 
   // Hide slash menu if open
@@ -1488,7 +1489,7 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
   if (/^\/compact(\s|$)/i.test(text) && !readyAtts.length) {
     const arg = text.replace(/^\/compact\s*/i, "").trim();
     const isLocal = /^local$/i.test(arg);
-    if (overrideText === null) {
+    if (!hasOverride) {
       input.value = "";
       input.style.height = "auto";
     }
@@ -1506,7 +1507,7 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
     }
   }
 
-  if (state.pendingAttachments.some((a) => a._converting) && overrideText === null) {
+  if (state.pendingAttachments.some((a) => a._converting) && !hasOverride) {
     alert("Dosya dönüştürme işlemi henüz devam ediyor, lütfen 1-2 saniye bekleyin.");
     return;
   }
@@ -1526,7 +1527,7 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
   }
 
   const attIds = readyAtts.map((a) => a.id);
-  if (overrideText === null) {
+  if (!hasOverride) {
     input.value = "";
     input.style.height = "auto";
     state.pendingAttachments = [];
@@ -1550,7 +1551,7 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
     });
   } catch (err) {
     alert(`Mesaj gönderilemedi: ${err.message}`);
-    if (overrideText === null) {
+    if (!hasOverride) {
       input.value = text;
       state.pendingAttachments = readyAtts;
       renderPendingAttachments();
@@ -2504,7 +2505,7 @@ function bindEvents() {
     }
   });
 
-  document.getElementById("btnSend").onclick = sendMessage;
+  document.getElementById("btnSend").onclick = () => sendMessage();
   document.getElementById("btnStop").onclick = async () => {
     if (state.activeThread) {
       await apiFetch(`/api/threads/${state.activeThread.id}/cancel`, { method: "POST" });
