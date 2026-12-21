@@ -2497,6 +2497,16 @@ function bindEvents() {
     promptInput.style.overflowY = promptInput.scrollHeight > 200 ? "auto" : "hidden";
   });
   promptInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.altKey) {
+      e.preventDefault();
+      const start = promptInput.selectionStart ?? promptInput.value.length;
+      const end = promptInput.selectionEnd ?? promptInput.value.length;
+      promptInput.value =
+        promptInput.value.slice(0, start) + "\n" + promptInput.value.slice(end);
+      promptInput.selectionStart = promptInput.selectionEnd = start + 1;
+      promptInput.dispatchEvent(new Event("input"));
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!state.activeThread || !state.activeThreadIds.has(state.activeThread.id)) {

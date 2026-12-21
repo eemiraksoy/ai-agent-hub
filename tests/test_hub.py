@@ -492,6 +492,22 @@ class TestHttpAndWebSocketServer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stats2["imported"], 0)
             self.assertEqual(len(db.list_projects()), 1)
 
+    def test_raw_zip_auto_extracted_in_prompt_block(self) -> None:
+        import zipfile
+        from server.services.attachment_service import AttachmentService, build_attachment_prompt_block
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = AttachmentService(uploads_root=Path(tmp))
+            zpath = Path(tmp) / "sample_latex.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("main.tex", r"\section{Giriş} Form 4 şablon içeriği.")
+            meta = svc.save_upload("sample_latex.zip", zpath.read_bytes())
+            # Even WITHOUT converting to .md (Ham Dosya mode), prompt block must include extracted content
+            block, _, _ = build_attachment_prompt_block([meta])
+            self.assertIn("<ek_arsiv", block)
+            self.assertIn("main.tex", block)
+            self.assertIn("Form 4 şablon içeriği", block)
+
 
 if __name__ == "__main__":
     unittest.main()

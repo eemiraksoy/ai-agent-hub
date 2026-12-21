@@ -1,6 +1,6 @@
 {
-  "version": "1.1.6",
+  "version": "1.1.7",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Gönder butonuna tıklanınca [object PointerEvent] gönderilmesi hatası düzeltildi"
+  "notes": "RAR/7z/iç içe ZIP arşiv otomatik açma + Ham Dosya modunda arşiv okuma ve Alt+Enter ile alt satıra inme desteği eklendi"
 }

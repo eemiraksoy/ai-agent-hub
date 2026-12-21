@@ -4,6 +4,8 @@ import asyncio
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 import tempfile
 import uuid
 import zipfile
@@ -11,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".tgz"}
 CONVERTIBLE_DOC_EXTS = {
     ".pdf",
     ".pptx",
@@ -24,6 +27,8 @@ CONVERTIBLE_DOC_EXTS = {
     ".rtf",
     ".epub",
     ".zip",
+    ".rar",
+    ".7z",
 }
 PLAIN_TEXT_EXTS = {
     ".txt",
@@ -54,6 +59,11 @@ PLAIN_TEXT_EXTS = {
     ".ps1",
     ".bat",
     ".tex",
+    ".bib",
+    ".cls",
+    ".sty",
+    ".cfg",
+    ".ini",
     ".log",
 }
 
@@ -206,8 +216,8 @@ class AttachmentService:
 
     def _convert_path_sync(self, src_path: Path, engine: str) -> str:
         ext = src_path.suffix.lower()
-        if ext == ".zip":
-            return self._convert_zip_sync(src_path, engine)
+        if ext in ARCHIVE_EXTS:
+            return self._convert_archive_sync(src_path, engine)
         if ext in PLAIN_TEXT_EXTS and ext not in (".html", ".htm"):
             raw = src_path.read_text(encoding="utf-8", errors="replace")
             return f"# {src_path.name}\n\n```\n{raw}\n```"
@@ -215,40 +225,130 @@ class AttachmentService:
             return self._run_markitdown(src_path)
         return self._run_docling(src_path)
 
-    def _convert_zip_sync(self, zip_path: Path, engine: str) -> str:
-        sections: list[str] = [f"# ZIP Arşivi: {zip_path.name}\n"]
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_root = Path(tmp_dir).resolve()
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                extracted_count = 0
+    @staticmethod
+    def _extract_archive_to_dir(archive_path: Path, tmp_root: Path) -> None:
+        ext = archive_path.suffix.lower()
+        if ext == ".zip":
+            with zipfile.ZipFile(archive_path, "r") as zf:
                 for info in zf.infolist():
-                    if info.is_dir() or extracted_count >= 30:
+                    if info.is_dir():
                         continue
                     target = (tmp_root / info.filename).resolve()
-                    # Zip-slip protection
                     if not str(target).startswith(str(tmp_root)):
                         continue
-                    target.parent.mkdir(parents=True, exist_ok=True)
                     data = zf.read(info)
                     if len(data) > 25 * 1024 * 1024:
                         continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(data)
-                    extracted_count += 1
+            return
 
-                    ext = target.suffix.lower()
-                    try:
-                        if ext in (".pdf", ".pptx", ".docx", ".xlsx", ".html", ".htm"):
-                            body = (
-                                self._run_markitdown(target)
-                                if engine == "markitdown"
-                                else self._run_docling(target)
-                            )
-                            sections.append(f"## {info.filename}\n\n{body.strip()}\n")
-                        elif ext in PLAIN_TEXT_EXTS:
-                            txt = target.read_text(encoding="utf-8", errors="replace")
-                            sections.append(f"## {info.filename}\n\n```\n{txt[:20000]}\n```\n")
-                    except Exception as exc:
-                        sections.append(f"## {info.filename}\n*(Dönüştürülemedi: {exc})*\n")
+        # Try external extractors for .rar / .7z / .tar / .tgz
+        candidates: list[list[str]] = []
+        if ext == ".rar":
+            unrar = (
+                shutil.which("unrar")
+                or next(
+                    (
+                        p
+                        for p in (
+                            r"C:\Program Files\WinRAR\UnRAR.exe",
+                            r"C:\Program Files (x86)\WinRAR\UnRAR.exe",
+                        )
+                        if Path(p).is_file()
+                    ),
+                    None,
+                )
+            )
+            if unrar:
+                candidates.append([unrar, "x", "-o+", "-y", str(archive_path), str(tmp_root) + "\\"])
+        seven_z = (
+            shutil.which("7z")
+            or next(
+                (
+                    p
+                    for p in (
+                        r"C:\Program Files\7-Zip\7z.exe",
+                        r"C:\Program Files (x86)\7-Zip\7z.exe",
+                    )
+                    if Path(p).is_file()
+                ),
+                None,
+            )
+        )
+        if seven_z:
+            candidates.append([seven_z, "x", "-y", f"-o{tmp_root}", str(archive_path)])
+        tar_bin = shutil.which("tar")
+        if tar_bin:
+            candidates.append([tar_bin, "-xf", str(archive_path), "-C", str(tmp_root)])
+
+        last_err = ""
+        for cmd in candidates:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if proc.returncode == 0 and any(tmp_root.rglob("*")):
+                    return
+                last_err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+            except Exception as exc:
+                last_err = str(exc)
+        raise RuntimeError(
+            f"Arşiv açılamadı ({archive_path.name}): {last_err or 'uygun arşiv aracı bulunamadı'}"
+        )
+
+    def _convert_archive_sync(
+        self, archive_path: Path, engine: str = "markitdown", _depth: int = 0
+    ) -> str:
+        sections: list[str] = [f"# Arşiv Dosyası: {archive_path.name}\n"]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir).resolve()
+            self._extract_archive_to_dir(archive_path, tmp_root)
+
+            all_files = sorted(
+                (p for p in tmp_root.rglob("*") if p.is_file()),
+                key=lambda p: str(p.relative_to(tmp_root)).lower(),
+            )
+            file_list = [str(p.relative_to(tmp_root)).replace("\\", "/") for p in all_files]
+            if file_list:
+                sections.append("## İçerik Listesi\n" + "\n".join(f"- `{f}`" for f in file_list[:80]))
+
+            converted_count = 0
+            for target in all_files:
+                if converted_count >= 30:
+                    break
+                if target.stat().st_size > 25 * 1024 * 1024:
+                    continue
+                rel = str(target.relative_to(tmp_root)).replace("\\", "/")
+                ext = target.suffix.lower()
+                try:
+                    if ext in ARCHIVE_EXTS and _depth < 2:
+                        nested = self._convert_archive_sync(target, engine, _depth=_depth + 1)
+                        if nested.strip():
+                            sections.append(f"## {rel}\n\n{nested.strip()}\n")
+                            converted_count += 1
+                    elif ext in (".pdf", ".pptx", ".ppt", ".docx", ".doc", ".xlsx", ".xls", ".html", ".htm", ".rtf"):
+                        body = (
+                            self._run_markitdown(target)
+                            if engine == "markitdown"
+                            else self._run_docling(target)
+                        )
+                        if body.strip():
+                            sections.append(f"## {rel}\n\n{body.strip()}\n")
+                            converted_count += 1
+                    elif ext in PLAIN_TEXT_EXTS:
+                        txt = target.read_text(encoding="utf-8", errors="replace")
+                        if txt.strip():
+                            sections.append(f"## {rel}\n\n```\n{txt[:20000]}\n```\n")
+                            converted_count += 1
+                except Exception as exc:
+                    sections.append(f"## {rel}\n*(Dönüştürülemedi: {exc})*\n")
         return "\n\n---\n\n".join(sections)
 
     def _run_markitdown(self, path: Path) -> str:
@@ -355,7 +455,38 @@ def build_attachment_prompt_block(
                 )
             continue
 
-        # 4. Raw unconverted binary file (PDF / PPTX / XLSX / ZIP)
+        # 4. Raw unconverted archive (.zip / .rar / .7z / .tar) -> auto-extract so Chat mode can read it!
+        if raw_path and Path(raw_path).is_file() and Path(raw_path).suffix.lower() in ARCHIVE_EXTS:
+            raw_p = Path(raw_path)
+            _track_dir(raw_path)
+            cache_md = raw_p.parent / f"{raw_p.stem}.auto_archive.md"
+            extracted_md = ""
+            if cache_md.is_file():
+                extracted_md = cache_md.read_text(encoding="utf-8", errors="replace").strip()
+            else:
+                try:
+                    svc = AttachmentService(uploads_root=raw_p.parent.parent)
+                    extracted_md = svc._convert_archive_sync(raw_p, "markitdown").strip()
+                    if extracted_md:
+                        cache_md.write_text(extracted_md, encoding="utf-8")
+                except Exception as exc:
+                    extracted_md = f"(Arşiv içeriği otomatik çıkarılamadı: {exc})"
+            if len(extracted_md) <= 18000:
+                blocks.append(
+                    f'<ek_arsiv ad="{name}" dosya_yolu="{raw_path}">\n'
+                    f"{extracted_md}\n"
+                    f"</ek_arsiv>"
+                )
+            else:
+                blocks.append(
+                    f'<ek_arsiv ad="{name}" dosya_yolu="{raw_path}" tam_ozet_yolu="{cache_md}" kisaltildi="evet">\n'
+                    f"{extracted_md[:14000]}\n\n"
+                    f"... [Kalan kısım uzun olduğu için kesildi. Tam arşiv içeriği: {cache_md}]\n"
+                    f"</ek_arsiv>"
+                )
+            continue
+
+        # 5. Raw unconverted binary file (PDF / PPTX / XLSX)
         if raw_path and Path(raw_path).is_file():
             _track_dir(raw_path)
             blocks.append(
