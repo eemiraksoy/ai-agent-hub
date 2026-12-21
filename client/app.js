@@ -328,6 +328,8 @@ function renderMarkdown(raw) {
   };
 
   let text = String(raw).replace(/\r\n/g, "\n");
+  // Clean ChatGPT raw web-citation tags like <Cite refs={[...]}/>
+  text = text.replace(/<Cite\b[^>]*\/>/g, "");
 
   // 1. Protect fenced code blocks first (and Mermaid / SVG diagrams)
   text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {

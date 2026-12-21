@@ -159,22 +159,32 @@ class OrchestratorHub:
         if prev_anchor > 0 and thread.rolling_summary:
             before_tokens += estimate_tokens(thread.rolling_summary)
 
-        # Build recency-first source material for summarization (NEVER chop off the end!)
+        # Build recency-first source material sized cleanly to fit Windows CLI limits (< 21,500 chars)
+        # so the summarization instructions are NEVER truncated!
         source_blocks: list[str] = []
         if prev_anchor > 0 and thread.rolling_summary:
             source_blocks.append(
-                f"## Önceki Sıkıştırılmış Özet\n{thread.rolling_summary.strip()[:12000]}"
+                f"## Önceki Sıkıştırılmış Özet\n{thread.rolling_summary.strip()[:3500]}"
             )
         raw_transcript = format_verbatim_messages(new_since_compact)
-        if len(raw_transcript) <= 85000:
+        budget_left = max(12000, 21000 - sum(len(b) for b in source_blocks))
+        if len(raw_transcript) <= budget_left:
             source_blocks.append(f"## Tüm Konuşma Mesajları\n{raw_transcript}")
         else:
-            # 1) Take MOST RECENT messages from the end backwards (up to 55,000 chars verbatim!)
+            recent_budget = int(budget_left * 0.68)   # ~14,200 chars verbatim recent messages
+            middle_budget = int(budget_left * 0.24)   # ~5,000 chars chronological milestones
+            opening_budget = int(budget_left * 0.08)  # ~1,600 chars opening context
+
+            # 1) Most recent messages from the end backwards (verbatim!)
             recent_msgs = []
             recent_chars = 0
             for m in reversed(new_since_compact):
                 chunk = format_verbatim_messages([m])
-                if recent_msgs and recent_chars + len(chunk) > 55000:
+                if recent_msgs and recent_chars + len(chunk) > recent_budget:
+                    break
+                if not recent_msgs and len(chunk) > recent_budget:
+                    recent_msgs.append(m)
+                    recent_chars = recent_budget
                     break
                 recent_msgs.append(m)
                 recent_chars += len(chunk)
@@ -182,29 +192,30 @@ class OrchestratorHub:
             recent_count = len(recent_msgs)
             older_msgs = new_since_compact[:-recent_count] if recent_count < len(new_since_compact) else []
 
-            # 2) Brief opening context (first 4 messages, max 4,000 chars)
+            # 2) Brief opening context (first 3 messages)
             if older_msgs:
-                opening = build_local_structured_summary(older_msgs[:4])[:4000]
+                opening = build_local_structured_summary(older_msgs[:3])[:opening_budget]
                 if opening:
                     source_blocks.append(f"## İlk Başlangıç Bağlamı (Eski)\n{opening}")
 
-            # 3) Evenly sampled middle milestones (weighted slightly toward later messages, max 22,000 chars)
-            middle_msgs = older_msgs[4:] if len(older_msgs) > 4 else []
+            # 3) Evenly sampled middle milestones
+            middle_msgs = older_msgs[3:] if len(older_msgs) > 3 else []
             if middle_msgs:
-                target_samples = min(len(middle_msgs), 65)
-                if len(middle_msgs) <= target_samples:
-                    sampled = middle_msgs
-                else:
-                    step = len(middle_msgs) / target_samples
-                    sampled = [middle_msgs[min(len(middle_msgs) - 1, int(i * step))] for i in range(target_samples)]
+                target_samples = min(len(middle_msgs), 28)
+                step = len(middle_msgs) / target_samples
+                sampled = [
+                    middle_msgs[min(len(middle_msgs) - 1, int(i * step))]
+                    for i in range(target_samples)
+                ]
                 middle_summary = build_local_structured_summary(sampled)
-                if len(middle_summary) > 22000:
-                    # Keep the LATER part of the middle summary (more recent milestones!)
-                    middle_summary = "...\n" + middle_summary[-22000:]
+                if len(middle_summary) > middle_budget:
+                    middle_summary = "...\n" + middle_summary[-middle_budget:]
                 source_blocks.append(f"## Orta Aşamalar Özeti (Kronolojik Örnekleme)\n{middle_summary}")
 
             # 4) Verbatim recent conversation (HIGHEST PRIORITY!)
             recent_verbatim = format_verbatim_messages(recent_msgs)
+            if len(recent_verbatim) > recent_budget:
+                recent_verbatim = recent_verbatim[-recent_budget:]
             source_blocks.append(
                 f"## EN GÜNCEL MESAJLAR (Son {recent_count} mesaj — EN YÜKSEK ÖNCELİK)\n{recent_verbatim}"
             )
@@ -233,21 +244,23 @@ class OrchestratorHub:
                     else ""
                 )
                 compact_prompt = (
-                    "Görevin: Bu konuşmayı bağlam penceresini rahatlatmak ama HİÇBİR KRİTİK TEKNİK DETAYI KAYBETMEMEK için "
-                    "yapılandırılmış ve kapsamlı bir devir özetine sıkıştırmak (/compact).\n"
-                    "KRİTİK KURALLAR:\n"
-                    "- EN GÜNCEL MESAJLAR bölümüne en yüksek ağırlığı ver! Sohbetin en başında konuşulup sonradan değişen veya "
-                    "biten eski konuları sadece 1-2 cümleyle geç; şu an aktif olarak üzerinde çalışılan konuyu, son kararları, "
-                    "kesin sayısal parametreleri, devre/kod/formül/kütüphane isimlerini ve kaldığımız son soruyu eksiksiz yaz.\n"
-                    "- Yanıtı doğrudan Türkçe ve temiz Markdown başlıkları/maddeleriyle yaz (giriş/çıkış cümlesi ekleme).\n"
-                    "- Bölümler:\n"
-                    "  1) **Güncel Aktif Konu & Hedef** (şu an ne üzerinde çalışıyoruz?)\n"
-                    "  2) **Kesinleşen Kararlar, Parametreler & Teknik Detaylar** (sayılar, topoloji, kütüphane, dosya, formül)\n"
-                    "  3) **Önceki Aşamaların Kısa Geçmişi** (varsa eski konular 2-3 maddede)\n"
-                    "  4) **Tam Kaldığımız Yer & Sonraki Adım** (son sorulan soru / bekleyen karar dahil)"
-                    f"{focus_instruction}\n"
-                    "- Çok kısa ve yüzeysel kesme; uzun teknik sohbetlerde 1200-3000 token civarında doyurucu bir teknik özet yaz.\n\n"
-                    f"<konusma_gecmisi>\n{source_text}\n</konusma_gecmisi>"
+                    "SİSTEM GÖREVİ (/compact BAĞLAM SIKIŞTIRMA — SOHBETE DEVAM ETME!):\n"
+                    "Aşağıdaki <konusma_gecmisi> bir sohbetin arşividir. Kullanıcıya soru sorma, sohbete cevap verme!\n"
+                    "Yalnızca başka bir yapay zekanın bu sohbeti kaldığı yerden HİÇBİR TEKNİK DETAY KAYBETMEDEN devralabilmesi için "
+                    "kapsamlı, yapılandırılmış bir **TEKNİK DEVİR ÖZETİ** yaz.\n"
+                    "KURALLAR:\n"
+                    "- EN GÜNCEL MESAJLAR bölümüne en yüksek ağırlığı ver; eski/biten konuları kısa tut.\n"
+                    "- Tüm kesin sayısal değerleri, teknoloji/PDK/kütüphane/hücre adlarını, devre topolojilerini, formülleri, "
+                    "dosya adlarını, alınan kararları ve son sorulan soruyu eksiksiz koru.\n"
+                    "- Yanıtı doğrudan şu 4 Markdown başlığıyla Türkçe yaz (giriş/selam/soru cümlesi ekleme):\n"
+                    "  ### 1) Güncel Aktif Konu & Hedef\n"
+                    "  ### 2) Kesinleşen Kararlar, Parametreler & Teknik Detaylar\n"
+                    "  ### 3) Önceki Aşamaların Kısa Özeti\n"
+                    "  ### 4) Tam Kaldığımız Yer & Bekleyen Adım"
+                    f"{focus_instruction}\n\n"
+                    f"<konusma_gecmisi>\n{source_text}\n</konusma_gecmisi>\n\n"
+                    "HATIRLATMA: Yukarıdaki sohbete cevap verme veya kullanıcıya soru sorma; YALNIZCA istenen 4 başlık altında "
+                    "detaylı, doyurucu teknik devir özetini yaz."
                 )
                 # Use a fast model when compacting with Gemini to save quota & time
                 fast_model = "gemini-4-hydrogen" if chosen_provider == "gemini" else None

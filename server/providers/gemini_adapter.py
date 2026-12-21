@@ -306,7 +306,15 @@ class GeminiCLIAdapter(BaseCLIAdapter):
 
         if flavor == "agy":
             # agy.exe uses Go flag parsing: -p requires the prompt string directly attached/after it!
-            safe_prompt = prompt if len(prompt) <= 26000 else prompt[-26000:]
+            # Windows CreateProcess limit is 32,767 chars -> preserve BOTH top instructions and recent tail!
+            if len(prompt) <= 26000:
+                safe_prompt = prompt
+            else:
+                safe_prompt = (
+                    prompt[:3500]
+                    + "\n\n... [Orta kısım Windows komut satırı sınırı nedeniyle kısaltıldı] ...\n\n"
+                    + prompt[-22000:]
+                )
             cmd = [
                 exe,
                 "--output-format",

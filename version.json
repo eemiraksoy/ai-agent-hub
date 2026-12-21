@@ -1,6 +1,6 @@
 {
-  "version": "1.1.9",
+  "version": "1.1.10",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "ChatGPT satır içi <box>/<svg> (JSX ve Svelte #each) devre/blok diyagramları sohbet içinde gerçek vektör görsel olarak çiziliyor"
+  "notes": "Windows CLI 26K sınırı nedeniyle /compact talimatlarının kırpılması düzeltildi; artık doyurucu 4 başlıklı teknik devir özeti üretir ve ham ChatGPT <Cite/> etiketleri temizlenir"
 }
