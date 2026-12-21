@@ -1,6 +1,6 @@
 {
-  "version": "1.2.3",
+  "version": "1.2.4",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Performans güncellemesi: ilk 15 mesaj + yukarı kaydırınca otomatik yükleme, akıcı stream throttling (donma yok), sol menü otomatik yükleme, content-visibility:auto ve 4-5x hızlandırılmış faster-whisper sesli dikte"
+  "notes": "Windows'ta arka planda anlık açılıp kapanan siyah konsol penceresi (CREATE_NO_WINDOW + SW_HIDE) tüm alt süreçlerde tamamen kapatıldı; uygulama arka plandayken gereksiz kota yoklaması durduruldu"
 }

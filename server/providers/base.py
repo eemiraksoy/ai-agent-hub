@@ -74,6 +74,19 @@ def find_executable(candidates: list[str | Path], custom_path: str | None = None
     return None
 
 
+def hidden_subprocess_kwargs() -> dict[str, Any]:
+    """Windows'ta siyah CMD/konsol penceresinin anlık açılıp kapanmasını tamamen engeller."""
+    if sys.platform != "win32":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+    si.wShowWindow = 0  # SW_HIDE
+    return {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+        "startupinfo": si,
+    }
+
+
 def kill_process_tree(pid: int) -> None:
     try:
         if sys.platform == "win32":
@@ -82,6 +95,7 @@ def kill_process_tree(pid: int) -> None:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
+                **hidden_subprocess_kwargs(),
             )
         else:
             os.kill(pid, 9)
@@ -175,10 +189,6 @@ class BaseCLIAdapter(ABC):
             if add_paths:
                 env["PATH"] = ";".join(add_paths) + ";" + existing_path
 
-        creationflags = 0
-        if sys.platform == "win32":
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
         proc = await asyncio.create_subprocess_exec(
             *spawn_cmd,
             cwd=cwd,
@@ -187,7 +197,7 @@ class BaseCLIAdapter(ABC):
             stderr=asyncio.subprocess.PIPE,
             env=env,
             limit=8 * 1024 * 1024,  # 8MB line buffer for large tool outputs
-            creationflags=creationflags,
+            **hidden_subprocess_kwargs(),
         )
         self._active_procs[run_id] = proc
         cancelled = False

@@ -127,6 +127,9 @@ class WorkspaceDiffService:
         return self._compute_snapshot_diff(project_path, baseline, current)
 
     def _try_git_diff(self, git_exe: str, root: Path) -> dict[str, Any] | None:
+        from server.providers.base import hidden_subprocess_kwargs
+
+        win_kw = hidden_subprocess_kwargs()
         try:
             branch_proc = subprocess.run(
                 [git_exe, "rev-parse", "--abbrev-ref", "HEAD"],
@@ -136,6 +139,7 @@ class WorkspaceDiffService:
                 encoding="utf-8",
                 errors="replace",
                 timeout=4,
+                **win_kw,
             )
             branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else None
 
@@ -147,6 +151,7 @@ class WorkspaceDiffService:
                 encoding="utf-8",
                 errors="replace",
                 timeout=5,
+                **win_kw,
             )
             if status_proc.returncode != 0:
                 return None
@@ -159,6 +164,7 @@ class WorkspaceDiffService:
                 encoding="utf-8",
                 errors="replace",
                 timeout=6,
+                **win_kw,
             )
             unified = diff_proc.stdout if diff_proc.returncode == 0 else ""
 

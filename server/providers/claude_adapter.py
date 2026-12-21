@@ -11,6 +11,7 @@ from server.providers.base import (
     ProviderHealth,
     StreamCallback,
     find_executable,
+    hidden_subprocess_kwargs,
 )
 from server.providers.gemini_adapter import parse_gemini_or_agy_jsonl_line
 
@@ -51,6 +52,7 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 encoding="utf-8",
                 errors="ignore",
                 timeout=3,
+                **hidden_subprocess_kwargs(),
             )
             data = json.loads(proc.stdout or "{}")
             return bool(data.get("loggedIn"))

@@ -3754,7 +3754,9 @@ async function init() {
   renderTopbar();
   renderComposerState();
   renderMessages();
-  setInterval(() => loadQuotas(false), 120000);
+  setInterval(() => {
+    if (!document.hidden) loadQuotas(false);
+  }, 120000);
 }
 
 // Re-render math formulas once deferred KaTeX script finishes loading

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from server.providers.base import find_executable
+from server.providers.base import find_executable, hidden_subprocess_kwargs
 
 
 def _epoch_to_iso(ts: int | float | None) -> str | None:
@@ -96,11 +96,6 @@ class QuotaService:
         if not exe:
             return {}
 
-        creationflags = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if sys.platform == "win32"
-            else 0
-        )
         try:
             proc = await asyncio.create_subprocess_exec(
                 exe,
@@ -108,7 +103,7 @@ class QuotaService:
                 "--json",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                creationflags=creationflags,
+                **hidden_subprocess_kwargs(),
             )
             stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=8.0)
             raw = stdout_b.decode("utf-8", errors="replace").strip()
@@ -178,11 +173,6 @@ class QuotaService:
         if not exe:
             return None
 
-        creationflags = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            if sys.platform == "win32"
-            else 0
-        )
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -191,7 +181,7 @@ class QuotaService:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                creationflags=creationflags,
+                **hidden_subprocess_kwargs(),
             )
             assert proc.stdin is not None and proc.stdout is not None
             init_req = json.dumps(
