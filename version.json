@@ -1,6 +1,6 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Sohbet bazlı taslak & dönüştürülen dosya izolasyonu (diğer sohbetlerde serbestçe mesajlaşma) ve uzun kullanıcı mesajları + AI cevapları için açılır kapanır görünüm eklendi"
+  "notes": "Performans güncellemesi: ilk 15 mesaj + yukarı kaydırınca otomatik yükleme, akıcı stream throttling (donma yok), sol menü otomatik yükleme, content-visibility:auto ve 4-5x hızlandırılmış faster-whisper sesli dikte"
 }

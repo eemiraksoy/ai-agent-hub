@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import os
 import re
 import tempfile
 import threading
@@ -40,10 +41,18 @@ def apply_tech_fixes(text: str) -> str:
 class VoiceService:
     """Yerel, ücretsiz ve offline faster-whisper ses -> metin servisi (TR + EN teknik terimler)."""
 
-    def __init__(self, model_size: str = "small") -> None:
+    def __init__(self, model_size: str = "small", prewarm: bool = True) -> None:
         self.model_size = model_size
         self._model: Any = None
         self._lock = threading.Lock()
+        if prewarm and self.is_available():
+            threading.Thread(target=self._safe_prewarm, daemon=True).start()
+
+    def _safe_prewarm(self) -> None:
+        try:
+            self._get_model()
+        except Exception:
+            pass
 
     def is_available(self) -> bool:
         return importlib.util.find_spec("faster_whisper") is not None
@@ -63,10 +72,12 @@ class VoiceService:
             if self._model is None:
                 from faster_whisper import WhisperModel  # type: ignore
 
+                threads = max(2, min(8, os.cpu_count() or 4))
                 self._model = WhisperModel(
                     self.model_size,
                     device="cpu",
                     compute_type="int8",
+                    cpu_threads=threads,
                 )
         return self._model
 
@@ -129,9 +140,11 @@ class VoiceService:
             segments, info = model.transcribe(
                 audio_np,
                 language=lang_arg,
-                beam_size=5,
+                beam_size=1,
+                best_of=1,
+                condition_on_previous_text=False,
                 vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 700},
+                vad_parameters={"min_silence_duration_ms": 500},
                 initial_prompt=TECH_PROMPT,
             )
             parts = [seg.text.strip() for seg in segments if seg.text and seg.text.strip()]

@@ -73,6 +73,11 @@ const state = {
   draftsByThread: {}, // threadKey ("__new__" | threadId) -> { text: string, attachments: [] }
   collapsedMsgIds: new Set(),
   expandedMsgIds: new Set(),
+  visibleMessageCount: 15,
+  sidebarVisibleRecent: 40,
+  _loadingOlderMessages: false,
+  _streamRenderTimer: null,
+  _streamPendingMsg: null,
   diffOpen: false,
   overviewOpen: localStorage.getItem("relay_overview_open") === "1",
   overviewShowAllUploads: false,
@@ -626,7 +631,7 @@ function handleWsEvent(ev) {
       const target = state.messages.find((m) => m.id === ev.message_id);
       if (target) {
         target.content = (target.content || "") + ev.delta;
-        updateStreamingMessageDom(target);
+        scheduleStreamingMessageDom(target);
       }
     }
     return;
@@ -638,7 +643,7 @@ function handleWsEvent(ev) {
       if (target) {
         target.tool_events = target.tool_events || [];
         target.tool_events.push(ev.tool);
-        renderMessages(true);
+        updateStreamingToolsDom(target);
       }
     }
     return;
@@ -886,6 +891,7 @@ async function selectThread(threadId) {
   const data = await apiFetch(`/api/threads/${threadId}`);
   state.activeThread = data.thread;
   state.messages = data.messages || [];
+  state.visibleMessageCount = 15;
   if (data.is_running) state.activeThreadIds.add(threadId);
 
   const hasDiskFolder = Boolean(state.activeThread.project_path);
@@ -1062,7 +1068,14 @@ function renderSidebarList() {
   if (!recentThreads.length) {
     html += `<div style="padding:6px 10px;font-size:12px;color:var(--text-muted);">Henüz genel sohbet yok.</div>`;
   } else {
-    html += recentThreads.map((t) => renderChatRowHtml(t)).join("");
+    const searchVal = (document.getElementById("searchInput")?.value || "").trim();
+    const visibleRecent = searchVal
+      ? recentThreads
+      : recentThreads.slice(0, state.sidebarVisibleRecent || 40);
+    html += visibleRecent.map((t) => renderChatRowHtml(t)).join("");
+    if (!searchVal && recentThreads.length > visibleRecent.length) {
+      html += `<div class="sidebar-more-hint" style="padding:6px 10px;font-size:11px;color:var(--text-muted);text-align:center;">Aşağı kaydırın (${visibleRecent.length}/${recentThreads.length})</div>`;
+    }
   }
 
   listEl.innerHTML = html;
@@ -1255,7 +1268,11 @@ function renderMessages(scrollToBottom = false) {
     state.activeThread && state.activeThreadIds.has(state.activeThread.id);
   const lastId = state.messages[state.messages.length - 1]?.id;
 
-  inner.innerHTML = state.messages
+  const limit = Math.max(15, state.visibleMessageCount || 15);
+  const startIdx = Math.max(0, state.messages.length - limit);
+  const visibleMsgs = state.messages.slice(startIdx);
+
+  inner.innerHTML = visibleMsgs
     .map((msg) =>
       renderSingleMessageHtml(
         msg,
@@ -1272,6 +1289,35 @@ function renderMessages(scrollToBottom = false) {
     const sc = document.getElementById("messagesScroll");
     sc.scrollTop = sc.scrollHeight;
   }
+}
+
+function loadOlderMessagesOnScroll() {
+  if (state._loadingOlderMessages) return;
+  const total = state.messages.length;
+  const currentVisible = Math.max(15, state.visibleMessageCount || 15);
+  if (currentVisible >= total) return;
+
+  const sc = document.getElementById("messagesScroll");
+  const inner = document.getElementById("messagesInner");
+  if (!sc || !inner) return;
+
+  state._loadingOlderMessages = true;
+  const oldEnd = total - currentVisible;
+  const batchSize = 20;
+  const newStart = Math.max(0, oldEnd - batchSize);
+  const olderChunk = state.messages.slice(newStart, oldEnd);
+
+  if (olderChunk.length) {
+    const prevHeight = sc.scrollHeight;
+    const prevTop = sc.scrollTop;
+    const chunkHtml = olderChunk.map((m) => renderSingleMessageHtml(m, false)).join("");
+    inner.insertAdjacentHTML("afterbegin", chunkHtml);
+    state.visibleMessageCount = total - newStart;
+    // Preserve exact viewport position with zero visual jump
+    sc.scrollTop = sc.scrollHeight - prevHeight + prevTop;
+    renderMermaidDiagrams();
+  }
+  state._loadingOlderMessages = false;
 }
 
 function renderOverviewPanel() {
@@ -1571,47 +1617,7 @@ function renderSingleMessageHtml(msg, isStreaming) {
     ? `<span style="color:var(--text-muted);font-style:italic;">${escapeHtml(meta.label)} düşünüyor...</span>`
     : "";
 
-  let toolsHtml = "";
-  if (msg.tool_events && msg.tool_events.length) {
-    const toolLabelMap = {
-      read_file: "Dosya okunuyor",
-      write_file: "Dosya yazılıyor",
-      edit_file: "Dosya düzenleniyor",
-      replace_file_content: "Dosya güncelleniyor",
-      multi_replace_file_content: "Dosya güncelleniyor",
-      run_command: "Komut çalıştırılıyor",
-      command_execution: "Komut çalıştırılıyor",
-      file_change: "Dosya değiştirildi",
-      grep_search: "Kodda arama yapılıyor",
-      find_by_name: "Dosya aranıyor",
-      list_dir: "Klasör inceleniyor",
-      search_web: "Web araması yapılıyor",
-      web_search: "Web araması yapılıyor",
-      agent_thought: "Planlanıyor",
-      thinking: "Düşünülüyor",
-      tool_call: "Araç çalıştırılıyor",
-    };
-    const rows = msg.tool_events
-      .map((t, idx) => {
-        const rawName = String(t.name || "işlem");
-        const niceLabel = toolLabelMap[rawName.toLowerCase()] || rawName;
-        const isLastActive = isStreaming && idx === msg.tool_events.length - 1;
-        const badge = isLastActive ? "⏳" : `${idx + 1}.`;
-        const summary = t.summary ? `<span class="agent-step-summary">${escapeHtml(t.summary)}</span>` : "";
-        return `<div class="agent-step-item ${isLastActive ? "active" : ""}"><span class="agent-step-num">${badge}</span><span class="agent-step-label">${escapeHtml(niceLabel)}</span>${summary}</div>`;
-      })
-      .join("");
-    const shouldOpen = isStreaming || msg.tool_events.length <= 6;
-    const headText = isStreaming
-      ? `⚡ Çalışıyor — ${msg.tool_events.length}. adım işleniyor...`
-      : `⚡ ${msg.tool_events.length} adım sırayla tamamlandı`;
-    toolsHtml = `
-      <details class="agent-steps-box" ${shouldOpen ? "open" : ""}>
-        <summary>${headText}</summary>
-        <div class="agent-steps-list">${rows}</div>
-      </details>
-    `;
-  }
+  const toolsHtml = buildAgentStepsHtml(msg, isStreaming);
 
   let filesHtml = "";
   if (msg.modified_files && msg.modified_files.length) {
@@ -1701,6 +1707,59 @@ function renderSingleMessageHtml(msg, isStreaming) {
   `;
 }
 
+function buildAgentStepsHtml(msg, isStreaming) {
+  if (!msg.tool_events || !msg.tool_events.length) return "";
+  const toolLabelMap = {
+    read_file: "Dosya okunuyor",
+    write_file: "Dosya yazılıyor",
+    edit_file: "Dosya düzenleniyor",
+    replace_file_content: "Dosya güncelleniyor",
+    multi_replace_file_content: "Dosya güncelleniyor",
+    run_command: "Komut çalıştırılıyor",
+    command_execution: "Komut çalıştırılıyor",
+    file_change: "Dosya değiştirildi",
+    grep_search: "Kodda arama yapılıyor",
+    find_by_name: "Dosya aranıyor",
+    list_dir: "Klasör inceleniyor",
+    search_web: "Web araması yapılıyor",
+    web_search: "Web araması yapılıyor",
+    agent_thought: "Planlanıyor",
+    thinking: "Düşünülüyor",
+    tool_call: "Araç çalıştırılıyor",
+  };
+  const rows = msg.tool_events
+    .map((t, idx) => {
+      const rawName = String(t.name || "işlem");
+      const niceLabel = toolLabelMap[rawName.toLowerCase()] || rawName;
+      const isLastActive = isStreaming && idx === msg.tool_events.length - 1;
+      const badge = isLastActive ? "⏳" : `${idx + 1}.`;
+      const summary = t.summary ? `<span class="agent-step-summary">${escapeHtml(t.summary)}</span>` : "";
+      return `<div class="agent-step-item ${isLastActive ? "active" : ""}"><span class="agent-step-num">${badge}</span><span class="agent-step-label">${escapeHtml(niceLabel)}</span>${summary}</div>`;
+    })
+    .join("");
+  const shouldOpen = isStreaming || msg.tool_events.length <= 6;
+  const headText = isStreaming
+    ? `⚡ Çalışıyor — ${msg.tool_events.length}. adım işleniyor...`
+    : `⚡ ${msg.tool_events.length} adım sırayla tamamlandı`;
+  return `
+    <details class="agent-steps-box" ${shouldOpen ? "open" : ""}>
+      <summary>${headText}</summary>
+      <div class="agent-steps-list">${rows}</div>
+    </details>
+  `;
+}
+
+function scheduleStreamingMessageDom(msg) {
+  state._streamPendingMsg = msg;
+  if (state._streamRenderTimer) return;
+  state._streamRenderTimer = setTimeout(() => {
+    state._streamRenderTimer = null;
+    const target = state._streamPendingMsg;
+    state._streamPendingMsg = null;
+    if (target) updateStreamingMessageDom(target);
+  }, 75);
+}
+
 function updateStreamingMessageDom(msg) {
   const card = document.querySelector(`.msg-card[data-msgid="${CSS.escape(msg.id)}"] .msg-content`);
   if (card) {
@@ -1710,6 +1769,23 @@ function updateStreamingMessageDom(msg) {
     if (nearBottom) sc.scrollTop = sc.scrollHeight;
   } else {
     renderMessages(true);
+  }
+}
+
+function updateStreamingToolsDom(msg) {
+  const article = document.querySelector(`.msg-card[data-msgid="${CSS.escape(msg.id)}"]`);
+  if (!article) return;
+  const html = buildAgentStepsHtml(msg, true);
+  const existing = article.querySelector(".agent-steps-box");
+  if (existing) {
+    existing.outerHTML = html;
+  } else {
+    const contentEl = article.querySelector(".msg-content");
+    if (contentEl) contentEl.insertAdjacentHTML("afterend", html);
+  }
+  const sc = document.getElementById("messagesScroll");
+  if (sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) {
+    sc.scrollTop = sc.scrollHeight;
   }
 }
 
@@ -3172,6 +3248,41 @@ function bindEvents() {
       return;
     }
   };
+
+  // Automatic infinite upward scroll for older messages (initial 15 -> +20 on scroll up)
+  const msgScrollEl = document.getElementById("messagesScroll");
+  if (msgScrollEl) {
+    msgScrollEl.addEventListener(
+      "scroll",
+      () => {
+        if (msgScrollEl.scrollTop < 160 && state.visibleMessageCount < state.messages.length) {
+          loadOlderMessagesOnScroll();
+        }
+      },
+      { passive: true }
+    );
+  }
+
+  // Automatic infinite downward scroll for sidebar recent chats (initial 40 -> +40 on scroll)
+  const sidebarListEl = document.getElementById("threadList");
+  if (sidebarListEl) {
+    sidebarListEl.addEventListener(
+      "scroll",
+      () => {
+        const searchVal = (document.getElementById("searchInput")?.value || "").trim();
+        if (searchVal) return;
+        const nearBottom =
+          sidebarListEl.scrollHeight - sidebarListEl.scrollTop - sidebarListEl.clientHeight < 140;
+        if (nearBottom && state.sidebarVisibleRecent < state.threads.length) {
+          const prevScroll = sidebarListEl.scrollTop;
+          state.sidebarVisibleRecent += 40;
+          renderSidebarList();
+          sidebarListEl.scrollTop = prevScroll;
+        }
+      },
+      { passive: true }
+    );
+  }
 
   // Diff Drawer
   document.getElementById("btnToggleDiff").onclick = () => {
