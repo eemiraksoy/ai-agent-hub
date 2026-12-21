@@ -125,6 +125,7 @@ class BaseCLIAdapter(ABC):
         reasoning_effort: str | None = None,
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
+        approval_policy: str = "auto",
     ) -> AdapterRunResult:
         raise NotImplementedError
 

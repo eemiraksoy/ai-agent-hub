@@ -295,6 +295,7 @@ class GeminiCLIAdapter(BaseCLIAdapter):
         reasoning_effort: str | None = None,
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
+        approval_policy: str = "auto",
     ) -> AdapterRunResult:
         exe, flavor = self.resolve_binary_with_flavor()
         if not exe:
@@ -329,10 +330,12 @@ class GeminiCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--add-dir", d])
             if resume_session_id:
                 cmd.extend(["--resume", resume_session_id])
-            if mode == "chat":
+            if mode == "chat" or approval_policy == "ask":
                 cmd.append("--sandbox")
-            else:
+            elif approval_policy == "full":
                 cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
+            else:
+                cmd.extend(["--mode", "auto"])
             cmd.extend(["-p", safe_prompt])
             stdin_payload = None
         else:
@@ -341,7 +344,9 @@ class GeminiCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--model", model])
             if resume_session_id:
                 cmd.extend(["--resume", resume_session_id])
-            if mode == "agent":
+            if mode == "agent" and approval_policy == "full":
+                cmd.extend(["--approval-mode", "yolo"])
+            elif mode == "agent" and approval_policy == "auto":
                 cmd.extend(["--approval-mode", "auto_edit"])
             else:
                 cmd.append("--sandbox")

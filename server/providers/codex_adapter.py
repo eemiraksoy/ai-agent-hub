@@ -249,6 +249,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
         reasoning_effort: str | None = None,
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
+        approval_policy: str = "auto",
     ) -> AdapterRunResult:
         exe = self.resolve_binary()
         if not exe:
@@ -280,25 +281,39 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 "-",
             ]
         else:
-            sandbox_mode = "read-only" if mode == "chat" else "workspace-write"
             dir_flags: list[str] = []
             for d in extra_dirs or []:
                 dir_flags.extend(["--add-dir", d])
-            cmd = [
-                exe,
-                "exec",
-                "-c",
-                'approval_policy="never"',
-                *extra_flags,
-                *dir_flags,
-                "--skip-git-repo-check",
-                "--sandbox",
-                sandbox_mode,
-                "--json",
-            ]
-            if mode == "agent":
-                cmd.append("--approve-for-me")
-            cmd.append("-")
+            if mode == "agent" and approval_policy == "full":
+                cmd = [
+                    exe,
+                    "exec",
+                    *extra_flags,
+                    *dir_flags,
+                    "--skip-git-repo-check",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "--json",
+                    "-",
+                ]
+            else:
+                sandbox_mode = (
+                    "read-only" if (mode == "chat" or approval_policy == "ask") else "workspace-write"
+                )
+                cmd = [
+                    exe,
+                    "exec",
+                    "-c",
+                    'approval_policy="never"',
+                    *extra_flags,
+                    *dir_flags,
+                    "--skip-git-repo-check",
+                    "--sandbox",
+                    sandbox_mode,
+                    "--json",
+                ]
+                if mode == "agent" and approval_policy == "auto":
+                    cmd.append("--approve-for-me")
+                cmd.append("-")
 
         state: dict[str, Any] = {
             "session_id": resume_session_id,

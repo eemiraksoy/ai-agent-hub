@@ -159,67 +159,14 @@ class OrchestratorHub:
         if prev_anchor > 0 and thread.rolling_summary:
             before_tokens += estimate_tokens(thread.rolling_summary)
 
-        # Build recency-first source material sized cleanly to fit Windows CLI limits (< 21,500 chars)
-        # so the summarization instructions are NEVER truncated!
+        # Build recency-first source material (with 2-stage hierarchical compact for huge chats!)
         source_blocks: list[str] = []
         if prev_anchor > 0 and thread.rolling_summary:
             source_blocks.append(
-                f"## Önceki Sıkıştırılmış Özet\n{thread.rolling_summary.strip()[:3500]}"
+                f"## Önceki Sıkıştırılmış Özet\n{thread.rolling_summary.strip()[:4500]}"
             )
         raw_transcript = format_verbatim_messages(new_since_compact)
         budget_left = max(12000, 21000 - sum(len(b) for b in source_blocks))
-        if len(raw_transcript) <= budget_left:
-            source_blocks.append(f"## Tüm Konuşma Mesajları\n{raw_transcript}")
-        else:
-            recent_budget = int(budget_left * 0.68)   # ~14,200 chars verbatim recent messages
-            middle_budget = int(budget_left * 0.24)   # ~5,000 chars chronological milestones
-            opening_budget = int(budget_left * 0.08)  # ~1,600 chars opening context
-
-            # 1) Most recent messages from the end backwards (verbatim!)
-            recent_msgs = []
-            recent_chars = 0
-            for m in reversed(new_since_compact):
-                chunk = format_verbatim_messages([m])
-                if recent_msgs and recent_chars + len(chunk) > recent_budget:
-                    break
-                if not recent_msgs and len(chunk) > recent_budget:
-                    recent_msgs.append(m)
-                    recent_chars = recent_budget
-                    break
-                recent_msgs.append(m)
-                recent_chars += len(chunk)
-            recent_msgs.reverse()
-            recent_count = len(recent_msgs)
-            older_msgs = new_since_compact[:-recent_count] if recent_count < len(new_since_compact) else []
-
-            # 2) Brief opening context (first 3 messages)
-            if older_msgs:
-                opening = build_local_structured_summary(older_msgs[:3])[:opening_budget]
-                if opening:
-                    source_blocks.append(f"## İlk Başlangıç Bağlamı (Eski)\n{opening}")
-
-            # 3) Evenly sampled middle milestones
-            middle_msgs = older_msgs[3:] if len(older_msgs) > 3 else []
-            if middle_msgs:
-                target_samples = min(len(middle_msgs), 28)
-                step = len(middle_msgs) / target_samples
-                sampled = [
-                    middle_msgs[min(len(middle_msgs) - 1, int(i * step))]
-                    for i in range(target_samples)
-                ]
-                middle_summary = build_local_structured_summary(sampled)
-                if len(middle_summary) > middle_budget:
-                    middle_summary = "...\n" + middle_summary[-middle_budget:]
-                source_blocks.append(f"## Orta Aşamalar Özeti (Kronolojik Örnekleme)\n{middle_summary}")
-
-            # 4) Verbatim recent conversation (HIGHEST PRIORITY!)
-            recent_verbatim = format_verbatim_messages(recent_msgs)
-            if len(recent_verbatim) > recent_budget:
-                recent_verbatim = recent_verbatim[-recent_budget:]
-            source_blocks.append(
-                f"## EN GÜNCEL MESAJLAR (Son {recent_count} mesaj — EN YÜKSEK ÖNCELİK)\n{recent_verbatim}"
-            )
-        source_text = "\n\n".join(source_blocks)
 
         local_fallback = (
             ((thread.rolling_summary or "").strip() + "\n\n" if prev_anchor > 0 and thread.rolling_summary else "")
@@ -234,39 +181,116 @@ class OrchestratorHub:
         if use_ai:
             adapter = self.adapters.get(chosen_provider)
             if not adapter or not adapter.resolve_binary():
-                # Fallback to thread's active provider if gemini CLI isn't available
                 chosen_provider = thread.active_provider
                 adapter = self.adapters.get(chosen_provider)
             if adapter and adapter.resolve_binary():
+                fast_model = "gemini-4-hydrogen" if chosen_provider == "gemini" else None
+
+                async def _noop(_ev: dict[str, Any]) -> None:
+                    return None
+
+                if len(raw_transcript) <= budget_left:
+                    source_blocks.append(f"## Tüm Konuşma Mesajları\n{raw_transcript}")
+                else:
+                    # 2-STAGE HIERARCHICAL COMPACT for huge chats (preserves MUCH more detail!)
+                    recent_budget = 14800
+                    recent_msgs = []
+                    recent_chars = 0
+                    for m in reversed(new_since_compact):
+                        chunk = format_verbatim_messages([m])
+                        if recent_msgs and recent_chars + len(chunk) > recent_budget:
+                            break
+                        if not recent_msgs and len(chunk) > recent_budget:
+                            recent_msgs.append(m)
+                            recent_chars = recent_budget
+                            break
+                        recent_msgs.append(m)
+                        recent_chars += len(chunk)
+                    recent_msgs.reverse()
+                    recent_count = len(recent_msgs)
+                    older_msgs = (
+                        new_since_compact[:-recent_count]
+                        if recent_count < len(new_since_compact)
+                        else []
+                    )
+
+                    # Stage 1: Deep AI synthesis of older + middle milestones
+                    older_digest = ""
+                    if older_msgs:
+                        target_samples = min(len(older_msgs), 55)
+                        step = len(older_msgs) / target_samples
+                        sampled = [
+                            older_msgs[min(len(older_msgs) - 1, int(i * step))]
+                            for i in range(target_samples)
+                        ]
+                        sampled_text = build_local_structured_summary(sampled)
+                        if len(sampled_text) > 19500:
+                            sampled_text = sampled_text[:3000] + "\n...\n" + sampled_text[-16000:]
+                        stage1_prompt = (
+                            "SİSTEM GÖREVİ (1. AŞAMA — GEÇMİŞ ARŞİV ÖZETLEME; SOHBETE CEVAP VERME!):\n"
+                            "Aşağıdaki eski/orta aşama sohbet kayıtlarından tüm önemli teknik kararları, "
+                            "incelenen makaleleri/kaynakları, formülleri, sayısal parametreleri, devre/kod/dosya adlarını "
+                            "ve elenen/seçilen alternatifleri kronolojik maddeler halinde yoğun ama kapsamlı (800-1400 kelime) özetle.\n"
+                            "Kullanıcıya soru sorma, sadece teknik özet yaz.\n\n"
+                            f"<eski_gecmis>\n{sampled_text}\n</eski_gecmis>\n\n"
+                            "HATIRLATMA: Sadece teknik geçmiş özetini yaz, sohbete cevap verme."
+                        )
+                        try:
+                            s1 = await adapter.run_turn(
+                                run_id=f"compact-s1-{uuid.uuid4()}",
+                                prompt=stage1_prompt,
+                                cwd=str(self.db.chat_sandbox_dir),
+                                mode="chat",
+                                resume_session_id=None,
+                                on_event=_noop,
+                                model=fast_model,
+                                reasoning_effort="medium" if chosen_provider == "gemini" else None,
+                            )
+                            if s1.text.strip():
+                                older_digest = s1.text.strip()[:6500]
+                        except Exception:
+                            older_digest = sampled_text[-5500:]
+
+                    if older_digest:
+                        source_blocks.append(
+                            f"## Önceki & Orta Aşamaların Detaylı Özeti (1. Aşama)\n{older_digest}"
+                        )
+
+                    recent_verbatim = format_verbatim_messages(recent_msgs)
+                    if len(recent_verbatim) > recent_budget:
+                        recent_verbatim = recent_verbatim[-recent_budget:]
+                    source_blocks.append(
+                        f"## EN GÜNCEL MESAJLAR (Son {recent_count} mesaj — EN YÜKSEK ÖNCELİK)\n{recent_verbatim}"
+                    )
+
+                source_text = "\n\n".join(source_blocks)
                 focus_instruction = (
                     f"\n- Kullanıcının özel odak talimatı: {focus_note.strip()}"
                     if focus_note and focus_note.strip()
                     else ""
                 )
                 compact_prompt = (
-                    "SİSTEM GÖREVİ (/compact BAĞLAM SIKIŞTIRMA — SOHBETE DEVAM ETME!):\n"
-                    "Aşağıdaki <konusma_gecmisi> bir sohbetin arşividir. Kullanıcıya soru sorma, sohbete cevap verme!\n"
-                    "Yalnızca başka bir yapay zekanın bu sohbeti kaldığı yerden HİÇBİR TEKNİK DETAY KAYBETMEDEN devralabilmesi için "
-                    "kapsamlı, yapılandırılmış bir **TEKNİK DEVİR ÖZETİ** yaz.\n"
+                    "SİSTEM GÖREVİ (/compact GENİŞ TEKNİK DEVİR ÖZETİ — SOHBETE DEVAM ETME!):\n"
+                    "Aşağıdaki <konusma_gecmisi> bir sohbetin arşividir. Kullanıcıya soru sorma, selam verme, sohbete cevap verme!\n"
+                    "Yalnızca başka bir yapay zekanın bu sohbeti kaldığı yerden HİÇBİR KRİTİK TEKNİK AYRINTI KAYBETMEDEN "
+                    "devralabilmesi için **GENİŞ, DERİN VE YAPILANDIRILMIŞ TEKNİK DEVİR ÖZETİ** yaz.\n"
                     "KURALLAR:\n"
-                    "- EN GÜNCEL MESAJLAR bölümüne en yüksek ağırlığı ver; eski/biten konuları kısa tut.\n"
-                    "- Tüm kesin sayısal değerleri, teknoloji/PDK/kütüphane/hücre adlarını, devre topolojilerini, formülleri, "
-                    "dosya adlarını, alınan kararları ve son sorulan soruyu eksiksiz koru.\n"
-                    "- Yanıtı doğrudan şu 4 Markdown başlığıyla Türkçe yaz (giriş/selam/soru cümlesi ekleme):\n"
-                    "  ### 1) Güncel Aktif Konu & Hedef\n"
-                    "  ### 2) Kesinleşen Kararlar, Parametreler & Teknik Detaylar\n"
-                    "  ### 3) Önceki Aşamaların Kısa Özeti\n"
-                    "  ### 4) Tam Kaldığımız Yer & Bekleyen Adım"
+                    "- Yüzeysel/kısa geçme! Önemli tüm sayısal değerleri, frekans/süre/bit/tolerans hesaplarını, "
+                    "formülleri (LaTeX), devre topolojilerini, PDK/kütüphane/hücre/dosya adlarını, referans makaleleri, "
+                    "neden X yerine Y seçildiğini ve son açık soruyu eksiksiz koru.\n"
+                    "- EN GÜNCEL MESAJLAR bölümüne en yüksek ağırlığı ver; önceki aşamaları da 4. başlıkta bütünlüklü aktar.\n"
+                    "- Hedef uzunluk: Uzun teknik sohbetlerde 1800-3500 token (doyurucu, eksiksiz, gereksiz tekrarsız).\n"
+                    "- Yanıtı doğrudan şu 5 Markdown başlığıyla Türkçe yaz:\n"
+                    "  ### 1) Güncel Aktif Konu & Hedef Spesifikasyonlar\n"
+                    "  ### 2) Kesinleşen Mimari, Formüller & Teknik Parametreler\n"
+                    "  ### 3) Tartışılan Alternatifler, Alınan Kararlar & Gerekçeleri\n"
+                    "  ### 4) Önceki Aşamaların & Kaynakların Kronolojik Özeti\n"
+                    "  ### 5) Tam Kaldığımız Yer, Açık Sorular & Sonraki Adım"
                     f"{focus_instruction}\n\n"
                     f"<konusma_gecmisi>\n{source_text}\n</konusma_gecmisi>\n\n"
-                    "HATIRLATMA: Yukarıdaki sohbete cevap verme veya kullanıcıya soru sorma; YALNIZCA istenen 4 başlık altında "
-                    "detaylı, doyurucu teknik devir özetini yaz."
+                    "HATIRLATMA: Yukarıdaki sohbete cevap verme veya kullanıcıya soru sorma; YALNIZCA istenen 5 başlık altında "
+                    "geniş, kapsamlı ve teknik açıdan eksiksiz devir özetini yaz."
                 )
-                # Use a fast model when compacting with Gemini to save quota & time
-                fast_model = "gemini-4-hydrogen" if chosen_provider == "gemini" else None
-
-                async def _noop(_ev: dict[str, Any]) -> None:
-                    return None
 
                 try:
                     res = await adapter.run_turn(
@@ -339,6 +363,7 @@ class OrchestratorHub:
         model: str | None = None,
         reasoning_effort: str | None = None,
         attachment_ids: list[str] | None = None,
+        approval_policy: str | None = None,
     ) -> dict[str, Any]:
         if thread_id in self.active_runs:
             raise web.HTTPConflict(
@@ -492,6 +517,7 @@ class OrchestratorHub:
             }
         )
 
+        clean_policy = approval_policy if approval_policy in ("ask", "auto", "full") else "auto"
         asyncio.create_task(
             self._run_provider_task(
                 run_id=run_id,
@@ -507,6 +533,7 @@ class OrchestratorHub:
                 initial_handoff=handoff,
                 image_paths=image_paths,
                 extra_dirs=extra_dirs,
+                approval_policy=clean_policy,
             )
         )
 
@@ -532,6 +559,7 @@ class OrchestratorHub:
         initial_handoff: Any,
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
+        approval_policy: str = "auto",
     ) -> None:
         thread = self.db.get_thread(thread_id)
         if not thread:
@@ -579,10 +607,20 @@ class OrchestratorHub:
                     )
 
         handoff_used = initial_handoff
+        effective_prompt = handoff_used.final_prompt
+        if thread.mode == "agent" and approval_policy == "ask":
+            effective_prompt = (
+                "<onay_politikasi>\n"
+                "Kullanıcı 'Onay iste' modunu seçti. Dosyaları değiştirmeden, silmeden, "
+                "terminal komutu çalıştırmadan veya internete çıkmadan önce yapacağın işlemleri "
+                "madde madde planlayıp kullanıcıdan onay iste; onay almadan yazma işlemi yapma.\n"
+                "</onay_politikasi>\n\n"
+                + effective_prompt
+            )
         try:
             result = await adapter.run_turn(
                 run_id=run_id,
-                prompt=handoff_used.final_prompt,
+                prompt=effective_prompt,
                 cwd=exec_cwd,
                 mode=thread.mode,
                 resume_session_id=handoff_used.used_resume_session_id,
@@ -591,6 +629,7 @@ class OrchestratorHub:
                 reasoning_effort=reasoning_effort,
                 image_paths=image_paths,
                 extra_dirs=extra_dirs,
+                approval_policy=approval_policy,
             )
 
             # Automatic fallback if --resume session expired or belonged to another folder
@@ -624,6 +663,7 @@ class OrchestratorHub:
                     reasoning_effort=reasoning_effort,
                     image_paths=image_paths,
                     extra_dirs=extra_dirs,
+                    approval_policy=approval_policy,
                 )
 
             after_snap = (
@@ -1013,6 +1053,7 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
             model=body.get("model"),
             reasoning_effort=body.get("reasoning_effort"),
             attachment_ids=attachment_ids,
+            approval_policy=body.get("approval_policy"),
         )
         return web.json_response(res)
 

@@ -62,6 +62,7 @@ const state = {
   catalogs: {}, // provider -> { default_model, default_effort, models: [...] }
   selectedMode: "chat", // "chat" when in Sohbetler, "agent" when in Projeler
   selectedStrategy: "auto",
+  approvalPolicy: localStorage.getItem("relay_approval_policy") || "auto", // "ask" | "auto" | "full"
   selectedProjectPath: null,
   selectedProjectName: null,
   folderPickerIntent: "bind", // "bind" | "new_project"
@@ -1344,16 +1345,42 @@ function renderSingleMessageHtml(msg, isStreaming) {
 
   let toolsHtml = "";
   if (msg.tool_events && msg.tool_events.length) {
+    const toolLabelMap = {
+      read_file: "Dosya okunuyor",
+      write_file: "Dosya yazılıyor",
+      edit_file: "Dosya düzenleniyor",
+      replace_file_content: "Dosya güncelleniyor",
+      multi_replace_file_content: "Dosya güncelleniyor",
+      run_command: "Komut çalıştırılıyor",
+      command_execution: "Komut çalıştırılıyor",
+      file_change: "Dosya değiştirildi",
+      grep_search: "Kodda arama yapılıyor",
+      find_by_name: "Dosya aranıyor",
+      list_dir: "Klasör inceleniyor",
+      search_web: "Web araması yapılıyor",
+      web_search: "Web araması yapılıyor",
+      agent_thought: "Planlanıyor",
+      thinking: "Düşünülüyor",
+      tool_call: "Araç çalıştırılıyor",
+    };
     const rows = msg.tool_events
-      .map(
-        (t) =>
-          `<div class="tool-row"><span>⚙ <b>${escapeHtml(t.name)}</b></span><span style="color:var(--text-muted)">${escapeHtml(t.summary || "")}</span></div>`
-      )
+      .map((t, idx) => {
+        const rawName = String(t.name || "işlem");
+        const niceLabel = toolLabelMap[rawName.toLowerCase()] || rawName;
+        const isLastActive = isStreaming && idx === msg.tool_events.length - 1;
+        const badge = isLastActive ? "⏳" : `${idx + 1}.`;
+        const summary = t.summary ? `<span class="agent-step-summary">${escapeHtml(t.summary)}</span>` : "";
+        return `<div class="agent-step-item ${isLastActive ? "active" : ""}"><span class="agent-step-num">${badge}</span><span class="agent-step-label">${escapeHtml(niceLabel)}</span>${summary}</div>`;
+      })
       .join("");
+    const shouldOpen = isStreaming || msg.tool_events.length <= 6;
+    const headText = isStreaming
+      ? `⚡ Çalışıyor — ${msg.tool_events.length}. adım işleniyor...`
+      : `⚡ ${msg.tool_events.length} adım sırayla tamamlandı`;
     toolsHtml = `
-      <details class="tools-box">
-        <summary>⚡ ${msg.tool_events.length} Agent aracı çalıştırıldı</summary>
-        <div class="tool-list">${rows}</div>
+      <details class="agent-steps-box" ${shouldOpen ? "open" : ""}>
+        <summary>${headText}</summary>
+        <div class="agent-steps-list">${rows}</div>
       </details>
     `;
   }
@@ -1740,6 +1767,7 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
         project_path: state.selectedProjectPath,
         handoff_strategy: state.selectedStrategy,
         attachment_ids: attIds,
+        approval_policy: state.approvalPolicy || "auto",
       },
     });
   } catch (err) {
@@ -2680,6 +2708,50 @@ function bindEvents() {
       state.activeThread = data.thread;
     }
   };
+
+  // Approval Policy 3-option Popover (Onay iste / Benim için onayla / Tam erişim)
+  const approvalBtn = document.getElementById("btnApprovalPolicy");
+  const approvalPopover = document.getElementById("approvalPopover");
+  const approvalLabel = document.getElementById("approvalPolicyLabel");
+  const APPROVAL_LABELS = {
+    ask: "Onay iste",
+    auto: "Benim için onayla",
+    full: "Tam erişim",
+  };
+  function syncApprovalPolicyUi() {
+    const pol = APPROVAL_LABELS[state.approvalPolicy] ? state.approvalPolicy : "auto";
+    state.approvalPolicy = pol;
+    if (approvalLabel) approvalLabel.textContent = APPROVAL_LABELS[pol];
+    if (approvalBtn) {
+      approvalBtn.classList.toggle("policy-full", pol === "full");
+      approvalBtn.classList.toggle("policy-ask", pol === "ask");
+    }
+    if (approvalPopover) {
+      approvalPopover.querySelectorAll(".approval-option").forEach((opt) => {
+        opt.classList.toggle("active", opt.dataset.policy === pol);
+      });
+    }
+  }
+  syncApprovalPolicyUi();
+  if (approvalBtn && approvalPopover) {
+    approvalBtn.onclick = (e) => {
+      e.stopPropagation();
+      approvalPopover.classList.toggle("hidden");
+    };
+    approvalPopover.onclick = (e) => {
+      const opt = e.target.closest(".approval-option");
+      if (!opt) return;
+      state.approvalPolicy = opt.dataset.policy || "auto";
+      localStorage.setItem("relay_approval_policy", state.approvalPolicy);
+      syncApprovalPolicyUi();
+      approvalPopover.classList.add("hidden");
+    };
+    document.addEventListener("click", (e) => {
+      if (!approvalPopover.classList.contains("hidden") && !e.target.closest(".approval-menu-wrap")) {
+        approvalPopover.classList.add("hidden");
+      }
+    });
+  }
 
   // Textarea Enter & Auto-resize
   const promptInput = document.getElementById("promptInput");

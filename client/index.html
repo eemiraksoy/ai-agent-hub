@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261221k" />
+  <link rel="stylesheet" href="/styles.css?v=20261221l" />
 </head>
 <body>
   <div class="app-shell">
@@ -143,7 +143,7 @@
                     </button>
                   </div>
 
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;position:relative;">
                     <select id="modelSelect" class="handoff-select" title="Kullanılacak alt modeli seçin"></select>
                     <select id="effortSelect" class="handoff-select" title="Düşünme / Akıl Yürütme Seviyesi"></select>
                     <select id="handoffSelect" class="handoff-select" title="Başka bir AI'a geçtiğinizde önceki konuşmanın nasıl devredileceğini belirler">
@@ -151,6 +151,37 @@
                       <option value="smart">Geçiş: Akıllı Özet</option>
                       <option value="full">Geçiş: Tam Geçmiş</option>
                     </select>
+                    <div class="approval-menu-wrap">
+                      <button id="btnApprovalPolicy" class="handoff-select approval-trigger" type="button" title="Agent işlem onay politikası">
+                        🛡️ <span id="approvalPolicyLabel">Benim için onayla</span> ▾
+                      </button>
+                      <div id="approvalPopover" class="approval-popover hidden">
+                        <div class="approval-popover-header">
+                          <span>İşlemler nasıl onaylanmalı?</span>
+                        </div>
+                        <button type="button" class="approval-option" data-policy="ask">
+                          <div class="approval-opt-main">
+                            <div class="approval-opt-title">Onay iste</div>
+                            <div class="approval-opt-desc">Harici dosyaları düzenlemeden ve interneti kullanmadan önce her zaman sor</div>
+                          </div>
+                          <span class="approval-check">✓</span>
+                        </button>
+                        <button type="button" class="approval-option" data-policy="auto">
+                          <div class="approval-opt-main">
+                            <div class="approval-opt-title">Benim için onayla</div>
+                            <div class="approval-opt-desc">Yalnızca potansiyel olarak güvenli olmadığı algılanan işlemler için sor</div>
+                          </div>
+                          <span class="approval-check">✓</span>
+                        </button>
+                        <button type="button" class="approval-option danger" data-policy="full">
+                          <div class="approval-opt-main">
+                            <div class="approval-opt-title">Tam erişim</div>
+                            <div class="approval-opt-desc">İnternete ve bilgisayarındaki tüm dosyalara sınırsız erişim</div>
+                          </div>
+                          <span class="approval-check">✓</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
@@ -503,6 +534,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261221k"></script>
+  <script type="module" src="/app.js?v=20261221l"></script>
 </body>
 </html>

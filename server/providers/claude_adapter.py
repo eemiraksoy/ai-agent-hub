@@ -142,6 +142,7 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
         reasoning_effort: str | None = None,
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
+        approval_policy: str = "auto",
     ) -> AdapterRunResult:
         exe, backend = self.resolve_binary_with_backend()
         if not exe or backend not in ("claude", "agy_bridge"):
@@ -154,7 +155,14 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
         chosen_model = model or "claude-sonnet-5-5"
 
         if backend == "agy_bridge":
-            safe_prompt = prompt if len(prompt) <= 26000 else prompt[-26000:]
+            if len(prompt) <= 26000:
+                safe_prompt = prompt
+            else:
+                safe_prompt = (
+                    prompt[:3500]
+                    + "\n\n... [Orta kısım Windows komut satırı sınırı nedeniyle kısaltıldı] ...\n\n"
+                    + prompt[-22000:]
+                )
             cmd = [
                 exe,
                 "--output-format",
@@ -169,10 +177,12 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--add-dir", d])
             if resume_session_id:
                 cmd.extend(["--resume", resume_session_id])
-            if mode == "chat":
+            if mode == "chat" or approval_policy == "ask":
                 cmd.append("--sandbox")
-            else:
+            elif approval_policy == "full":
                 cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
+            else:
+                cmd.extend(["--mode", "auto"])
             cmd.extend(["-p", safe_prompt])
             stdin_payload = None
         else:
@@ -192,6 +202,10 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--resume", resume_session_id])
             if mode == "chat":
                 cmd.extend(["--tools", ""])
+            elif approval_policy == "ask":
+                cmd.extend(["--tools", "Read,Glob,Grep"])
+            elif approval_policy == "full":
+                cmd.append("--dangerously-skip-permissions")
             else:
                 cmd.extend(["--permission-mode", "acceptEdits"])
             stdin_payload = prompt

@@ -1,6 +1,6 @@
 {
-  "version": "1.1.10",
+  "version": "1.2.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Windows CLI 26K sınırı nedeniyle /compact talimatlarının kırpılması düzeltildi; artık doyurucu 4 başlıklı teknik devir özeti üretir ve ham ChatGPT <Cite/> etiketleri temizlenir"
+  "notes": "2 aşamalı geniş /compact teknik özeti (5 başlık), canlı sıra sıra Agent adım listesi ve ChatGPT tarzı 3 seçenekli Onay/Yetki menüsü (Onay iste / Benim için onayla / Tam erişim) eklendi"
 }
