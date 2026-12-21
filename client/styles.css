@@ -2402,6 +2402,69 @@ html, body {
   padding: 4px 8px;
 }
 
+/* Collapsible Long User & Assistant Messages */
+.msg-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.msg-collapse-chip {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 1px 7px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.msg-collapse-chip:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text-primary);
+}
+
+.msg-content.is-collapsed {
+  max-height: 6.4em;
+  overflow: hidden;
+  position: relative;
+}
+
+.msg-content.is-collapsed::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.4em;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--bg-main));
+}
+
+.msg-card.user .msg-content.is-collapsed::after {
+  background: linear-gradient(to bottom, transparent, var(--user-bubble-bg, var(--bg-surface)));
+}
+
+.msg-expand-bar {
+  margin-top: 6px;
+  width: 100%;
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--accent, #93c5fd);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  cursor: pointer;
+  text-align: center;
+  transition: background 0.12s ease;
+}
+
+.msg-expand-bar:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.1));
+}
+
 @keyframes pulse {
   0%, 100% { opacity: 0.3; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1.15); }

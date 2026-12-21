@@ -70,6 +70,9 @@ const state = {
   quotas: null,
   activePlugin: "raw", // "raw" | "markitdown" | "docling"
   pendingAttachments: [],
+  draftsByThread: {}, // threadKey ("__new__" | threadId) -> { text: string, attachments: [] }
+  collapsedMsgIds: new Set(),
+  expandedMsgIds: new Set(),
   diffOpen: false,
   overviewOpen: localStorage.getItem("relay_overview_open") === "1",
   overviewShowAllUploads: false,
@@ -828,7 +831,58 @@ async function syncLocalHistory(showToast = false) {
   if (btn) btn.textContent = "🔄 Yerel Senkronize";
 }
 
+function getCurrentDraftKey() {
+  return state.activeThread?.id || "__new__";
+}
+
+function saveCurrentThreadDraft() {
+  const key = getCurrentDraftKey();
+  const inp = document.getElementById("promptInput");
+  state.draftsByThread[key] = {
+    text: inp ? inp.value : "",
+    attachments: Array.isArray(state.pendingAttachments) ? state.pendingAttachments : [],
+  };
+}
+
+function restoreThreadDraft(threadKey) {
+  const key = threadKey || "__new__";
+  const draft = state.draftsByThread[key] || { text: "", attachments: [] };
+  state.pendingAttachments = Array.isArray(draft.attachments) ? draft.attachments : [];
+  const inp = document.getElementById("promptInput");
+  if (inp) {
+    inp.value = draft.text || "";
+    inp.style.height = "auto";
+    const nextH = Math.min(inp.scrollHeight, 200);
+    inp.style.height = nextH + "px";
+    inp.style.overflowY = inp.scrollHeight > 200 ? "auto" : "hidden";
+  }
+  renderPendingAttachments();
+}
+
+function getThreadAttachmentsRef(ownerKey) {
+  if (getCurrentDraftKey() === ownerKey) {
+    return state.pendingAttachments;
+  }
+  if (!state.draftsByThread[ownerKey]) {
+    state.draftsByThread[ownerKey] = { text: "", attachments: [] };
+  }
+  return state.draftsByThread[ownerKey].attachments;
+}
+
+function setThreadAttachments(ownerKey, list) {
+  if (getCurrentDraftKey() === ownerKey) {
+    state.pendingAttachments = list;
+    renderPendingAttachments();
+  } else {
+    if (!state.draftsByThread[ownerKey]) {
+      state.draftsByThread[ownerKey] = { text: "", attachments: [] };
+    }
+    state.draftsByThread[ownerKey].attachments = list;
+  }
+}
+
 async function selectThread(threadId) {
+  saveCurrentThreadDraft();
   const data = await apiFetch(`/api/threads/${threadId}`);
   state.activeThread = data.thread;
   state.messages = data.messages || [];
@@ -860,6 +914,7 @@ async function selectThread(threadId) {
   }
 
   document.getElementById("composerWrap").classList.remove("hidden");
+  restoreThreadDraft(threadId);
   renderSidebarList();
   renderTopbar();
   renderComposerState();
@@ -1604,15 +1659,41 @@ function renderSingleMessageHtml(msg, isStreaming) {
     }
   }
 
+  const rawText = String(msg.content || "");
+  const lineCount = rawText ? rawText.split("\n").length : 0;
+  const isCollapsible =
+    !isStreaming &&
+    Boolean(msg.id) &&
+    (isUser ? rawText.length > 260 || lineCount > 5 : rawText.length > 360 || lineCount > 6);
+  const defaultCollapsed = isUser && (rawText.length > 420 || lineCount > 7);
+  const isCollapsed =
+    isCollapsible &&
+    (state.collapsedMsgIds.has(msg.id) ||
+      (defaultCollapsed && !state.expandedMsgIds.has(msg.id)));
+
+  const headerCollapseBtn = isCollapsible
+    ? `<button class="msg-collapse-chip" data-toggle-collapse-mid="${escapeHtml(msg.id)}" title="${
+        isCollapsed ? "Mesajı aşağıya doğru aç" : "Mesajı daralt"
+      }">${isCollapsed ? "▾ Aç" : "▴ Daralt"}</button>`
+    : "";
+
+  const footerExpandBtn = isCollapsed
+    ? `<button class="msg-expand-bar" data-toggle-collapse-mid="${escapeHtml(msg.id)}">▾ Tamamını Göster (${lineCount} satır)</button>`
+    : "";
+
   return `
     ${handoffBanner}
     <article class="msg-card ${isUser ? "user" : `assistant ${escapeHtml(prov)}`}" data-msgid="${escapeHtml(msg.id || "")}">
       <div class="msg-header">
         <div class="msg-author">${authorHtml}</div>
-        <span>${formatTime(msg.created_at)}</span>
+        <div class="msg-header-right">
+          ${headerCollapseBtn}
+          <span>${formatTime(msg.created_at)}</span>
+        </div>
       </div>
       ${attHtml}
-      <div class="msg-content">${bodyHtml}</div>
+      <div class="msg-content ${isCollapsed ? "is-collapsed" : ""}">${bodyHtml}</div>
+      ${footerExpandBtn}
       ${toolsHtml}
       ${filesHtml}
       ${actionsHtml}
@@ -1636,6 +1717,7 @@ function updateStreamingMessageDom(msg) {
 // Flows: Start New Chat vs Start New Project (Agent)
 // ------------------------------------------------------------------
 function startNewChatFlow() {
+  saveCurrentThreadDraft();
   state.activeThread = null;
   state.messages = [];
   state.selectedMode = "chat";
@@ -1643,6 +1725,7 @@ function startNewChatFlow() {
   state.selectedProjectPath = null;
   closeDiffDrawer();
   document.getElementById("composerWrap").classList.remove("hidden");
+  restoreThreadDraft("__new__");
   renderSidebarList();
   renderTopbar();
   renderComposerState();
@@ -1752,46 +1835,52 @@ async function uploadSelectedFiles(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
 
-  // Show temporary uploading placeholders
+  const ownerKey = getCurrentDraftKey();
+  const activePluginAtStart = state.activePlugin;
+
+  // Show temporary uploading placeholders in the thread that initiated the upload
+  const currentList = [...getThreadAttachmentsRef(ownerKey)];
   const tempIds = files.map((f, idx) => {
     const tid = `tmp-${Date.now()}-${idx}`;
-    state.pendingAttachments.push({
+    currentList.push({
       id: tid,
       name: f.name,
-      _converting: state.activePlugin === "raw" ? "Yükleniyor" : state.activePlugin,
+      _converting: activePluginAtStart === "raw" ? "Yükleniyor" : activePluginAtStart,
     });
     return tid;
   });
-  renderPendingAttachments();
+  setThreadAttachments(ownerKey, currentList);
 
   try {
     const fd = new FormData();
-    fd.append("converter", state.activePlugin);
+    fd.append("converter", activePluginAtStart);
     for (const f of files) {
       fd.append("file", f, f.name);
     }
-    const res = await fetch(`/api/uploads?converter=${encodeURIComponent(state.activePlugin)}`, {
+    const res = await fetch(`/api/uploads?converter=${encodeURIComponent(activePluginAtStart)}`, {
       method: "POST",
       body: fd,
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Dosya yüklenemedi");
 
-    // Replace temp placeholders with real uploaded items
-    state.pendingAttachments = state.pendingAttachments.filter((x) => !tempIds.includes(x.id));
-    state.pendingAttachments.push(...(data.attachments || []));
+    // Replace temp placeholders inside the owner thread (even if user switched threads!)
+    const updatedList = getThreadAttachmentsRef(ownerKey).filter((x) => !tempIds.includes(x.id));
+    updatedList.push(...(data.attachments || []));
+    setThreadAttachments(ownerKey, updatedList);
   } catch (err) {
-    state.pendingAttachments = state.pendingAttachments.filter((x) => !tempIds.includes(x.id));
+    const cleaned = getThreadAttachmentsRef(ownerKey).filter((x) => !tempIds.includes(x.id));
+    setThreadAttachments(ownerKey, cleaned);
     alert(`Dosya yükleme hatası: ${err.message}`);
   }
-  renderPendingAttachments();
 }
 
 async function applyPluginToPendingAttachments(pluginEngine) {
   state.activePlugin = pluginEngine;
   renderPluginToolbar();
 
-  const targets = state.pendingAttachments.filter((a) => !a._converting && a.convertible);
+  const ownerKey = getCurrentDraftKey();
+  const targets = getThreadAttachmentsRef(ownerKey).filter((a) => !a._converting && a.convertible);
   if (!targets.length) return;
 
   for (const item of targets) {
@@ -1799,7 +1888,7 @@ async function applyPluginToPendingAttachments(pluginEngine) {
     if (item.converted && item.converter === pluginEngine) continue;
     item._converting = pluginEngine === "raw" ? "Ham" : pluginEngine;
   }
-  renderPendingAttachments();
+  if (getCurrentDraftKey() === ownerKey) renderPendingAttachments();
 
   for (const item of targets) {
     try {
@@ -1807,13 +1896,15 @@ async function applyPluginToPendingAttachments(pluginEngine) {
         method: "POST",
         body: { engine: pluginEngine },
       });
-      const idx = state.pendingAttachments.findIndex((x) => x.id === item.id);
-      if (idx >= 0) state.pendingAttachments[idx] = data.attachment;
+      const list = [...getThreadAttachmentsRef(ownerKey)];
+      const idx = list.findIndex((x) => x.id === item.id);
+      if (idx >= 0) list[idx] = data.attachment;
+      setThreadAttachments(ownerKey, list);
     } catch (err) {
       item._converting = null;
       item.error = err.message;
+      if (getCurrentDraftKey() === ownerKey) renderPendingAttachments();
     }
-    renderPendingAttachments();
   }
 }
 
@@ -1920,10 +2011,12 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
   }
 
   const attIds = readyAtts.map((a) => a.id);
+  const draftKeyBeforeSend = getCurrentDraftKey();
   if (!hasOverride) {
     input.value = "";
     input.style.height = "auto";
     state.pendingAttachments = [];
+    delete state.draftsByThread[draftKeyBeforeSend];
     renderPendingAttachments();
   }
 
@@ -2962,6 +3055,33 @@ function bindEvents() {
 
   // Copy code, local file links, Markdown preview & message actions inside messagesInner
   document.getElementById("messagesInner").onclick = async (e) => {
+    const collapseBtn = e.target.closest("[data-toggle-collapse-mid]");
+    if (collapseBtn) {
+      e.preventDefault();
+      const mid = collapseBtn.dataset.toggleCollapseMid;
+      const msgObj = state.messages.find((m) => m.id === mid);
+      if (msgObj) {
+        const rawText = String(msgObj.content || "");
+        const lineCount = rawText ? rawText.split("\n").length : 0;
+        const defaultCollapsed =
+          msgObj.role === "user" && (rawText.length > 420 || lineCount > 7);
+        const currentlyCollapsed =
+          state.collapsedMsgIds.has(mid) ||
+          (defaultCollapsed && !state.expandedMsgIds.has(mid));
+        if (currentlyCollapsed) {
+          state.collapsedMsgIds.delete(mid);
+          state.expandedMsgIds.add(mid);
+        } else {
+          state.expandedMsgIds.delete(mid);
+          state.collapsedMsgIds.add(mid);
+        }
+        const sc = document.getElementById("messagesScroll");
+        const prevScroll = sc ? sc.scrollTop : 0;
+        renderMessages(false);
+        if (sc) sc.scrollTop = prevScroll;
+      }
+      return;
+    }
     const uncompactBtn = e.target.closest("[data-uncompact]");
     if (uncompactBtn && state.activeThread) {
       e.preventDefault();

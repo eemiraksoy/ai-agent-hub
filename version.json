@@ -1,6 +1,6 @@
 {
-  "version": "1.2.1",
+  "version": "1.2.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Sağda açılır kapanır Genel Bakış (Overview) paneli eklendi: dosyalar, eklentiler, agent adımları, oluşturulan dosyalar ve yüklenenler tek bakışta"
+  "notes": "Sohbet bazlı taslak & dönüştürülen dosya izolasyonu (diğer sohbetlerde serbestçe mesajlaşma) ve uzun kullanıcı mesajları + AI cevapları için açılır kapanır görünüm eklendi"
 }
