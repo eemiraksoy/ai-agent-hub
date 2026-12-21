@@ -146,6 +146,178 @@ function splitTableRow(line) {
   return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
 }
 
+const SVG_ATTR_MAP = {
+  strokeWidth: "stroke-width",
+  strokeLinecap: "stroke-linecap",
+  strokeLinejoin: "stroke-linejoin",
+  strokeDasharray: "stroke-dasharray",
+  strokeDashoffset: "stroke-dashoffset",
+  strokeOpacity: "stroke-opacity",
+  strokeMiterlimit: "stroke-miterlimit",
+  fillOpacity: "fill-opacity",
+  fillRule: "fill-rule",
+  clipRule: "clip-rule",
+  clipPath: "clip-path",
+  fontSize: "font-size",
+  fontWeight: "font-weight",
+  fontFamily: "font-family",
+  fontStyle: "font-style",
+  textAnchor: "text-anchor",
+  dominantBaseline: "dominant-baseline",
+  alignmentBaseline: "alignment-baseline",
+  letterSpacing: "letter-spacing",
+  markerEnd: "marker-end",
+  markerStart: "marker-start",
+  markerMid: "marker-mid",
+  stopColor: "stop-color",
+  stopOpacity: "stop-opacity",
+  className: "class",
+};
+
+function _evalSafeSvgExpr(expr, scope) {
+  const clean = String(expr || "").trim();
+  if (!clean || /\b(window|document|globalThis|Function|eval|fetch|XMLHttpRequest|constructor|__proto__|prototype|import)\b/.test(clean)) {
+    return "";
+  }
+  try {
+    const keys = Object.keys(scope);
+    const vals = keys.map((k) => scope[k]);
+    const fn = new Function(...keys, `"use strict"; return (${clean});`);
+    const out = fn(...vals);
+    return out === undefined || out === null ? "" : out;
+  } catch {
+    return "";
+  }
+}
+
+function _expandSvgSvelteEach(svgMarkup) {
+  let out = svgMarkup;
+  let guard = 0;
+  while (/\{#each\s+/.test(out) && guard++ < 12) {
+    out = out.replace(
+      /\{#each\s+([\s\S]*?)\s+as\s+([a-zA-Z_$][\w$]*)(?:\s*,\s*([a-zA-Z_$][\w$]*))?\s*\}([\s\S]*?)\{\/each\}/g,
+      (_m, arrExpr, itemVar, idxVar, body) => {
+        const arr = _evalSafeSvgExpr(arrExpr, {});
+        if (!Array.isArray(arr) || arr.length > 200) return "";
+        return arr
+          .map((item, idx) => {
+            const scope = { [itemVar]: item };
+            if (idxVar) scope[idxVar] = idx;
+            let chunk = body;
+            // Attribute expressions: attr={expr}
+            chunk = chunk.replace(
+              /([a-zA-Z_:][\w:.-]*)=\{([^{}]+)\}/g,
+              (_am, attr, ex) => {
+                const val = _evalSafeSvgExpr(ex, scope);
+                return `${attr}="${escapeHtml(String(val))}"`;
+              }
+            );
+            // Text node expressions: {expr}
+            chunk = chunk.replace(/\{([^{}]+)\}/g, (_tm, ex) => {
+              const val = _evalSafeSvgExpr(ex, scope);
+              return escapeHtml(String(val));
+            });
+            return chunk;
+          })
+          .join("\n");
+      }
+    );
+  }
+  return out;
+}
+
+function sanitizeAndNormalizeSvg(rawSvg) {
+  let svg = _expandSvgSvelteEach(String(rawSvg || ""));
+  // Strip any unsafe tags or handlers
+  svg = svg
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript\s*:/gi, "");
+  // Convert JSX camelCase SVG attributes to standard kebab-case
+  for (const [jsxKey, svgKey] of Object.entries(SVG_ATTR_MAP)) {
+    svg = svg.replace(new RegExp(`\\b${jsxKey}=`, "g"), `${svgKey}=`);
+  }
+  // Convert simple numeric/string JSX braces attr={12} or attr={"x"} -> attr="12"
+  svg = svg.replace(/([a-zA-Z_:][\w:.-]*)=\{\s*("([^"]*)"|'([^']*)'|([+-]?\d+(?:\.\d+)?))\s*\}/g, (_m, a, _all, dq, sq, num) => {
+    const v = dq ?? sq ?? num ?? "";
+    return `${a}="${escapeHtml(String(v))}"`;
+  });
+  return svg.trim();
+}
+
+function renderInlineSvgWidget(rawBlock) {
+  const svgs = [];
+  const withoutSvgs = String(rawBlock || "").replace(/<svg\b[\s\S]*?<\/svg>/gi, (m) => {
+    svgs.push(sanitizeAndNormalizeSvg(m));
+    return "";
+  });
+  if (!svgs.length) return null;
+
+  // Extract optional <text ...>...</text> captions that lived outside <svg> inside <box>
+  const captions = [];
+  withoutSvgs.replace(/<text\b[^>]*>([\s\S]*?)<\/text>/gi, (_m, inner) => {
+    const clean = inner.replace(/<[^>]+>/g, "").trim();
+    if (clean) captions.push(clean);
+    return "";
+  });
+
+  const capHtml = captions.length
+    ? `<div class="svg-diagram-caption">${captions.map((c) => escapeHtml(c)).join(" • ")}</div>`
+    : "";
+  return `<div class="svg-diagram-wrap">${capHtml}${svgs.join("")}</div>`;
+}
+
+function replaceOuterTagBlocks(input, tagName, replacer) {
+  const openRe = new RegExp(`<${tagName}\\b[^>]*>`, "gi");
+  const closeTag = `</${tagName}>`;
+  const closeLen = closeTag.length;
+  let result = "";
+  let cursor = 0;
+
+  while (cursor < input.length) {
+    openRe.lastIndex = cursor;
+    const m = openRe.exec(input);
+    if (!m) {
+      result += input.slice(cursor);
+      break;
+    }
+    const start = m.index;
+    result += input.slice(cursor, start);
+
+    // Find matching closing tag accounting for nesting
+    let depth = 1;
+    let scan = start + m[0].length;
+    const tagRe = new RegExp(`<(\/?)${tagName}\\b[^>]*>`, "gi");
+    tagRe.lastIndex = scan;
+    let endIdx = -1;
+    while (depth > 0) {
+      const tm = tagRe.exec(input);
+      if (!tm) break;
+      if (tm[1] === "/") {
+        depth--;
+        if (depth === 0) {
+          endIdx = tm.index + tm[0].length;
+        }
+      } else if (!tm[0].endsWith("/>")) {
+        depth++;
+      }
+    }
+    if (endIdx === -1) {
+      // Unclosed tag: leave untouched
+      result += input.slice(start, start + m[0].length);
+      cursor = start + m[0].length;
+    } else {
+      const fullBlock = input.slice(start, endIdx);
+      const replaced = replacer(fullBlock);
+      result += replaced !== null ? replaced : fullBlock;
+      cursor = endIdx;
+    }
+  }
+  return result;
+}
+
 function renderMarkdown(raw) {
   if (!raw) return "";
   const placeholders = [];
@@ -157,11 +329,15 @@ function renderMarkdown(raw) {
 
   let text = String(raw).replace(/\r\n/g, "\n");
 
-  // 1. Protect fenced code blocks first (and Mermaid diagrams)
+  // 1. Protect fenced code blocks first (and Mermaid / SVG diagrams)
   text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
     const lowLang = String(lang || "").trim().toLowerCase();
     if (lowLang === "mermaid") {
       return hold(`<div class="mermaid-wrap"><div class="mermaid">${escapeHtml(code.trim())}</div></div>`);
+    }
+    if (lowLang === "svg" && /<svg\b/i.test(code)) {
+      const rendered = renderInlineSvgWidget(code);
+      if (rendered) return hold(rendered);
     }
     const cleanLang = escapeHtml(lang || "kod");
     const escapedCode = escapeHtml(code.replace(/\n$/, ""));
@@ -172,6 +348,20 @@ function renderMarkdown(raw) {
         `<pre><code>${escapedCode}</code></pre></div>`
     );
   });
+
+  // 1.5. Render ChatGPT inline <box>...<svg>...</svg></box> and standalone <svg>...</svg> diagrams
+  if (/<svg\b/i.test(text)) {
+    if (/<box\b/i.test(text)) {
+      text = replaceOuterTagBlocks(text, "box", (block) => {
+        const rendered = renderInlineSvgWidget(block);
+        return rendered ? `\n${hold(rendered)}\n` : null;
+      });
+    }
+    text = text.replace(/<svg\b[\s\S]*?<\/svg>/gi, (m) => {
+      const rendered = renderInlineSvgWidget(m);
+      return rendered ? `\n${hold(rendered)}\n` : m;
+    });
+  }
 
   // 2. Protect inline code spans
   text = text.replace(/`([^`\n]+)`/g, (_m, code) =>

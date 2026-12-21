@@ -1,6 +1,6 @@
 {
-  "version": "1.1.8",
+  "version": "1.1.9",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "/compact motoru son mesaj öncelikli (55K karakter güncel bağlam + orta örnekleme) olacak şekilde düzeltildi ve sıkıştırma kartına ↩️ Geri Al butonu eklendi"
+  "notes": "ChatGPT satır içi <box>/<svg> (JSX ve Svelte #each) devre/blok diyagramları sohbet içinde gerçek vektör görsel olarak çiziliyor"
 }
