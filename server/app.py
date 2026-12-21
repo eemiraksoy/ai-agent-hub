@@ -21,7 +21,7 @@ from server.providers.base import BaseCLIAdapter
 from server.providers.claude_adapter import ClaudeCLIAdapter
 from server.providers.codex_adapter import CodexCLIAdapter
 from server.providers.gemini_adapter import GeminiCLIAdapter
-from server.services.archive_importer import import_web_archive_bytes
+from server.services.archive_importer import import_web_archive_files
 from server.services.attachment_service import (
     AttachmentService,
     build_attachment_prompt_block,
@@ -751,13 +751,19 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
 
     async def api_import_archive(request: web.Request) -> web.Response:
         reader = await request.multipart()
-        field = await reader.next()
-        if field is None:
+        files: list[tuple[str, bytes]] = []
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            filename = getattr(field, "filename", None) or "conversations.json"
+            raw_bytes = await field.read(decode=False)
+            if raw_bytes:
+                files.append((filename, raw_bytes))
+        if not files:
             return web.json_response({"error": "Dosya seçilmedi."}, status=400)
-        filename = getattr(field, "filename", None) or "conversations.json"
-        raw_bytes = await field.read(decode=False)
         try:
-            stats = import_web_archive_bytes(filename, raw_bytes, hub.db)
+            stats = import_web_archive_files(files, hub.db)
         except Exception as exc:
             return web.json_response(
                 {"error": f"Yedek dosyası ayrıştırılamadı: {exc}"}, status=400

@@ -22,8 +22,32 @@ def _to_ms(val: Any) -> int:
         return int(datetime.now().timestamp() * 1000)
 
 
-def parse_chatgpt_conversations_json(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def parse_chatgpt_conversations_json(
+    items: list[dict[str, Any]],
+    project_labels: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """ChatGPT Veri Dışa Aktarımı (`conversations.json`) ağacını düz mesaj dizisine çevirir."""
+    # 1. Pass: Group ChatGPT Projects (`g-p-...` in conversation_template_id / gizmo_id)
+    gid_best_title: dict[str, tuple[int, str]] = {}
+    for conv in items:
+        if not isinstance(conv, dict) or "mapping" not in conv:
+            continue
+        gid = str(conv.get("conversation_template_id") or conv.get("gizmo_id") or "").strip()
+        if gid.startswith("g-p-"):
+            t = str(conv.get("title") or "").strip()
+            ts = _to_ms(conv.get("update_time") or conv.get("create_time"))
+            prev = gid_best_title.get(gid)
+            if t and (prev is None or ts > prev[0]):
+                gid_best_title[gid] = (ts, t)
+
+    resolved_labels = dict(project_labels or {})
+    for gid, (_, sample_title) in gid_best_title.items():
+        if gid not in resolved_labels:
+            short = sample_title[:36].strip()
+            if len(sample_title) > 36:
+                short += "…"
+            resolved_labels[gid] = f"ChatGPT Projesi — {short}"
+
     parsed_threads: list[dict[str, Any]] = []
     for conv in items:
         if not isinstance(conv, dict) or "mapping" not in conv:
@@ -36,6 +60,10 @@ def parse_chatgpt_conversations_json(items: list[dict[str, Any]]) -> list[dict[s
         title = str(conv.get("title") or "ChatGPT Sohbeti").strip() or "ChatGPT Sohbeti"
         created_ms = _to_ms(conv.get("create_time"))
         updated_ms = _to_ms(conv.get("update_time") or conv.get("create_time"))
+        gid = str(conv.get("conversation_template_id") or conv.get("gizmo_id") or "").strip()
+        project_source = f"chatgpt-project:{gid}" if gid.startswith("g-p-") else None
+        project_name = resolved_labels.get(gid) if project_source else None
+        pinned = bool(conv.get("pinned_time"))
 
         # Traverse from current_node backwards via parent links
         curr = conv.get("current_node")
@@ -83,7 +111,9 @@ def parse_chatgpt_conversations_json(items: list[dict[str, Any]]) -> list[dict[s
                     "external_id": f"web-chatgpt:{conv_id or title[:40]}",
                     "provider": "codex",
                     "title": title,
-                    "project_name": None,
+                    "project_name": project_name,
+                    "project_source": project_source,
+                    "pinned": pinned,
                     "created_at": created_ms,
                     "updated_at": updated_ms,
                     "messages": messages,
@@ -201,70 +231,131 @@ def parse_gemini_takeout_json(items: list[dict[str, Any]]) -> list[dict[str, Any
     return parsed_threads
 
 
-def import_web_archive_bytes(filename: str, raw_bytes: bytes, db: HubDatabase) -> dict[str, int]:
+def import_web_archive_files(
+    files: list[tuple[str, bytes]],
+    db: HubDatabase,
+    project_labels: dict[str, str] | None = None,
+) -> dict[str, int]:
     """
-    ChatGPT veya Claude.ai `.zip` ya da `conversations.json` yedeğini okuyup
-    projeleri ve tüm sohbetleri birleşik veritabanına aktarır.
+    Bir veya birden fazla ChatGPT / Claude.ai / Gemini `.zip` ya da `.json` yedeğini
+    okuyup projeleri otomatik gruplar ve tüm sohbetleri birleşik veritabanına aktarır.
     """
     json_payloads: dict[str, Any] = {}
 
-    if filename.lower().endswith(".zip") or raw_bytes[:4] == b"PK\x03\x04":
-        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-            for name in zf.namelist():
-                base = name.rsplit("/", 1)[-1].lower()
-                if (
-                    base in ("conversations.json", "projects.json", "myactivity.json")
-                    or base.startswith("conversations-")
-                ):
-                    try:
-                        json_payloads[name] = json.loads(zf.read(name).decode("utf-8", errors="replace"))
-                    except Exception:
-                        continue
-    else:
-        data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
-        json_payloads[filename or "conversations.json"] = data
+    for idx, (filename, raw_bytes) in enumerate(files):
+        if not raw_bytes:
+            continue
+        if filename.lower().endswith(".zip") or raw_bytes[:4] == b"PK\x03\x04":
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                for name in zf.namelist():
+                    base = name.rsplit("/", 1)[-1].lower()
+                    if (
+                        base in ("conversations.json", "projects.json", "myactivity.json")
+                        or base.startswith("conversations-")
+                    ):
+                        try:
+                            json_payloads[f"{idx}:{name}"] = json.loads(
+                                zf.read(name).decode("utf-8", errors="replace")
+                            )
+                        except Exception:
+                            continue
+        else:
+            data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+            json_payloads[f"{idx}:{filename or 'conversations.json'}"] = data
 
     projects_list: list[dict[str, Any]] = []
     for k, val in json_payloads.items():
         if k.lower().endswith("projects.json") and isinstance(val, list):
             projects_list.extend(x for x in val if isinstance(x, dict))
 
+    projects_created = 0
     for p in projects_list:
         pname = str(p.get("name") or "").strip()
         if pname:
+            if not db.get_project_by_name_or_path(name=pname):
+                projects_created += 1
             db.upsert_project(name=pname, path=None, source="claude-web")
 
+    # Merge all ChatGPT conversation lists first so projects spanning across
+    # conversations-000.json..004.json resolve to the exact same folder label.
+    chatgpt_items: list[dict[str, Any]] = []
     extracted_threads: list[dict[str, Any]] = []
     for k, val in json_payloads.items():
         if k.lower().endswith("projects.json") or not isinstance(val, list) or not val:
             continue
         sample = val[0] if isinstance(val[0], dict) else {}
         if "mapping" in sample:
-            extracted_threads.extend(parse_chatgpt_conversations_json(val))
+            chatgpt_items.extend(x for x in val if isinstance(x, dict))
         elif "chat_messages" in sample:
             extracted_threads.extend(parse_claude_web_export(val, projects_list))
         elif "header" in sample and "title" in sample:
             extracted_threads.extend(parse_gemini_takeout_json(val))
 
+    if chatgpt_items:
+        extracted_threads.extend(
+            parse_chatgpt_conversations_json(chatgpt_items, project_labels=project_labels)
+        )
+
     imported = 0
     skipped = 0
+    updated_projects = 0
+    seen_project_sources: dict[str, str] = {}
+
     for item in extracted_threads:
-        if db.get_thread_by_external_id(item["external_id"]):
+        resolved_project_name: str | None = item.get("project_name")
+        project_source: str | None = item.get("project_source")
+
+        if project_source:
+            if project_source in seen_project_sources:
+                resolved_project_name = seen_project_sources[project_source]
+            else:
+                existing_proj = db.get_project_by_source(project_source)
+                if existing_proj:
+                    resolved_project_name = existing_proj.name
+                elif resolved_project_name:
+                    existing_by_name = db.get_project_by_name_or_path(name=resolved_project_name)
+                    if existing_by_name:
+                        resolved_project_name = existing_by_name.name
+                    else:
+                        db.upsert_project(
+                            name=resolved_project_name,
+                            path=None,
+                            source=project_source,
+                        )
+                        projects_created += 1
+                if resolved_project_name:
+                    seen_project_sources[project_source] = resolved_project_name
+        elif resolved_project_name:
+            if not db.get_project_by_name_or_path(name=resolved_project_name):
+                db.upsert_project(name=resolved_project_name, path=None, source="web-export")
+                projects_created += 1
+
+        existing_thread = db.get_thread_by_external_id(item["external_id"])
+        if existing_thread:
+            updates: dict[str, Any] = {}
+            if not existing_thread.project_name and resolved_project_name:
+                updates["project_name"] = resolved_project_name
+                updated_projects += 1
+            if item.get("pinned") and not existing_thread.pinned:
+                updates["pinned"] = 1
+            if updates:
+                db.update_thread(existing_thread.id, **updates)
             skipped += 1
             continue
-        if item.get("project_name"):
-            db.upsert_project(name=item["project_name"], path=None, source="web-export")
+
         thread = db.create_thread(
             title=item["title"],
             mode="chat",
             project_path=None,
-            project_name=item.get("project_name"),
+            project_name=resolved_project_name,
             active_provider=item["provider"],
             handoff_strategy="auto",
             source_external_id=item["external_id"],
             created_at=item["created_at"],
             updated_at=item["updated_at"],
         )
+        if item.get("pinned"):
+            db.update_thread(thread.id, pinned=1)
         for m in item["messages"]:
             db.add_message(
                 thread_id=thread.id,
@@ -279,5 +370,11 @@ def import_web_archive_bytes(filename: str, raw_bytes: bytes, db: HubDatabase) -
     return {
         "imported": imported,
         "skipped": skipped,
-        "projects_imported": len(projects_list),
+        "projects_imported": projects_created,
+        "updated_projects": updated_projects,
     }
+
+
+def import_web_archive_bytes(filename: str, raw_bytes: bytes, db: HubDatabase) -> dict[str, int]:
+    """Tek dosya için geriye dönük uyumlu sarmalayıcı."""
+    return import_web_archive_files([(filename, raw_bytes)], db)

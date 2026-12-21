@@ -2208,22 +2208,29 @@ function bindEvents() {
   document.getElementById("btnUploadArchive").onclick = async () => {
     const fileInp = document.getElementById("archiveFileInput");
     const statusEl = document.getElementById("webImportStatus");
-    if (!fileInp.files || !fileInp.files[0]) {
-      statusEl.textContent = "Lütfen bir .zip veya conversations.json dosyası seçin.";
+    if (!fileInp.files || !fileInp.files.length) {
+      statusEl.textContent = "Lütfen bir veya birden fazla .zip / .json dosyası seçin.";
       return;
     }
     const fd = new FormData();
-    fd.append("file", fileInp.files[0]);
-    statusEl.textContent = "Yedek dosyası ayrıştırılıyor...";
+    for (const f of fileInp.files) {
+      fd.append("files", f);
+    }
+    statusEl.textContent = `${fileInp.files.length} dosya ayrıştırılıyor ve projeler gruplanıyor...`;
     try {
       const res = await fetch("/api/import-archive", { method: "POST", body: fd });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Yükleme başarısız");
-      statusEl.textContent = `✓ ${data.stats.imported} sohbet başarıyla eklendi (${data.stats.skipped} zaten mevcuttu).`;
+      const st = data.stats || {};
+      const parts = [`✓ ${st.imported || 0} yeni sohbet eklendi`];
+      if (st.projects_imported) parts.push(`${st.projects_imported} proje klasörü oluşturuldu`);
+      if (st.updated_projects) parts.push(`${st.updated_projects} mevcut sohbet projesine taşındı`);
+      if (st.skipped) parts.push(`${st.skipped} zaten mevcuttu`);
+      statusEl.textContent = parts.join(" • ") + ".";
       await loadThreads();
       setTimeout(() => {
         document.getElementById("webImportModal").classList.add("hidden");
-      }, 1200);
+      }, 1800);
     } catch (err) {
       statusEl.textContent = `Hata: ${err.message}`;
     }

@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261221e" />
+  <link rel="stylesheet" href="/styles.css?v=20261221f" />
 </head>
 <body>
   <div class="app-shell">
@@ -377,12 +377,12 @@
         <div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">
           Tarayıcıda (<b>chatgpt.com</b> veya <b>claude.ai</b>) yaptığınız bulut sohbetlerini ve projeleri de tek seferde buraya getirebilirsiniz:
           <ul style="margin:6px 0 10px;padding-left:20px;">
-            <li><b>ChatGPT:</b> chatgpt.com → Ayarlar → Veri Kontrolleri → Verileri Dışa Aktar (<code>.zip</code> veya <code>conversations.json</code>)</li>
+            <li><b>ChatGPT:</b> chatgpt.com → Ayarlar → Veri Kontrolleri → Verileri Dışa Aktar (<code>.zip</code> veya birden fazla <code>conversations-000.json</code>… dosyasını <b>çoklu seçerek</b> yükleyin; projeler otomatik gruplanır)</li>
             <li><b>Google Gemini:</b> takeout.google.com → Gemini Uygulamaları Etkinliği → JSON formatında indir (<code>.zip</code> veya <code>MyActivity.json</code>)</li>
             <li><b>Claude.ai:</b> Ayarlar → Hesap → Verileri Dışa Aktar (<code>.zip</code> veya <code>conversations.json</code>)</li>
           </ul>
         </div>
-        <input id="archiveFileInput" type="file" accept=".zip,.json" class="search-input" />
+        <input id="archiveFileInput" type="file" accept=".zip,.json" multiple class="search-input" />
         <div id="webImportStatus" style="font-size:12.5px;color:#93c5fd;"></div>
       </div>
       <div class="modal-footer">
@@ -503,6 +503,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261221e"></script>
+  <script type="module" src="/app.js?v=20261221f"></script>
 </body>
 </html>

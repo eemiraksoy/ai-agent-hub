@@ -441,6 +441,57 @@ class TestHttpAndWebSocketServer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((uroot / "data" / "ai_hub.sqlite").read_text(encoding="utf-8"), "USER_DB_SAFE")
                 self.assertTrue((uroot / "client" / "test.js").is_file())
 
+    def test_web_archive_multifile_chatgpt_projects(self) -> None:
+        from server.services.archive_importer import import_web_archive_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = HubDatabase(Path(tmp) / "multi.sqlite")
+            conv1 = [{
+                "id": "c-p1-a",
+                "title": "Sistem Teorisi",
+                "conversation_template_id": "g-p-abc123",
+                "create_time": 1700000100,
+                "update_time": 1700000200,
+                "pinned_time": 1700000300,
+                "current_node": "n1",
+                "mapping": {"n1": {"parent": None, "message": {"author": {"role": "user"}, "content": {"parts": ["Merhaba"]}}}},
+            }]
+            conv2 = [{
+                "id": "c-p1-b",
+                "title": "Olasılık Kuramı",
+                "conversation_template_id": "g-p-abc123",
+                "create_time": 1700000010,
+                "update_time": 1700000050,
+                "current_node": "n1",
+                "mapping": {"n1": {"parent": None, "message": {"author": {"role": "user"}, "content": {"parts": ["Soru 2"]}}}},
+            }]
+            stats = import_web_archive_files(
+                [
+                    ("conversations-000.json", json.dumps(conv1).encode("utf-8")),
+                    ("conversations-001.json", json.dumps(conv2).encode("utf-8")),
+                ],
+                db,
+            )
+            self.assertEqual(stats["imported"], 2)
+            self.assertEqual(stats["projects_imported"], 1)
+            projects = db.list_projects()
+            self.assertEqual(len(projects), 1)
+            self.assertEqual(projects[0].source, "chatgpt-project:g-p-abc123")
+            threads = db.list_threads()
+            self.assertTrue(all(t.project_name == projects[0].name for t in threads))
+            pinned_map = {t.title: t.pinned for t in threads}
+            self.assertTrue(pinned_map["Sistem Teorisi"])
+
+            # Rename project and verify threads follow + re-import keeps renamed project
+            db.update_project(projects[0].id, name="Yüksek Lisans Dersleri")
+            threads_after = db.list_threads()
+            self.assertTrue(all(t.project_name == "Yüksek Lisans Dersleri" for t in threads_after))
+            stats2 = import_web_archive_files(
+                [("conversations-000.json", json.dumps(conv1).encode("utf-8"))], db
+            )
+            self.assertEqual(stats2["imported"], 0)
+            self.assertEqual(len(db.list_projects()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

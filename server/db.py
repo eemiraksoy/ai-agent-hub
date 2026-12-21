@@ -269,6 +269,27 @@ class HubDatabase:
                 created_at=row["created_at"],
             )
 
+    def get_project_by_source(self, source: str) -> Project | None:
+        if not source or not source.strip():
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM projects WHERE source = ?",
+                (source.strip(),),
+            ).fetchone()
+            if not row:
+                return None
+            return Project(
+                id=row["id"],
+                name=row["name"],
+                path=row["path"],
+                source=row["source"],
+                custom_instructions=row["custom_instructions"]
+                if "custom_instructions" in row.keys()
+                else None,
+                created_at=row["created_at"],
+            )
+
     def update_project(self, project_id: str, **fields: Any) -> Project | None:
         allowed = {"name", "path", "custom_instructions"}
         updates = {k: v for k, v in fields.items() if k in allowed}
@@ -277,7 +298,13 @@ class HubDatabase:
         set_clause = ", ".join(f"{k} = ?" for k in updates)
         params = list(updates.values()) + [project_id]
         with self._connect() as conn:
+            old = conn.execute("SELECT name FROM projects WHERE id = ?", (project_id,)).fetchone()
             conn.execute(f"UPDATE projects SET {set_clause} WHERE id = ?", params)
+            if old and "name" in updates and updates["name"] and updates["name"] != old["name"]:
+                conn.execute(
+                    "UPDATE threads SET project_name = ? WHERE LOWER(project_name) = LOWER(?)",
+                    (updates["name"], old["name"]),
+                )
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             if not row:
                 return None
