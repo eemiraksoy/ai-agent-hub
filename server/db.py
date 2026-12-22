@@ -121,6 +121,29 @@ class HubDatabase:
                     key TEXT PRIMARY KEY,
                     value_json TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS autopilot_plans (
+                    id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                    goal TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'awaiting_approval',
+                    provider_order_json TEXT NOT NULL,
+                    quota_threshold INTEGER NOT NULL DEFAULT 10,
+                    quota_policy TEXT NOT NULL DEFAULT 'handoff',
+                    enable_cross_review INTEGER NOT NULL DEFAULT 1,
+                    approval_policy TEXT NOT NULL DEFAULT 'auto',
+                    phases_json TEXT NOT NULL,
+                    current_phase_idx INTEGER NOT NULL DEFAULT 0,
+                    status_note TEXT,
+                    wait_until_iso TEXT,
+                    rework_count INTEGER NOT NULL DEFAULT 0,
+                    summary_json TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_autopilot_plans_thread
+                    ON autopilot_plans(thread_id, updated_at DESC);
                 """
             )
             cols = {
@@ -716,3 +739,147 @@ class HubDatabase:
                 "DELETE FROM provider_sessions WHERE thread_id = ?",
                 (thread_id,),
             )
+
+    # ------------------------------------------------------------------
+    # Autopilot Plans (Planla ve Faz Faz Yürüt — persistent across restarts)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_autopilot_plan(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "thread_id": row["thread_id"],
+            "goal": row["goal"],
+            "status": row["status"],
+            "provider_order": json.loads(row["provider_order_json"] or "[]"),
+            "quota_threshold": int(row["quota_threshold"] if row["quota_threshold"] is not None else 10),
+            "quota_policy": row["quota_policy"] or "handoff",
+            "enable_cross_review": bool(row["enable_cross_review"]),
+            "approval_policy": row["approval_policy"] or "auto",
+            "phases": json.loads(row["phases_json"] or "[]"),
+            "current_phase_idx": int(row["current_phase_idx"] or 0),
+            "status_note": row["status_note"] or "",
+            "wait_until_iso": row["wait_until_iso"],
+            "rework_count": int(row["rework_count"] or 0),
+            "summary": json.loads(row["summary_json"]) if row["summary_json"] else None,
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+
+    def create_autopilot_plan(
+        self,
+        thread_id: str,
+        goal: str,
+        provider_order: list[str],
+        phases: list[dict[str, Any]],
+        quota_threshold: int = 10,
+        quota_policy: str = "handoff",
+        enable_cross_review: bool = True,
+        approval_policy: str = "auto",
+        status: str = "awaiting_approval",
+        status_note: str = "",
+    ) -> dict[str, Any]:
+        plan_id = str(uuid.uuid4())
+        now = _now_ms()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO autopilot_plans (
+                    id, thread_id, goal, status, provider_order_json,
+                    quota_threshold, quota_policy, enable_cross_review,
+                    approval_policy, phases_json, current_phase_idx,
+                    status_note, wait_until_iso, rework_count, summary_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 0, NULL, ?, ?)
+                """,
+                (
+                    plan_id,
+                    thread_id,
+                    goal,
+                    status,
+                    json.dumps(provider_order, ensure_ascii=False),
+                    int(quota_threshold),
+                    quota_policy,
+                    1 if enable_cross_review else 0,
+                    approval_policy,
+                    json.dumps(phases, ensure_ascii=False),
+                    status_note,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM autopilot_plans WHERE id = ?", (plan_id,)
+            ).fetchone()
+            assert row is not None
+            return self._row_to_autopilot_plan(row)
+
+    def get_autopilot_plan(self, plan_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM autopilot_plans WHERE id = ?", (plan_id,)
+            ).fetchone()
+            return self._row_to_autopilot_plan(row) if row else None
+
+    def get_latest_autopilot_plan(self, thread_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM autopilot_plans
+                WHERE thread_id = ?
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (thread_id,),
+            ).fetchone()
+            return self._row_to_autopilot_plan(row) if row else None
+
+    def update_autopilot_plan(
+        self, plan_id: str, **fields: Any
+    ) -> dict[str, Any] | None:
+        mapping = {
+            "goal": "goal",
+            "status": "status",
+            "provider_order": "provider_order_json",
+            "quota_threshold": "quota_threshold",
+            "quota_policy": "quota_policy",
+            "enable_cross_review": "enable_cross_review",
+            "approval_policy": "approval_policy",
+            "phases": "phases_json",
+            "current_phase_idx": "current_phase_idx",
+            "status_note": "status_note",
+            "wait_until_iso": "wait_until_iso",
+            "rework_count": "rework_count",
+            "summary": "summary_json",
+        }
+        cols: list[str] = []
+        vals: list[Any] = []
+        for k, v in fields.items():
+            col = mapping.get(k)
+            if not col:
+                continue
+            if col.endswith("_json"):
+                vals.append(json.dumps(v, ensure_ascii=False) if v is not None else None)
+            elif col == "enable_cross_review":
+                vals.append(1 if v else 0)
+            else:
+                vals.append(v)
+            cols.append(f"{col} = ?")
+        if not cols:
+            return self.get_autopilot_plan(plan_id)
+        cols.append("updated_at = ?")
+        vals.append(_now_ms())
+        vals.append(plan_id)
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE autopilot_plans SET {', '.join(cols)} WHERE id = ?",
+                tuple(vals),
+            )
+            row = conn.execute(
+                "SELECT * FROM autopilot_plans WHERE id = ?", (plan_id,)
+            ).fetchone()
+            return self._row_to_autopilot_plan(row) if row else None
+
+    def delete_autopilot_plan(self, plan_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM autopilot_plans WHERE id = ?", (plan_id,))
+            return cur.rowcount > 0

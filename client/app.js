@@ -87,6 +87,14 @@ const state = {
   overviewShowAllUploads: false,
   overviewShowAllSteps: false,
   folderBrowserCurrent: "",
+  autopilotMode: false,
+  autopilotOrder: JSON.parse(localStorage.getItem("relay_autopilot_order") || '["codex","gemini","claude"]'),
+  autopilotQuotaThreshold: Number(localStorage.getItem("relay_autopilot_quota_pct") || 10),
+  autopilotQuotaPolicy: localStorage.getItem("relay_autopilot_quota_policy") || "handoff",
+  autopilotCrossReview: localStorage.getItem("relay_autopilot_cross_review") !== "0",
+  autopilotPlan: null,
+  autopilotCollapsed: false,
+  autopilotPlanning: false,
   ws: null,
 };
 
@@ -729,6 +737,47 @@ function handleWsEvent(ev) {
     showReplyNotification(ev);
     renderSidebarList();
     updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "autopilot_plan_updated") {
+    if (ev.plan && state.activeThread && ev.plan.thread_id === state.activeThread.id) {
+      state.autopilotPlan = ev.plan;
+      renderAutopilotPlanCard();
+      loadQuotas(false);
+    }
+    return;
+  }
+
+  if (ev.type === "autopilot_waiting_quota") {
+    if (ev.plan && state.activeThread && ev.plan.thread_id === state.activeThread.id) {
+      state.autopilotPlan = ev.plan;
+      renderAutopilotPlanCard();
+      loadQuotas(true);
+    }
+    showAutopilotNotification(
+      "⏳ Relay Otopilot • Kota Bekleniyor",
+      ev.plan?.status_note || "5 saatlik kota eşiğine ulaşıldı, yenilenmesi bekleniyor.",
+      ev.plan?.thread_id
+    );
+    return;
+  }
+
+  if (ev.type === "autopilot_completed") {
+    if (ev.plan && state.activeThread && ev.plan.thread_id === state.activeThread.id) {
+      state.autopilotPlan = ev.plan;
+      if (ev.system_message && !state.messages.find((m) => m.id === ev.system_message.id)) {
+        state.messages.push(ev.system_message);
+        renderMessages(true);
+      }
+      renderAutopilotPlanCard();
+      loadQuotas(true);
+    }
+    showAutopilotNotification(
+      "✅ Relay Otopilot • Plan Tamamlandı",
+      ev.plan?.goal ? String(ev.plan.goal).slice(0, 110) : "Tüm fazlar başarıyla tamamlandı.",
+      ev.plan?.thread_id
+    );
   }
 }
 
@@ -1146,6 +1195,7 @@ async function selectThread(threadId) {
   } else {
     closeDiffDrawer();
   }
+  loadThreadAutopilotPlan(threadId);
 }
 
 // ------------------------------------------------------------------
@@ -1797,6 +1847,13 @@ function renderSingleMessageHtml(msg, isStreaming) {
         </div>
       `;
     }
+    if (meta.type === "autopilot_summary") {
+      return `
+        <div class="compact-divider-card autopilot-summary-card" data-msgid="${escapeHtml(msg.id || "")}">
+          <div class="compact-divider-body">${renderMarkdown(msg.content || "")}</div>
+        </div>
+      `;
+    }
     return `
       <div class="compact-divider-card" data-msgid="${escapeHtml(msg.id || "")}">
         <div class="compact-divider-body">${renderMarkdown(msg.content || "")}</div>
@@ -2300,6 +2357,14 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
   if (state.selectedMode === "agent" && !state.selectedProjectPath) {
     state.folderPickerIntent = "bind";
     openFolderModal();
+    return;
+  }
+
+  // Autopilot Mode: generate 3-5 phase plan first (never executes until user approves!)
+  if (state.autopilotMode && !hasOverride) {
+    input.value = "";
+    input.style.height = "auto";
+    await generateAutopilotPlanFromComposer(text);
     return;
   }
 
@@ -4017,6 +4082,603 @@ function bindEvents() {
     state.activeThread = data.thread;
     document.getElementById("summaryModal").classList.add("hidden");
   };
+
+  bindAutopilotEvents();
+}
+
+// ------------------------------------------------------------------
+// Autopilot (Planla ve Faz Faz Yürüt) UI Controller
+// ------------------------------------------------------------------
+const AP_LOAD_OPTIONS = [
+  { id: "light", label: "Hafif" },
+  { id: "medium", label: "Orta" },
+  { id: "heavy", label: "Ağır" },
+  { id: "critical", label: "Kritik" },
+];
+
+const AP_STATUS_LABELS = {
+  awaiting_approval: "⏳ Onay Bekliyor",
+  running: "⚡ Çalışıyor",
+  paused: "⏸️ Duraklatıldı",
+  waiting_quota: "⏳ Kota Bekleniyor",
+  completed: "✅ Tamamlandı",
+  failed: "❌ Hata",
+  cancelled: "✕ İptal",
+};
+
+function showAutopilotNotification(title, body, threadId) {
+  if (!state.notifyEnabled || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+  if (!document.hidden && document.hasFocus()) return;
+  try {
+    const n = new Notification(title, {
+      body: String(body || "").slice(0, 140),
+      icon: "/icon-192.png",
+      tag: `relay-autopilot-${threadId || "global"}`,
+    });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch (_e) {}
+      if (threadId && (!state.activeThread || state.activeThread.id !== threadId)) {
+        selectThread(threadId);
+      }
+      n.close();
+    };
+    setTimeout(() => {
+      try {
+        n.close();
+      } catch (_e) {}
+    }, 3500);
+    playSoftNotificationChime();
+  } catch (_e) {}
+}
+
+function pickClientModelForLoad(provider, load, isReview = false) {
+  const cat = state.catalogs[provider] || { models: [], default_model: "" };
+  const models = cat.models || [];
+  const defModel = cat.default_model || (models[0]?.id || "");
+  const findKw = (kws) => {
+    for (const kw of kws) {
+      const m = models.find((x) => String(x.id || "").toLowerCase().includes(kw));
+      if (m) return m.id;
+    }
+    return null;
+  };
+  let chosen = defModel;
+  let prefEff = ["medium", "low", "high"];
+  if (provider === "gemini") {
+    const lightM = findKw(["hydrogen", "flash", "lite"]) || defModel;
+    const medM = findKw(["carbon", "pro"]) || defModel;
+    const smartM = findKw(["neon", "ultra", "carbon"]) || defModel;
+    chosen = isReview || load === "heavy" || load === "critical" ? smartM : load === "light" ? lightM : medM;
+  } else if (provider === "claude") {
+    const lightM = findKw(["haiku", "sonnet"]) || defModel;
+    const smartM = findKw(["opus", "sonnet"]) || defModel;
+    chosen = isReview || load === "heavy" || load === "critical" ? smartM : lightM;
+  } else {
+    const lightM = findKw(["mini", "nano", "spark"]) || defModel;
+    const smartM = findKw(["astra", "codex", "5.4", "5.3"]) || defModel;
+    chosen = isReview || load === "heavy" || load === "critical" ? smartM : load === "light" ? lightM : defModel;
+  }
+  if (isReview) prefEff = ["high", "medium", "xhigh"];
+  else if (load === "light") prefEff = ["low", "medium"];
+  else if (load === "heavy") prefEff = ["high", "medium", "xhigh"];
+  else if (load === "critical") prefEff = ["xhigh", "high", "max", "medium"];
+
+  const mObj = models.find((x) => x.id === chosen);
+  const allowed = mObj?.efforts || [];
+  let eff = null;
+  if (allowed.length) {
+    eff = prefEff.find((e) => allowed.includes(e)) || allowed[0];
+  }
+  return { model: chosen, effort: eff };
+}
+
+function renderAutopilotConfigBar() {
+  const toggleBtn = document.getElementById("btnToggleAutopilot");
+  const cfgBar = document.getElementById("autopilotConfigBar");
+  const chipsEl = document.getElementById("autopilotOrderChips");
+  const sendBtn = document.getElementById("btnSend");
+  const pctInp = document.getElementById("autopilotQuotaPct");
+  const polSel = document.getElementById("autopilotQuotaPolicy");
+  const revChk = document.getElementById("autopilotCrossReview");
+
+  if (toggleBtn) toggleBtn.classList.toggle("active", state.autopilotMode);
+  if (cfgBar) cfgBar.classList.toggle("hidden", !state.autopilotMode);
+  if (sendBtn && !sendBtn.classList.contains("hidden")) {
+    sendBtn.textContent = state.autopilotPlanning
+      ? "⏳ Planlanıyor..."
+      : state.autopilotMode
+      ? "🗺️ Plan Oluştur ↵"
+      : "Gönder ↵";
+  }
+  if (pctInp) pctInp.value = String(state.autopilotQuotaThreshold || 10);
+  if (polSel) polSel.value = state.autopilotQuotaPolicy || "handoff";
+  if (revChk) revChk.checked = Boolean(state.autopilotCrossReview);
+
+  if (chipsEl) {
+    const order = Array.isArray(state.autopilotOrder) && state.autopilotOrder.length
+      ? state.autopilotOrder
+      : ["codex", "gemini", "claude"];
+    chipsEl.innerHTML = order
+      .map((pid, idx) => {
+        const meta = getProviderMeta(pid, "chat");
+        return `
+          <span class="autopilot-order-chip">
+            <span>${idx + 1}. ${meta.icon} ${escapeHtml(meta.label)}</span>
+            ${idx > 0 ? `<button type="button" class="autopilot-order-btn" data-ap-move="${idx}" data-ap-dir="-1" title="Öne al">◀</button>` : ""}
+            ${idx < order.length - 1 ? `<button type="button" class="autopilot-order-btn" data-ap-move="${idx}" data-ap-dir="1" title="Arkaya al">▶</button>` : ""}
+          </span>
+        `;
+      })
+      .join("");
+  }
+}
+
+async function loadThreadAutopilotPlan(threadId) {
+  if (!threadId) {
+    state.autopilotPlan = null;
+    renderAutopilotPlanCard();
+    return;
+  }
+  try {
+    const data = await apiFetch(`/api/threads/${threadId}/autopilot`);
+    state.autopilotPlan = data.plan || null;
+  } catch (_e) {
+    state.autopilotPlan = null;
+  }
+  renderAutopilotPlanCard();
+}
+
+async function generateAutopilotPlanFromComposer(goalText) {
+  if (state.autopilotPlanning) return;
+  const thread = await ensureActiveThread();
+  state.autopilotPlanning = true;
+  renderAutopilotConfigBar();
+  const host = document.getElementById("autopilotPlanHost");
+  if (host) {
+    host.classList.remove("hidden");
+    host.innerHTML = `
+      <div class="autopilot-plan-card">
+        <div class="autopilot-plan-header">
+          <div class="autopilot-plan-title-wrap">
+            <span class="autopilot-status-badge running">🗺️ Plan Oluşturuluyor...</span>
+            <span style="font-size:12px;color:var(--text-secondary);">İş 3–5 kaba faza bölünüyor ve modeller atanıyor...</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  try {
+    const data = await apiFetch(`/api/threads/${thread.id}/autopilot/plan`, {
+      method: "POST",
+      body: {
+        goal: goalText,
+        provider_order: state.autopilotOrder,
+        quota_threshold: state.autopilotQuotaThreshold,
+        quota_policy: state.autopilotQuotaPolicy,
+        enable_cross_review: state.autopilotCrossReview,
+        approval_policy: state.approvalPolicy,
+      },
+    });
+    state.autopilotPlan = data.plan;
+    state.autopilotCollapsed = false;
+    renderAutopilotPlanCard();
+  } catch (err) {
+    alert(`Plan oluşturma hatası: ${err.message}`);
+    renderAutopilotPlanCard();
+  } finally {
+    state.autopilotPlanning = false;
+    renderAutopilotConfigBar();
+  }
+}
+
+async function saveAutopilotDraftChanges() {
+  if (!state.autopilotPlan) return;
+  try {
+    const data = await apiFetch(`/api/autopilot/${state.autopilotPlan.id}`, {
+      method: "PATCH",
+      body: { phases: state.autopilotPlan.phases },
+    });
+    if (data.plan) state.autopilotPlan = data.plan;
+  } catch (_e) {}
+}
+
+function renderAutopilotPlanCard() {
+  const host = document.getElementById("autopilotPlanHost");
+  if (!host) return;
+  const plan = state.autopilotPlan;
+  if (!plan || (state.activeThread && plan.thread_id !== state.activeThread.id)) {
+    host.classList.add("hidden");
+    host.innerHTML = "";
+    return;
+  }
+
+  host.classList.remove("hidden");
+  const phases = plan.phases || [];
+  const doneCount = phases.filter((p) => p.status === "completed" || p.status === "skipped").length;
+  const pct = phases.length ? Math.round((doneCount / phases.length) * 100) : 0;
+  const isEditable = plan.status === "awaiting_approval" || plan.status === "paused";
+  const stLabel = AP_STATUS_LABELS[plan.status] || plan.status;
+
+  const phasesHtml = phases
+    .map((p, idx) => {
+      const prov = p.provider || "codex";
+      const cat = state.catalogs[prov] || { models: [] };
+      const models = cat.models || [];
+      const curModel = p.model || (models[0]?.id || "");
+      const mObj = models.find((x) => x.id === curModel);
+      const efforts = mObj?.efforts || [];
+      const phaseIcon =
+        p.status === "completed"
+          ? "✅"
+          : p.status === "running"
+          ? "⚡"
+          : p.status === "skipped"
+          ? "⏭️"
+          : p.status === "failed"
+          ? "❌"
+          : "⏳";
+      const roleTag = p.is_review
+        ? `<span class="mode-tag" style="background:rgba(168,85,247,0.2);color:#d8b4fe;">🔍 Kontrolcü</span>`
+        : p.is_rework
+        ? `<span class="mode-tag" style="background:rgba(251,146,60,0.2);color:#fdba74;">🔧 Düzeltme</span>`
+        : "";
+
+      const quotaPill =
+        p.quota_before_pct != null || p.quota_after_pct != null || p.duration_sec != null
+          ? `<span class="autopilot-quota-pill">5s Kota: ${
+              p.quota_before_pct != null ? "%" + p.quota_before_pct : "—"
+            } → ${
+              p.quota_used_pct != null ? "-%" + p.quota_used_pct : "—"
+            } → ${
+              p.quota_after_pct != null ? "%" + p.quota_after_pct : "—"
+            }${p.duration_sec != null ? " • " + p.duration_sec + " sn" : ""}</span>`
+          : "";
+
+      if (isEditable && p.status !== "completed" && p.status !== "skipped") {
+        const provOpts = ["codex", "gemini", "claude"]
+          .map(
+            (pid) =>
+              `<option value="${pid}" ${pid === prov ? "selected" : ""}>${escapeHtml(
+                getProviderMeta(pid, "chat").label
+              )}</option>`
+          )
+          .join("");
+        const loadOpts = AP_LOAD_OPTIONS.map(
+          (lo) => `<option value="${lo.id}" ${lo.id === (p.load || "medium") ? "selected" : ""}>${lo.label}</option>`
+        ).join("");
+        const modelOpts = models.length
+          ? models
+              .map(
+                (m) =>
+                  `<option value="${escapeHtml(m.id)}" ${m.id === curModel ? "selected" : ""}>${escapeHtml(
+                    m.label || m.id
+                  )}</option>`
+              )
+              .join("")
+          : `<option value="${escapeHtml(curModel)}">${escapeHtml(curModel)}</option>`;
+        const effOpts = efforts.length
+          ? efforts
+              .map(
+                (ef) =>
+                  `<option value="${escapeHtml(ef)}" ${ef === p.reasoning_effort ? "selected" : ""}>${escapeHtml(
+                    ef
+                  )}</option>`
+              )
+              .join("")
+          : `<option value="">Varsayılan</option>`;
+        const delivText = (p.deliverables || []).join("\n");
+
+        return `
+          <div class="autopilot-phase-row ${escapeHtml(p.status)} ${p.is_review ? "is-review" : ""} ${p.is_rework ? "is-rework" : ""}" data-ap-idx="${idx}">
+            <div class="autopilot-phase-top">
+              <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:180px;">
+                <span>${phaseIcon} <b>${p.index}.</b></span>
+                <input type="text" class="autopilot-phase-title-input" data-ap-field="title" data-ap-idx="${idx}" value="${escapeHtml(p.title || "")}" />
+                ${roleTag}
+              </div>
+              <div class="autopilot-phase-controls">
+                <select class="autopilot-mini-select" data-ap-field="load" data-ap-idx="${idx}" title="İş Yükü">${loadOpts}</select>
+                <select class="autopilot-mini-select" data-ap-field="provider" data-ap-idx="${idx}" title="Yapay Zeka">${provOpts}</select>
+                <select class="autopilot-mini-select" data-ap-field="model" data-ap-idx="${idx}" title="Model">${modelOpts}</select>
+                <select class="autopilot-mini-select" data-ap-field="reasoning_effort" data-ap-idx="${idx}" title="Düşünme Seviyesi">${effOpts}</select>
+                <button type="button" class="row-icon-btn" data-ap-del="${idx}" title="Bu fazı sil">🗑️</button>
+              </div>
+            </div>
+            <textarea class="autopilot-phase-desc-input" data-ap-field="description" data-ap-idx="${idx}" rows="2" placeholder="Bu fazda ne yapılacak?">${escapeHtml(p.description || "")}</textarea>
+            <textarea class="autopilot-phase-desc-input" data-ap-field="deliverables" data-ap-idx="${idx}" rows="2" style="min-height:36px;font-size:11.5px;" placeholder="Üretilecek / kaydedilecek somut çıktılar (her satıra bir madde)">${escapeHtml(delivText)}</textarea>
+            ${quotaPill ? `<div class="autopilot-phase-meta">${quotaPill}</div>` : ""}
+          </div>
+        `;
+      }
+
+      // Read-only live/completed view
+      const delivPreview = (p.deliverables || []).length
+        ? `<div style="font-size:11.5px;color:var(--text-secondary);">📦 ${(p.deliverables || [])
+            .map((d) => escapeHtml(d))
+            .join(" • ")}</div>`
+        : "";
+      return `
+        <div class="autopilot-phase-row ${escapeHtml(p.status)} ${p.is_review ? "is-review" : ""} ${p.is_rework ? "is-rework" : ""}">
+          <div class="autopilot-phase-top">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span>${phaseIcon} <b>${p.index}. ${escapeHtml(p.title || "")}</b></span>
+              ${roleTag}
+            </div>
+            <div class="autopilot-phase-meta">
+              <span class="ai-pill ${escapeHtml(prov)}" style="padding:1px 7px;font-size:11px;">${escapeHtml(
+                getProviderMeta(prov, "chat").label
+              )}</span>
+              <span class="mode-tag">${escapeHtml(getModelDisplayLabel(prov, curModel))}${
+                p.reasoning_effort ? " • " + escapeHtml(p.reasoning_effort) : ""
+              }</span>
+              ${quotaPill}
+            </div>
+          </div>
+          ${delivPreview}
+        </div>
+      `;
+    })
+    .join("");
+
+  let footerActions = "";
+  if (plan.status === "awaiting_approval") {
+    footerActions = `
+      <div class="autopilot-revise-wrap">
+        <input id="apReviseInput" type="text" class="autopilot-revise-input" placeholder="Planı revize et (ör. 2. faza AWR ekran görüntülerini ekle)..." />
+        <button type="button" class="btn btn-sm" data-ap-action="revise">↻ Revize Et</button>
+        <button type="button" class="btn btn-sm" data-ap-action="add_phase">+ Faz Ekle</button>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" class="btn btn-sm btn-primary" data-ap-action="start">✓ Onayla ve Başlat</button>
+        <button type="button" class="btn btn-sm btn-danger" data-ap-action="delete">✕ İptal</button>
+      </div>
+    `;
+  } else if (plan.status === "running" || plan.status === "waiting_quota") {
+    footerActions = `
+      <span style="font-size:11.5px;color:var(--text-muted);">Faz ${doneCount}/${phases.length} tamamlandı (%${pct})</span>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" class="btn btn-sm" data-ap-action="pause">⏸️ Duraklat</button>
+        <button type="button" class="btn btn-sm" data-ap-action="skip">⏭️ Fazı Atla</button>
+        <button type="button" class="btn btn-sm btn-danger" data-ap-action="cancel">■ İptal Et</button>
+      </div>
+    `;
+  } else if (plan.status === "paused") {
+    footerActions = `
+      <span style="font-size:11.5px;color:var(--text-muted);">Kalan fazları düzenleyip kaldığı yerden devam edebilirsiniz.</span>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" class="btn btn-sm btn-primary" data-ap-action="start">▶ Kaldığı Yerden Devam Et</button>
+        <button type="button" class="btn btn-sm" data-ap-action="skip">⏭️ Fazı Atla</button>
+        <button type="button" class="btn btn-sm btn-danger" data-ap-action="cancel">✕ İptal</button>
+      </div>
+    `;
+  } else {
+    const qTotals = (plan.summary?.quota_by_provider || [])
+      .map(
+        (q) =>
+          `${escapeHtml(q.label)}: ${q.start_pct != null ? "%" + q.start_pct : "—"} → -%${q.total_used_pct} → ${
+            q.end_pct != null ? "%" + q.end_pct : "—"
+          }`
+      )
+      .join(" | ");
+    footerActions = `
+      <span style="font-size:11.5px;color:var(--text-secondary);">${qTotals || "Plan sonlandı."}</span>
+      <button type="button" class="btn btn-sm" data-ap-action="delete">Kapat</button>
+    `;
+  }
+
+  host.innerHTML = `
+    <div class="autopilot-plan-card">
+      <div class="autopilot-plan-header">
+        <div class="autopilot-plan-title-wrap">
+          <span class="autopilot-status-badge ${escapeHtml(plan.status)}">${stLabel}</span>
+          <span style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(plan.goal)}">
+            🗺️ ${escapeHtml(plan.goal)}
+          </span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span style="font-size:11px;color:var(--text-muted);">${doneCount}/${phases.length} faz</span>
+          <button type="button" class="btn btn-sm" data-ap-action="toggle_collapse" style="padding:2px 7px;font-size:11px;">
+            ${state.autopilotCollapsed ? "▾ Aç" : "▴ Daralt"}
+          </button>
+        </div>
+      </div>
+      <div class="autopilot-progress-track"><div class="autopilot-progress-fill" style="width:${pct}%"></div></div>
+      ${plan.status_note ? `<div class="autopilot-status-note">${escapeHtml(plan.status_note)}</div>` : ""}
+      ${state.autopilotCollapsed ? "" : `<div class="autopilot-phases-list">${phasesHtml}</div>`}
+      <div class="autopilot-plan-footer">${footerActions}</div>
+    </div>
+  `;
+}
+
+function bindAutopilotEvents() {
+  const toggleBtn = document.getElementById("btnToggleAutopilot");
+  if (toggleBtn) {
+    toggleBtn.onclick = () => {
+      state.autopilotMode = !state.autopilotMode;
+      renderAutopilotConfigBar();
+    };
+  }
+
+  const chipsEl = document.getElementById("autopilotOrderChips");
+  if (chipsEl) {
+    chipsEl.onclick = (e) => {
+      const btn = e.target.closest("[data-ap-move]");
+      if (!btn) return;
+      const idx = Number(btn.dataset.apMove);
+      const dir = Number(btn.dataset.apDir);
+      const next = [...state.autopilotOrder];
+      const swapIdx = idx + dir;
+      if (swapIdx >= 0 && swapIdx < next.length) {
+        [next[idx], next[swapIdx]] = [next[swapIdx], next[idx]];
+        state.autopilotOrder = next;
+        localStorage.setItem("relay_autopilot_order", JSON.stringify(next));
+        renderAutopilotConfigBar();
+      }
+    };
+  }
+
+  const pctInp = document.getElementById("autopilotQuotaPct");
+  if (pctInp) {
+    pctInp.onchange = () => {
+      const v = Math.max(1, Math.min(50, Number(pctInp.value || 10)));
+      state.autopilotQuotaThreshold = v;
+      localStorage.setItem("relay_autopilot_quota_pct", String(v));
+    };
+  }
+
+  const polSel = document.getElementById("autopilotQuotaPolicy");
+  if (polSel) {
+    polSel.onchange = () => {
+      state.autopilotQuotaPolicy = polSel.value;
+      localStorage.setItem("relay_autopilot_quota_policy", polSel.value);
+    };
+  }
+
+  const revChk = document.getElementById("autopilotCrossReview");
+  if (revChk) {
+    revChk.onchange = () => {
+      state.autopilotCrossReview = revChk.checked;
+      localStorage.setItem("relay_autopilot_cross_review", revChk.checked ? "1" : "0");
+    };
+  }
+
+  const host = document.getElementById("autopilotPlanHost");
+  if (host) {
+    host.onchange = async (e) => {
+      const el = e.target.closest("[data-ap-field]");
+      if (!el || !state.autopilotPlan) return;
+      const idx = Number(el.dataset.apIdx);
+      const field = el.dataset.apField;
+      const phase = state.autopilotPlan.phases?.[idx];
+      if (!phase) return;
+
+      if (field === "deliverables") {
+        phase.deliverables = el.value
+          .split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      } else if (field === "provider") {
+        phase.provider = el.value;
+        const rec = pickClientModelForLoad(phase.provider, phase.load || "medium", Boolean(phase.is_review));
+        phase.model = rec.model;
+        phase.reasoning_effort = rec.effort;
+        renderAutopilotPlanCard();
+      } else if (field === "load") {
+        phase.load = el.value;
+        const rec = pickClientModelForLoad(phase.provider, phase.load, Boolean(phase.is_review));
+        phase.model = rec.model;
+        phase.reasoning_effort = rec.effort;
+        renderAutopilotPlanCard();
+      } else if (field === "model") {
+        phase.model = el.value;
+        const cat = state.catalogs[phase.provider] || { models: [] };
+        const mObj = (cat.models || []).find((m) => m.id === phase.model);
+        const effs = mObj?.efforts || [];
+        if (effs.length && !effs.includes(phase.reasoning_effort)) {
+          phase.reasoning_effort = mObj.default_effort || effs[0];
+        } else if (!effs.length) {
+          phase.reasoning_effort = null;
+        }
+        renderAutopilotPlanCard();
+      } else {
+        phase[field] = el.value;
+      }
+      await saveAutopilotDraftChanges();
+    };
+
+    host.onclick = async (e) => {
+      const delBtn = e.target.closest("[data-ap-del]");
+      if (delBtn && state.autopilotPlan) {
+        const idx = Number(delBtn.dataset.apDel);
+        state.autopilotPlan.phases.splice(idx, 1);
+        state.autopilotPlan.phases.forEach((p, i) => (p.index = i + 1));
+        await saveAutopilotDraftChanges();
+        renderAutopilotPlanCard();
+        return;
+      }
+
+      const actBtn = e.target.closest("[data-ap-action]");
+      if (!actBtn || !state.autopilotPlan) return;
+      const act = actBtn.dataset.apAction;
+      const pid = state.autopilotPlan.id;
+
+      if (act === "toggle_collapse") {
+        state.autopilotCollapsed = !state.autopilotCollapsed;
+        renderAutopilotPlanCard();
+      } else if (act === "add_phase") {
+        const prov = state.autopilotOrder[0] || "codex";
+        const rec = pickClientModelForLoad(prov, "medium", false);
+        const revIdx = state.autopilotPlan.phases.findIndex((p) => p.is_review);
+        const newPhase = {
+          id: `ph-${Date.now().toString(36)}`,
+          index: 1,
+          title: "Yeni Faz",
+          load: "medium",
+          description: "",
+          deliverables: [],
+          acceptance_criteria: "",
+          provider: prov,
+          model: rec.model,
+          reasoning_effort: rec.effort,
+          is_review: false,
+          is_rework: false,
+          status: "pending",
+        };
+        if (revIdx >= 0) state.autopilotPlan.phases.splice(revIdx, 0, newPhase);
+        else state.autopilotPlan.phases.push(newPhase);
+        state.autopilotPlan.phases.forEach((p, i) => (p.index = i + 1));
+        await saveAutopilotDraftChanges();
+        renderAutopilotPlanCard();
+      } else if (act === "revise") {
+        const revInp = document.getElementById("apReviseInput");
+        const note = revInp?.value.trim();
+        if (!note) {
+          alert("Lütfen revizyon notunuzu yazın.");
+          return;
+        }
+        actBtn.disabled = true;
+        actBtn.textContent = "⏳ Revize ediliyor...";
+        try {
+          const data = await apiFetch(`/api/autopilot/${pid}/revise`, {
+            method: "POST",
+            body: { revision_note: note },
+          });
+          state.autopilotPlan = data.plan;
+          renderAutopilotPlanCard();
+        } catch (err) {
+          alert(`Revizyon hatası: ${err.message}`);
+        }
+      } else if (act === "start") {
+        await saveAutopilotDraftChanges();
+        const data = await apiFetch(`/api/autopilot/${pid}/start`, { method: "POST" });
+        state.autopilotPlan = data.plan;
+        state.autopilotMode = false;
+        renderAutopilotConfigBar();
+        renderAutopilotPlanCard();
+      } else if (act === "pause") {
+        const data = await apiFetch(`/api/autopilot/${pid}/pause`, { method: "POST" });
+        state.autopilotPlan = data.plan;
+        renderAutopilotPlanCard();
+      } else if (act === "skip") {
+        const data = await apiFetch(`/api/autopilot/${pid}/skip`, { method: "POST" });
+        state.autopilotPlan = data.plan;
+        renderAutopilotPlanCard();
+      } else if (act === "cancel") {
+        const data = await apiFetch(`/api/autopilot/${pid}/cancel`, { method: "POST" });
+        state.autopilotPlan = data.plan;
+        renderAutopilotPlanCard();
+      } else if (act === "delete") {
+        await apiFetch(`/api/autopilot/${pid}`, { method: "DELETE" });
+        state.autopilotPlan = null;
+        renderAutopilotPlanCard();
+      }
+    };
+  }
+
+  renderAutopilotConfigBar();
 }
 
 // ------------------------------------------------------------------

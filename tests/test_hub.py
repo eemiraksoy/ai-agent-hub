@@ -509,5 +509,128 @@ class TestHttpAndWebSocketServer(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Form 4 şablon içeriği", block)
 
 
+class TestAutopilotEngine(unittest.TestCase):
+    def test_load_model_selection_escalation_and_reviewer(self) -> None:
+        from server.providers.claude_adapter import ClaudeCLIAdapter
+        from server.providers.codex_adapter import CodexCLIAdapter
+        from server.providers.gemini_adapter import GeminiCLIAdapter
+        from server.services.autopilot_service import (
+            build_plan_summary,
+            escalate_model_and_effort,
+            extract_json_block,
+            format_summary_markdown,
+            get_provider_5h_quota,
+            pick_reviewer_provider,
+            select_model_and_effort,
+        )
+
+        gem_cat = GeminiCLIAdapter().get_model_catalog()
+        cl_cat = ClaudeCLIAdapter().get_model_catalog()
+        cx_cat = CodexCLIAdapter().get_model_catalog()
+
+        # Gemini load mapping
+        m_light, e_light = select_model_and_effort("gemini", "light", gem_cat)
+        self.assertEqual(m_light, "gemini-4-hydrogen")
+        self.assertEqual(e_light, "low")
+
+        m_heavy, e_heavy = select_model_and_effort("gemini", "heavy", gem_cat)
+        self.assertEqual(m_heavy, "gemini-4-neon")
+        self.assertEqual(e_heavy, "high")
+
+        # Claude load mapping & reviewer smartest model
+        m_cl_rev, e_cl_rev = select_model_and_effort("claude", "medium", cl_cat, is_review=True)
+        self.assertEqual(m_cl_rev, "claude-opus-5-5")
+        self.assertEqual(e_cl_rev, "high")
+
+        # Escalation bumps effort / model
+        esc_m, esc_e, changed = escalate_model_and_effort("gemini", "gemini-4-hydrogen", "low", gem_cat)
+        self.assertTrue(changed)
+        self.assertEqual(esc_m, "gemini-4-neon")
+
+        # Quota reading uses remaining_percent
+        quotas = {
+            "providers": {
+                "codex": {"available": True, "hourly": {"remaining_percent": 8, "reset_at": "2026-12-23T01:00:00Z"}},
+                "gemini": {"available": True, "hourly": {"remaining_percent": 85, "reset_at": "2026-12-23T02:00:00Z"}},
+                "claude": {"available": True, "hourly": {"remaining_percent": 92, "reset_at": "2026-12-23T02:00:00Z"}},
+            }
+        }
+        rem_cx, _ = get_provider_5h_quota(quotas, "codex")
+        self.assertEqual(rem_cx, 8)
+
+        # Reviewer picks a DIFFERENT available AI (>10% quota) respecting user priority order
+        rev_prov, is_diff = pick_reviewer_provider(
+            provider_order=["codex", "gemini", "claude"],
+            executor_providers={"codex"},
+            quotas_payload=quotas,
+            quota_threshold=10,
+            installed_providers={"codex", "gemini", "claude"},
+        )
+        self.assertTrue(is_diff)
+        self.assertEqual(rev_prov, "gemini")
+
+        # Verdict JSON extraction
+        verdict = extract_json_block(
+            'Denetim tamamlandı.\n```json\n{"verdict":"NEEDS_FIX","target_phase_index":2,"missing_items":["AWR ekran görüntüsü"],"fix_instructions":"AWR grafiğini ekle"}\n```'
+        )
+        assert verdict is not None
+        self.assertEqual(verdict["verdict"], "NEEDS_FIX")
+        self.assertEqual(verdict["target_phase_index"], 2)
+
+        # SQLite persistence & summary table with 5h quota delta
+        with tempfile.TemporaryDirectory() as tmp:
+            db = HubDatabase(Path(tmp) / "ap.sqlite")
+            t = db.create_thread("LNA Tasarımı", "agent", str(tmp), "codex")
+            plan = db.create_autopilot_plan(
+                thread_id=t.id,
+                goal="LNA tasarla, MATLAB ve AWR doğrula, raporla",
+                provider_order=["codex", "gemini", "claude"],
+                phases=[
+                    {
+                        "id": "p1",
+                        "index": 1,
+                        "title": "MATLAB Tasarım",
+                        "load": "heavy",
+                        "provider": "codex",
+                        "model": cx_cat["default_model"],
+                        "reasoning_effort": "high",
+                        "status": "completed",
+                        "duration_sec": 42.5,
+                        "quota_before_pct": 80,
+                        "quota_after_pct": 74,
+                        "quota_used_pct": 6,
+                    },
+                    {
+                        "id": "p2",
+                        "index": 2,
+                        "title": "Çapraz AI Son Kontrol",
+                        "load": "heavy",
+                        "provider": "gemini",
+                        "model": "gemini-4-neon",
+                        "reasoning_effort": "high",
+                        "is_review": True,
+                        "status": "completed",
+                        "duration_sec": 18.0,
+                        "quota_before_pct": 95,
+                        "quota_after_pct": 93,
+                        "quota_used_pct": 2,
+                    },
+                ],
+                quota_threshold=10,
+                quota_policy="handoff",
+                enable_cross_review=True,
+            )
+            fetched = db.get_latest_autopilot_plan(t.id)
+            assert fetched is not None
+            self.assertEqual(fetched["id"], plan["id"])
+            summary = build_plan_summary(fetched)
+            self.assertEqual(summary["completed_phases"], 2)
+            md = format_summary_markdown(fetched, summary)
+            self.assertIn("%80", md)
+            self.assertIn("- %6", md)
+            self.assertIn("%74", md)
+            self.assertIn("Gemini", md)
+
+
 if __name__ == "__main__":
     unittest.main()

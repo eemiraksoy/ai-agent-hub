@@ -1,6 +1,6 @@
 {
-  "version": "1.2.9",
+  "version": "1.3.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Windows onay bildirimi artık yalnızca Relay arka plandayken gelir, 3 saniye sonra otomatik kapanır ve onay/reddedilince anında kaybolur"
+  "notes": "Otopilot (Planla ve Faz Faz Yürüt): İş yüküne göre model & düşünme seviyesi seçimi, onay öncesi düzenlenebilir plan kartı, AI öncelik sırası, %10 kota koruması (devir/bekleme), adım bazlı 5 saatlik kota ölçümü ve farklı AI ile çapraz son kontrol + otomatik eksik düzeltme döngüsü"
 }

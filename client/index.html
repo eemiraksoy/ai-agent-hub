@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261222d" />
+  <link rel="stylesheet" href="/styles.css?v=20261222e" />
 </head>
 <body>
   <div class="app-shell">
@@ -201,6 +201,9 @@
                   <button data-plugin="docling" class="plugin-pill" title="Akademik PDF, tablo ve formüllü belgeleri yüksek doğrulukla .md dosyasına çevir">
                     🔬 Docling (.md)
                   </button>
+                  <button id="btnToggleAutopilot" type="button" class="autopilot-toggle-pill" title="Önce 3–5 fazlı plan oluştur, onayınla adım adım yürüt, %10 kota koruması ve farklı AI ile son kontrol">
+                    🗺️ Planla ve Yürüt
+                  </button>
                   <span id="pluginStatusHint" class="plugin-hint"></span>
                   <span id="contextTokenBadge" class="context-token-badge" title="Mevcut sohbetin tahmini aktif bağlam boyutu">~0 token</span>
                 </div>
@@ -211,6 +214,30 @@
                 </div>
 
                 <div id="switchNotice" class="switch-notice hidden"></div>
+
+                <!-- Autopilot Config Bar (shown when Planla ve Yürüt mode is active) -->
+                <div id="autopilotConfigBar" class="autopilot-config-bar hidden">
+                  <div class="autopilot-cfg-group">
+                    <span class="autopilot-cfg-label">AI Sırası:</span>
+                    <div id="autopilotOrderChips" class="autopilot-order-chips"></div>
+                  </div>
+                  <div class="autopilot-cfg-group">
+                    <span class="autopilot-cfg-label">Kota ≤</span>
+                    <input id="autopilotQuotaPct" type="number" min="1" max="50" value="10" class="autopilot-pct-input" title="5 saatlik kota koruma eşiği (%)" />
+                    <span class="autopilot-cfg-label">% →</span>
+                    <select id="autopilotQuotaPolicy" class="handoff-select" style="padding:3px 7px;font-size:11.5px;">
+                      <option value="handoff">Sıradaki AI'a Devret</option>
+                      <option value="wait">Yenilenmesini Bekle</option>
+                    </select>
+                  </div>
+                  <label class="autopilot-cfg-check" title="Son adımda işi yapan AI'dan farklı en zeki AI tüm çıktıları denetler; eksik varsa ilgili modele tekrar yaptırır">
+                    <input id="autopilotCrossReview" type="checkbox" checked />
+                    <span>🔍 Farklı AI ile Son Kontrol</span>
+                  </label>
+                </div>
+
+                <!-- Interactive Autopilot Plan Card (Draft / Running / Paused / Completed) -->
+                <div id="autopilotPlanHost" class="autopilot-plan-host hidden"></div>
 
                 <!-- Live Interactive Approval Requests (e.g. Gmail / MCP / Shell) -->
                 <div id="approvalRequestsBar" class="approval-requests-bar hidden"></div>
@@ -561,6 +588,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261222d"></script>
+  <script type="module" src="/app.js?v=20261222e"></script>
 </body>
 </html>
