@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261222g" />
+  <link rel="stylesheet" href="/styles.css?v=20261222h" />
 </head>
 <body>
   <div class="app-shell">
@@ -131,6 +131,7 @@
       <div class="workspace-body">
         <section class="chat-column">
           <div id="messagesScroll" class="messages-scroll">
+            <div id="autopilotLiveChatHost" class="autopilot-live-chat-host hidden"></div>
             <div id="messagesInner" class="messages-inner"></div>
           </div>
 
@@ -591,6 +592,11 @@
     </div>
   </div>
 
+  <!-- AUTOPILOT FULL-SIZE PLAN REVIEW & EDIT MODAL -->
+  <div id="autopilotPlanModal" class="modal-backdrop hidden">
+    <div id="autopilotPlanModalBox" class="modal-card autopilot-modal-box"></div>
+  </div>
+
   <!-- DRAG & DROP OVERLAY -->
   <div id="dropOverlay" class="drop-overlay hidden">
     <div class="drop-overlay-box">
@@ -602,6 +608,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261222g"></script>
+  <script type="module" src="/app.js?v=20261222h"></script>
 </body>
 </html>

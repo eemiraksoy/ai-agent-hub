@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -1234,7 +1235,21 @@ class OrchestratorHub:
                 quota_policy = str(plan.get("quota_policy") or "handoff")
 
                 # 1) %10 Quota Gate before starting phase
-                quotas = await self.quota_service.get_all_quotas(force=True)
+                plan = self.db.update_autopilot_plan(
+                    plan_id,
+                    status="running",
+                    current_phase_idx=next_idx,
+                    status_note=f"📊 Faz {phase['index']}/{len(phases)} için {PROVIDER_LABELS.get(provider, provider)} kotası kontrol ediliyor...",
+                ) or plan
+                await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
+
+                try:
+                    quotas = await asyncio.wait_for(
+                        self.quota_service.get_all_quotas(force=True),
+                        timeout=12.0,
+                    )
+                except Exception:
+                    quotas = await self.quota_service.get_all_quotas(force=False)
                 rem_pct, reset_at = get_provider_5h_quota(quotas, provider)
 
                 if rem_pct is not None and rem_pct <= threshold:
@@ -1293,13 +1308,14 @@ class OrchestratorHub:
                 phase["status"] = "running"
                 phase["quota_before_pct"] = rem_pct
                 t_start = time.time()
+                eff_tag = f" • {phase.get('reasoning_effort')}" if phase.get("reasoning_effort") else ""
                 plan = self.db.update_autopilot_plan(
                     plan_id,
                     status="running",
                     current_phase_idx=next_idx,
                     phases=phases,
                     wait_until_iso=None,
-                    status_note=f"Faz {phase['index']}/{len(phases)} çalışıyor: {phase['title']} ({PROVIDER_LABELS.get(provider, provider)} • {phase.get('model','')})",
+                    status_note=f"🧠 Faz {phase['index']}/{len(phases)} çalışıyor: {phase['title']} — {PROVIDER_LABELS.get(provider, provider)} ({phase.get('model','')}{eff_tag}) düşünüyor...",
                 ) or plan
                 await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
 
@@ -1337,7 +1353,13 @@ class OrchestratorHub:
                 elapsed = round(time.time() - t_start, 1)
 
                 # Capture quota_after_pct & delta
-                quotas_after = await self.quota_service.get_all_quotas(force=True)
+                try:
+                    quotas_after = await asyncio.wait_for(
+                        self.quota_service.get_all_quotas(force=True),
+                        timeout=12.0,
+                    )
+                except Exception:
+                    quotas_after = await self.quota_service.get_all_quotas(force=False)
                 after_pct, _ = get_provider_5h_quota(quotas_after, provider)
                 used_pct = (
                     max(0, int(rem_pct) - int(after_pct))
@@ -1504,6 +1526,14 @@ class OrchestratorHub:
                 ) or plan
                 await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
 
+        except Exception as exc:
+            err_plan = self.db.update_autopilot_plan(
+                plan_id,
+                status="paused",
+                status_note=f"❌ Otopilot çalışma hatası: {exc}. İnceleyip tekrar başlatabilirsiniz.",
+            )
+            if err_plan:
+                await self.broadcast({"type": "autopilot_plan_updated", "plan": err_plan})
         finally:
             self.active_autopilots.pop(plan_id, None)
 

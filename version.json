@@ -1,6 +1,6 @@
 {
-  "version": "1.3.4",
+  "version": "1.3.5",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Otopilot ayar çubuğuna Planlayıcı AI, Model ve Düşünme Seviyesi seçicileri eklendi"
+  "notes": "Geniş Otopilot Plan Penceresi (Modal), başlatınca ana sohbet alanına taşınan canlı Otopilot takip panosu, anlık AI aktivite + süre sayacı ve geliştirilmiş hata/kota zaman aşımı koruması"
 }
