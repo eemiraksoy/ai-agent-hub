@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261222f" />
+  <link rel="stylesheet" href="/styles.css?v=20261222g" />
 </head>
 <body>
   <div class="app-shell">
@@ -232,6 +232,17 @@
                       <option value="handoff">Sıradaki AI'a Devret</option>
                       <option value="wait">Yenilenmesini Bekle</option>
                     </select>
+                  </div>
+                  <div class="autopilot-cfg-group">
+                    <span class="autopilot-cfg-label">Planlayıcı:</span>
+                    <select id="autopilotPlannerProv" class="handoff-select" style="padding:3px 7px;font-size:11.5px;" title="Planı hangi yapay zeka hazırlasın?">
+                      <option value="auto">Otomatik (1. AI)</option>
+                      <option value="codex">◉ ChatGPT</option>
+                      <option value="gemini">✦ Gemini</option>
+                      <option value="claude">◈ Claude</option>
+                    </select>
+                    <select id="autopilotPlannerModel" class="handoff-select" style="padding:3px 7px;font-size:11.5px;" title="Planlayıcı modeli"></select>
+                    <select id="autopilotPlannerEffort" class="handoff-select" style="padding:3px 7px;font-size:11.5px;" title="Planlayıcı düşünme seviyesi"></select>
                   </div>
                   <label class="autopilot-cfg-check" title="Son adımda işi yapan AI'dan farklı en zeki AI tüm çıktıları denetler; eksik varsa ilgili modele tekrar yaptırır">
                     <input id="autopilotCrossReview" type="checkbox" checked />
@@ -591,6 +602,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261222f"></script>
+  <script type="module" src="/app.js?v=20261222g"></script>
 </body>
 </html>

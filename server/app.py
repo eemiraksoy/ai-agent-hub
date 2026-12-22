@@ -962,6 +962,9 @@ class OrchestratorHub:
         approval_policy: str = "auto",
         revision_note: str | None = None,
         existing_plan_id: str | None = None,
+        planner_provider: str | None = None,
+        planner_model: str | None = None,
+        planner_effort: str | None = None,
     ) -> dict[str, Any]:
         thread = self.db.get_thread(thread_id)
         if not thread:
@@ -1000,17 +1003,36 @@ class OrchestratorHub:
             previous_phases=prev_phases,
         )
         catalogs = self.get_all_catalogs()
-        plan_model, plan_effort = select_model_and_effort(
-            primary, "medium", catalogs[primary], is_review=False
+        eff_planner_prov = (
+            planner_provider
+            if (planner_provider in VALID_PROVIDERS and planner_provider in installed)
+            else primary
         )
+        default_plan_model, default_plan_effort = select_model_and_effort(
+            eff_planner_prov, "medium", catalogs[eff_planner_prov], is_review=False
+        )
+        valid_planner_models = {m["id"] for m in catalogs[eff_planner_prov].get("models") or []}
+        plan_model = planner_model if planner_model in valid_planner_models else default_plan_model
+        pm_obj = next(
+            (m for m in catalogs[eff_planner_prov].get("models") or [] if m["id"] == plan_model),
+            None,
+        )
+        allowed_pe = pm_obj.get("efforts") or [] if pm_obj else []
+        if not allowed_pe:
+            plan_effort = None
+        elif planner_effort in allowed_pe:
+            plan_effort = planner_effort
+        else:
+            plan_effort = default_plan_effort
 
         async def _noop(_ev: dict[str, Any]) -> None:
             return None
 
         raw_phases: list[dict[str, Any]] = []
-        status_note = f"Plan {PROVIDER_LABELS.get(primary, primary)} ({plan_model}) tarafından hazırlandı. Onayınızı bekliyor."
+        eff_lbl = f" • {plan_effort}" if plan_effort else ""
+        status_note = f"Plan {PROVIDER_LABELS.get(eff_planner_prov, eff_planner_prov)} ({plan_model}{eff_lbl}) tarafından hazırlandı. Onayınızı bekliyor."
         try:
-            res = await self.adapters[primary].run_turn(
+            res = await self.adapters[eff_planner_prov].run_turn(
                 run_id=f"plan-{uuid.uuid4()}",
                 prompt=planner_prompt,
                 cwd=str(self.db.chat_sandbox_dir),
@@ -2256,6 +2278,9 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
             quota_policy=str(body.get("quota_policy") or "handoff"),
             enable_cross_review=bool(body.get("enable_cross_review", True)),
             approval_policy=str(body.get("approval_policy") or "auto"),
+            planner_provider=body.get("planner_provider") or None,
+            planner_model=body.get("planner_model") or None,
+            planner_effort=body.get("planner_effort") or None,
         )
         return web.json_response({"plan": plan}, status=201)
 
@@ -2306,6 +2331,9 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
             approval_policy=existing["approval_policy"],
             revision_note=note,
             existing_plan_id=plan_id,
+            planner_provider=body.get("planner_provider") or None,
+            planner_model=body.get("planner_model") or None,
+            planner_effort=body.get("planner_effort") or None,
         )
         return web.json_response({"plan": plan})
 

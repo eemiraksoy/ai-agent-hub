@@ -1,6 +1,6 @@
 {
-  "version": "1.3.3",
+  "version": "1.3.4",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Yerel senkronizasyonda chat_sandbox ve iç test/subagent sohbetlerinin tekrar içe aktarılması kalıcı olarak engellendi"
+  "notes": "Otopilot ayar çubuğuna Planlayıcı AI, Model ve Düşünme Seviyesi seçicileri eklendi"
 }

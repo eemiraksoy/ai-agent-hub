@@ -92,6 +92,9 @@ const state = {
   autopilotQuotaThreshold: Number(localStorage.getItem("relay_autopilot_quota_pct") || 10),
   autopilotQuotaPolicy: localStorage.getItem("relay_autopilot_quota_policy") || "handoff",
   autopilotCrossReview: localStorage.getItem("relay_autopilot_cross_review") !== "0",
+  autopilotPlannerProvider: localStorage.getItem("relay_ap_planner_prov") || "auto",
+  autopilotPlannerModel: localStorage.getItem("relay_ap_planner_model") || "",
+  autopilotPlannerEffort: localStorage.getItem("relay_ap_planner_effort") || "",
   autopilotPlan: null,
   autopilotCollapsed: false,
   autopilotPlanning: false,
@@ -979,6 +982,7 @@ async function loadHealth() {
     state.selectedEffort
   );
   renderHealthStrip();
+  renderAutopilotConfigBar();
 }
 
 function formatResetTime(isoStr, isWeekly = false) {
@@ -4239,6 +4243,60 @@ function renderAutopilotConfigBar() {
   if (polSel) polSel.value = state.autopilotQuotaPolicy || "handoff";
   if (revChk) revChk.checked = Boolean(state.autopilotCrossReview);
 
+  // Sync Planner Provider / Model / Effort selectors
+  const pProvSel = document.getElementById("autopilotPlannerProv");
+  const pModSel = document.getElementById("autopilotPlannerModel");
+  const pEffSel = document.getElementById("autopilotPlannerEffort");
+  if (pProvSel) {
+    pProvSel.value = state.autopilotPlannerProvider || "auto";
+  }
+  const effPlannerProv =
+    state.autopilotPlannerProvider && state.autopilotPlannerProvider !== "auto"
+      ? state.autopilotPlannerProvider
+      : (state.autopilotOrder?.[0] || "codex");
+  const pCat = state.catalogs[effPlannerProv] || { models: [] };
+  const pModels = pCat.models || [];
+  if (pModSel) {
+    const rec = pickClientModelForLoad(effPlannerProv, "medium", false);
+    const chosenM = pModels.some((m) => m.id === state.autopilotPlannerModel)
+      ? state.autopilotPlannerModel
+      : rec.model;
+    state.autopilotPlannerModel = chosenM;
+    pModSel.innerHTML = pModels.length
+      ? pModels
+          .map(
+            (m) =>
+              `<option value="${escapeHtml(m.id)}" ${m.id === chosenM ? "selected" : ""}>${escapeHtml(
+                m.label || m.id
+              )}</option>`
+          )
+          .join("")
+      : `<option value="">Varsayılan</option>`;
+    if (pEffSel) {
+      const mObj = pModels.find((m) => m.id === chosenM);
+      const effs = mObj?.efforts || [];
+      if (effs.length) {
+        const chosenE = effs.includes(state.autopilotPlannerEffort)
+          ? state.autopilotPlannerEffort
+          : rec.effort || effs[0];
+        state.autopilotPlannerEffort = chosenE;
+        pEffSel.innerHTML = effs
+          .map(
+            (ef) =>
+              `<option value="${escapeHtml(ef)}" ${ef === chosenE ? "selected" : ""}>${escapeHtml(
+                EFFORT_LABELS[ef] || ef
+              )}</option>`
+          )
+          .join("");
+        pEffSel.classList.remove("hidden");
+      } else {
+        state.autopilotPlannerEffort = "";
+        pEffSel.innerHTML = "";
+        pEffSel.classList.add("hidden");
+      }
+    }
+  }
+
   if (chipsEl) {
     const order = Array.isArray(state.autopilotOrder) && state.autopilotOrder.length
       ? state.autopilotOrder
@@ -4302,6 +4360,12 @@ async function generateAutopilotPlanFromComposer(goalText) {
         quota_policy: state.autopilotQuotaPolicy,
         enable_cross_review: state.autopilotCrossReview,
         approval_policy: state.approvalPolicy,
+        planner_provider:
+          state.autopilotPlannerProvider && state.autopilotPlannerProvider !== "auto"
+            ? state.autopilotPlannerProvider
+            : null,
+        planner_model: state.autopilotPlannerModel || null,
+        planner_effort: state.autopilotPlannerEffort || null,
       },
     });
     state.autopilotPlan = data.plan;
@@ -4587,6 +4651,35 @@ function bindAutopilotEvents() {
     };
   }
 
+  const pProvSel = document.getElementById("autopilotPlannerProv");
+  const pModSel = document.getElementById("autopilotPlannerModel");
+  const pEffSel = document.getElementById("autopilotPlannerEffort");
+  if (pProvSel) {
+    pProvSel.onchange = () => {
+      state.autopilotPlannerProvider = pProvSel.value || "auto";
+      state.autopilotPlannerModel = "";
+      state.autopilotPlannerEffort = "";
+      localStorage.setItem("relay_ap_planner_prov", state.autopilotPlannerProvider);
+      localStorage.setItem("relay_ap_planner_model", "");
+      localStorage.setItem("relay_ap_planner_effort", "");
+      renderAutopilotConfigBar();
+    };
+  }
+  if (pModSel) {
+    pModSel.onchange = () => {
+      state.autopilotPlannerModel = pModSel.value || "";
+      state.autopilotPlannerEffort = "";
+      localStorage.setItem("relay_ap_planner_model", state.autopilotPlannerModel);
+      renderAutopilotConfigBar();
+    };
+  }
+  if (pEffSel) {
+    pEffSel.onchange = () => {
+      state.autopilotPlannerEffort = pEffSel.value || "";
+      localStorage.setItem("relay_ap_planner_effort", state.autopilotPlannerEffort);
+    };
+  }
+
   const host = document.getElementById("autopilotPlanHost");
   if (host) {
     host.onchange = async (e) => {
@@ -4686,7 +4779,15 @@ function bindAutopilotEvents() {
         try {
           const data = await apiFetch(`/api/autopilot/${pid}/revise`, {
             method: "POST",
-            body: { revision_note: note },
+            body: {
+              revision_note: note,
+              planner_provider:
+                state.autopilotPlannerProvider && state.autopilotPlannerProvider !== "auto"
+                  ? state.autopilotPlannerProvider
+                  : null,
+              planner_model: state.autopilotPlannerModel || null,
+              planner_effort: state.autopilotPlannerEffort || null,
+            },
           });
           state.autopilotPlan = data.plan;
           renderAutopilotPlanCard();
