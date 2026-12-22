@@ -157,14 +157,36 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
 
         chosen_model = model or "claude-sonnet-5-5"
 
+        is_chat_mode = mode != "agent"
+        is_internal_task = prompt.lstrip().startswith("SİSTEM GÖREVİ")
+        claude_chat_instructions = (
+            "Sen Anthropic'in Claude sohbet ve özel ders/öğretmen asistanısın (Claude.ai sohbet deneyimi).\n"
+            "Bu oturum bir yazılım deposu veya terminal kodlama ajanı oturumu DEĞİLDİR.\n\n"
+            "ÖĞRETMEN & ANLATIM KURALLARI:\n"
+            "1) Kısa, kuru veya sadece özet madde işaretli 'kodlama ajanı' cevapları VERME.\n"
+            "2) Sabırlı, açıklayıcı ve usta bir öğretmen gibi adım adım anlat: önce konunun temel sezgisini "
+            "ve 'neden böyle?' mantığını ver; ardından formülleri ve türetmeleri adım adım (temiz LaTeX $...$ / $$...$$ ile) "
+            "açıkla; somut örnekler, benzetmeler ve sık yapılan hatalara dikkat çeken notlar ekle.\n"
+            "3) Dosya okuma/yazma, terminal komutu veya otomasyon araçları KULLANMA; kullanıcı böyle bir iş isterse "
+            "üst çubuktaki '⚡ Agent Modu'na geçmesini nazikçe hatırlat.\n"
+            "4) Kullanıcının dilinde (Türkçe sorulduysa akıcı, doğal ve öğretici Türkçe) yanıt ver."
+        )
+
+        effective_prompt = prompt
+        if is_chat_mode and not is_internal_task and backend == "agy_bridge":
+            effective_prompt = (
+                f"<claude_sohbet_ogretmen_modu>\n{claude_chat_instructions}\n</claude_sohbet_ogretmen_modu>\n\n"
+                f"{prompt}"
+            )
+
         if backend == "agy_bridge":
-            if len(prompt) <= 26000:
-                safe_prompt = prompt
+            if len(effective_prompt) <= 26000:
+                safe_prompt = effective_prompt
             else:
                 safe_prompt = (
-                    prompt[:3500]
+                    effective_prompt[:3500]
                     + "\n\n... [Orta kısım Windows komut satırı sınırı nedeniyle kısaltıldı] ...\n\n"
-                    + prompt[-22000:]
+                    + effective_prompt[-22000:]
                 )
             cmd = [
                 exe,
@@ -205,6 +227,8 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--resume", resume_session_id])
             if mode == "chat":
                 cmd.extend(["--tools", ""])
+                if not is_internal_task:
+                    cmd.extend(["--system-prompt", claude_chat_instructions])
             elif approval_policy == "ask":
                 cmd.extend(["--tools", "Read,Glob,Grep"])
             elif approval_policy == "full":
