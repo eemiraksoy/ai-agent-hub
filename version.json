@@ -1,6 +1,6 @@
 {
-  "version": "1.3.2",
+  "version": "1.3.3",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Claude Sohbet Modu'na adım adım öğretmen/ders anlatımı kişiliği eklendi (hem doğrudan Claude CLI --system-prompt hem Antigravity köprüsü için)"
+  "notes": "Yerel senkronizasyonda chat_sandbox ve iç test/subagent sohbetlerinin tekrar içe aktarılması kalıcı olarak engellendi"
 }

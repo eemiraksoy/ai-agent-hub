@@ -31,7 +31,30 @@ SUBAGENT_NOISE_PREFIXES = (
     "Navigate to http://127.0.0.1:",
     "Side conversation boundary.",
     "Verification completed and reported to the caller",
+    "Bu oturum çoklu-AI çalışma alanında devam ediyor",
+    "Generated and verified the illustration",
+    "Sent the generated illustration",
+    "Done. Sent the generated image",
+    "Generated the illustration",
+    "Illustration generated and sent",
+    "Image generated and sent",
+    "SİSTEM GÖREVİ",
+    "<claude_sohbet_ogretmen_modu>",
 )
+
+
+def is_ignored_internal_session(parsed: dict[str, Any] | None) -> bool:
+    if not parsed:
+        return True
+    cwd = parsed.get("cwd")
+    pname = str(parsed.get("project_name") or "").strip().lower()
+    fpath = str(parsed.get("file_path") or "").lower().replace("/", "\\")
+    title = str(parsed.get("title") or "").strip()
+    if is_own_hub_sandbox_dir(cwd) or pname == "chat_sandbox" or "chat_sandbox" in fpath:
+        return True
+    if any(title.lower().startswith(p.lower()) for p in SUBAGENT_NOISE_PREFIXES):
+        return True
+    return False
 
 
 def is_codex_temp_scratch_dir(path_str: str | None) -> bool:
@@ -747,7 +770,7 @@ class ExternalHistoryScanner:
                 dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
                 for d in dirs:
                     parsed = parse_antigravity_transcript(d)
-                    if parsed:
+                    if parsed and not is_ignored_internal_session(parsed):
                         self._index_cache[parsed["external_id"]] = parsed
                         results.append(self._to_summary(parsed))
 
@@ -755,7 +778,7 @@ class ExternalHistoryScanner:
             if gem_tmp.is_dir():
                 for fp in sorted(gem_tmp.glob("*/chats/*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
                     parsed = parse_gemini_cli_chat_json(fp)
-                    if parsed and parsed["external_id"] not in self._index_cache:
+                    if parsed and not is_ignored_internal_session(parsed) and parsed["external_id"] not in self._index_cache:
                         self._index_cache[parsed["external_id"]] = parsed
                         results.append(self._to_summary(parsed))
 
@@ -765,7 +788,7 @@ class ExternalHistoryScanner:
             if claude_dir.is_dir():
                 for fp in sorted(claude_dir.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
                     parsed = parse_claude_transcript(fp)
-                    if parsed:
+                    if parsed and not is_ignored_internal_session(parsed):
                         self._index_cache[parsed["external_id"]] = parsed
                         results.append(self._to_summary(parsed))
 
@@ -785,6 +808,8 @@ class ExternalHistoryScanner:
         """
         discovered_projects = self.discover_projects()
         for p in discovered_projects:
+            if str(p.get("name") or "").strip().lower() == "chat_sandbox" or is_own_hub_sandbox_dir(p.get("path")):
+                continue
             db.upsert_project(name=p["name"], path=p["path"], source=p["source"])
 
         summaries = self.scan_all(limit=500)
@@ -793,17 +818,19 @@ class ExternalHistoryScanner:
 
         for summ in summaries:
             detail = self._index_cache.get(summ.external_id)
-            if not detail:
+            if not detail or is_ignored_internal_session(detail):
                 continue
             cwd = detail.get("cwd")
-            has_valid_cwd = bool(cwd and Path(cwd).is_dir())
+            has_valid_cwd = bool(cwd and Path(cwd).is_dir() and not is_own_hub_sandbox_dir(cwd))
             proj_name = detail.get("project_name")
-            if proj_name:
+            if proj_name and str(proj_name).strip().lower() != "chat_sandbox":
                 db.upsert_project(
                     name=proj_name,
                     path=cwd if has_valid_cwd else None,
                     source=detail["provider"],
                 )
+            elif str(proj_name or "").strip().lower() == "chat_sandbox":
+                proj_name = None
 
             existing = db.get_thread_by_external_id(summ.external_id)
             if existing:
