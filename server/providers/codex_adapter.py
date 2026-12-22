@@ -268,12 +268,15 @@ class CodexCLIAdapter(BaseCLIAdapter):
             extra_flags.extend(["-i", img])
 
         if resume_session_id:
+            if approval_policy == "full":
+                policy_flags = ["--dangerously-bypass-approvals-and-sandbox", "--trust"]
+            else:
+                policy_flags = ["-c", 'approval_policy="never"']
             cmd = [
                 exe,
                 "exec",
                 "resume",
-                "-c",
-                'approval_policy="never"',
+                *policy_flags,
                 *extra_flags,
                 "--skip-git-repo-check",
                 "--json",
@@ -284,7 +287,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
             dir_flags: list[str] = []
             for d in extra_dirs or []:
                 dir_flags.extend(["--add-dir", d])
-            if mode == "agent" and approval_policy == "full":
+            if approval_policy == "full":
                 cmd = [
                     exe,
                     "exec",
@@ -292,13 +295,25 @@ class CodexCLIAdapter(BaseCLIAdapter):
                     *dir_flags,
                     "--skip-git-repo-check",
                     "--dangerously-bypass-approvals-and-sandbox",
+                    "--trust",
+                    "--json",
+                    "-",
+                ]
+            elif approval_policy == "auto":
+                # Route MCP & tool approvals through Codex automatic review (works in both Chat & Agent modes)
+                cmd = [
+                    exe,
+                    "exec",
+                    *extra_flags,
+                    *dir_flags,
+                    "--skip-git-repo-check",
+                    "--approve-for-me",
+                    "--trust",
                     "--json",
                     "-",
                 ]
             else:
-                sandbox_mode = (
-                    "read-only" if (mode == "chat" or approval_policy == "ask") else "workspace-write"
-                )
+                sandbox_mode = "read-only"
                 cmd = [
                     exe,
                     "exec",
@@ -310,10 +325,8 @@ class CodexCLIAdapter(BaseCLIAdapter):
                     "--sandbox",
                     sandbox_mode,
                     "--json",
+                    "-",
                 ]
-                if mode == "agent" and approval_policy == "auto":
-                    cmd.append("--approve-for-me")
-                cmd.append("-")
 
         state: dict[str, Any] = {
             "session_id": resume_session_id,
