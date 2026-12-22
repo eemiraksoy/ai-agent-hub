@@ -658,6 +658,7 @@ function handleWsEvent(ev) {
 
   if (ev.type === "approval_resolved") {
     state.pendingApprovals = state.pendingApprovals.filter((a) => a.id !== ev.approval_id);
+    closeTrackedNotification(`approval-${ev.approval_id}`);
     renderPendingApprovals();
     return;
   }
@@ -786,19 +787,35 @@ async function ensureNotificationPermission() {
   }
 }
 
+const _activeOsNotifications = new Map();
+
+function closeTrackedNotification(key) {
+  const n = _activeOsNotifications.get(key);
+  if (n) {
+    try {
+      n.close();
+    } catch (_e) {}
+    _activeOsNotifications.delete(key);
+  }
+}
+
 function showApprovalNotification(ev) {
   if (!state.notifyEnabled || !("Notification" in window)) return;
   if (Notification.permission !== "granted") return;
+  // Only show Windows toast when Relay is NOT focused (user is in another window/app)
+  if (!document.hidden && document.hasFocus()) return;
+
   const provLabel = getProviderMeta(ev.provider || "codex", "chat").label;
   const title = ev.approval?.title || "İşlem Onayı";
   const detail = String(ev.approval?.detail || "Devam etmek için onayınız gerekiyor.").slice(0, 120);
+  const key = `approval-${ev.approval?.id || Date.now()}`;
   try {
     const n = new Notification(`⚠️ Relay • ${provLabel} onay istiyor`, {
       body: `${title}\n${detail}`,
       icon: "/icon-192.png",
-      tag: `relay-approval-${ev.approval?.id || Date.now()}`,
-      requireInteraction: true,
+      tag: `relay-${key}`,
     });
+    _activeOsNotifications.set(key, n);
     n.onclick = () => {
       try {
         window.focus();
@@ -806,8 +823,9 @@ function showApprovalNotification(ev) {
       if (ev.thread_id && (!state.activeThread || state.activeThread.id !== ev.thread_id)) {
         selectThread(ev.thread_id);
       }
-      n.close();
+      closeTrackedNotification(key);
     };
+    setTimeout(() => closeTrackedNotification(key), 3000);
     playSoftNotificationChime();
   } catch (_e) {}
 }
@@ -876,6 +894,11 @@ function showReplyNotification(ev, force = false) {
       }
       n.close();
     };
+    setTimeout(() => {
+      try {
+        n.close();
+      } catch (_e) {}
+    }, 3500);
     playSoftNotificationChime();
   } catch (_e) {
     // ignore OS notification error
@@ -3520,6 +3543,7 @@ function bindEvents() {
         });
       } catch (_e) {}
       state.pendingApprovals = state.pendingApprovals.filter((a) => a.id !== aid);
+      closeTrackedNotification(`approval-${aid}`);
       renderPendingApprovals();
     };
   }

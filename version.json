@@ -1,6 +1,6 @@
 {
-  "version": "1.2.8",
+  "version": "1.2.9",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "ChatGPT (Codex) artık interaktif app-server üzerinden çalışıyor: Gmail/MCP araçları için canlı İzin Ver/Reddet kartı + Windows onay bildirimi (Tam erişimde otomatik onay) ve başlangıçta kapalı proje klasörleri eklendi"
+  "notes": "Windows onay bildirimi artık yalnızca Relay arka plandayken gelir, 3 saniye sonra otomatik kapanır ve onay/reddedilince anında kaybolur"
 }
