@@ -1,6 +1,6 @@
 {
-  "version": "1.2.5",
+  "version": "1.2.6",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Mesaj gönderirken veya cevap geldiğinde sohbetin aniden yukarı kayması sorunu düzeltildi (yukarı kaydırma koruması + overflow-anchor + kesin alt hizalama)"
+  "notes": "Yanıt geldiğinde Windows masaüstü bildirimi (tıklayınca ilgili sohbete odaklanma + hafif ses + Ayarlar'dan aç/kapat ve Test Et) eklendi"
 }

@@ -50,6 +50,7 @@ const state = {
   voiceActive: false,
   whisperAvailable: false,
   compactThreshold: Number(localStorage.getItem("aihub_compact_threshold") || 80000),
+  notifyEnabled: localStorage.getItem("relay_notify_enabled") !== "0",
   theme: localStorage.getItem("aihub_theme") || "charcoal",
   fontSize: localStorage.getItem("aihub_fontsize") || "md",
   activeThread: null,
@@ -702,8 +703,106 @@ function handleWsEvent(ev) {
         refreshDiff();
       }
     }
+    showReplyNotification(ev);
     renderSidebarList();
     updateRunningUi();
+  }
+}
+
+function playSoftNotificationChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.11);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.055, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.23);
+    setTimeout(() => ctx.close().catch(() => {}), 400);
+  } catch (_e) {
+    // ignore audio autoplay restrictions
+  }
+}
+
+function updateNotificationStatusUi() {
+  const chk = document.getElementById("chkNotifyReplies");
+  const st = document.getElementById("notifyPermStatus");
+  if (chk) chk.checked = Boolean(state.notifyEnabled);
+  if (!st) return;
+  if (!("Notification" in window)) {
+    st.textContent = "Tarayıcı desteklemiyor";
+    return;
+  }
+  const p = Notification.permission;
+  if (p === "granted") st.textContent = "✓ İzin verildi";
+  else if (p === "denied") st.textContent = "⚠ Tarayıcıda engelli (adres çubuğundan izin verin)";
+  else st.textContent = "İlk mesajda izin istenecek";
+}
+
+async function ensureNotificationPermission() {
+  if (!state.notifyEnabled || !("Notification" in window)) return false;
+  if (Notification.permission === "granted") return true;
+  if (Notification.permission === "denied") {
+    updateNotificationStatusUi();
+    return false;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    updateNotificationStatusUi();
+    return perm === "granted";
+  } catch {
+    return false;
+  }
+}
+
+function showReplyNotification(ev, force = false) {
+  if (!state.notifyEnabled || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+
+  const isBackground = document.hidden || !document.hasFocus();
+  const isOtherThread =
+    !state.activeThread || (ev.thread_id && state.activeThread.id !== ev.thread_id);
+  if (!force && !isBackground && !isOtherThread) return;
+
+  const provId = ev.message?.provider || ev.thread?.active_provider || "gemini";
+  const provLabel = getProviderMeta(provId, ev.thread?.mode || "chat").label;
+  const threadTitle = ev.thread?.title || "Relay Sohbeti";
+  const rawBody = String(ev.message?.content || "Yanıt hazır.")
+    .replace(/```[\s\S]*?```/g, "[kod]")
+    .replace(/[#*_`>$]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const preview = rawBody.length > 115 ? rawBody.slice(0, 115) + "…" : rawBody;
+
+  try {
+    const n = new Notification(`Relay • ${provLabel} yanıtladı`, {
+      body: `${threadTitle}\n${preview}`,
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: ev.thread_id ? `relay-reply-${ev.thread_id}` : "relay-reply",
+      renotify: true,
+    });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch (_e) {}
+      if (ev.thread_id && (!state.activeThread || state.activeThread.id !== ev.thread_id)) {
+        selectThread(ev.thread_id);
+      }
+      n.close();
+    };
+    playSoftNotificationChime();
+  } catch (_e) {
+    // ignore OS notification error
   }
 }
 
@@ -2065,6 +2164,7 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
   let text = hasOverride ? overrideText.trim() : input.value.trim();
   const readyAtts = hasOverride ? [] : state.pendingAttachments.filter((a) => !a._converting);
   if (!text && !readyAtts.length) return;
+  ensureNotificationPermission();
 
   // Hide slash menu if open
   const slashMenu = document.getElementById("slashMenu");
@@ -3644,6 +3744,37 @@ function bindEvents() {
       state.compactThreshold = Number(compactSel.value || 0);
       localStorage.setItem("aihub_compact_threshold", String(state.compactThreshold));
       updateContextTokenCounter();
+    };
+  }
+  const chkNotify = document.getElementById("chkNotifyReplies");
+  const btnTestNotify = document.getElementById("btnTestNotification");
+  updateNotificationStatusUi();
+  if (chkNotify) {
+    chkNotify.onchange = async () => {
+      state.notifyEnabled = chkNotify.checked;
+      localStorage.setItem("relay_notify_enabled", state.notifyEnabled ? "1" : "0");
+      if (state.notifyEnabled) await ensureNotificationPermission();
+      updateNotificationStatusUi();
+    };
+  }
+  if (btnTestNotify) {
+    btnTestNotify.onclick = async () => {
+      state.notifyEnabled = true;
+      localStorage.setItem("relay_notify_enabled", "1");
+      const ok = await ensureNotificationPermission();
+      updateNotificationStatusUi();
+      if (ok) {
+        showReplyNotification(
+          {
+            thread_id: state.activeThread?.id,
+            thread: { title: state.activeThread?.title || "Relay Bildirim Testi", active_provider: state.selectedProvider },
+            message: { provider: state.selectedProvider, content: "Windows bildirimleri başarıyla çalışıyor!" },
+          },
+          true
+        );
+      } else {
+        alert("Tarayıcı bildirim izni verilmedi. Adres çubuğundaki kilit/ayar simgesinden Bildirimler'i 'İzin Ver' yapın.");
+      }
     };
   }
   document.getElementById("btnAddTemplate").onclick = async () => {

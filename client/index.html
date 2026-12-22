@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261222a" />
+  <link rel="stylesheet" href="/styles.css?v=20261222b" />
 </head>
 <body>
   <div class="app-shell">
@@ -323,6 +323,14 @@
               <option value="0">Kapalı (Öneri Gösterme)</option>
             </select>
           </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+              <input id="chkNotifyReplies" type="checkbox" checked />
+              <span>🔔 Yanıt geldiğinde Windows bildirimi gönder</span>
+            </label>
+            <button id="btnTestNotification" type="button" class="btn btn-sm" style="font-size:11px;padding:3px 8px;">Test Et</button>
+            <span id="notifyPermStatus" style="font-size:11px;color:var(--text-muted);"></span>
+          </div>
         </div>
 
         <!-- PERSONAL SLASH TEMPLATES -->
@@ -550,6 +558,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261222a"></script>
+  <script type="module" src="/app.js?v=20261222b"></script>
 </body>
 </html>
