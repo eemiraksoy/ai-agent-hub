@@ -1,6 +1,6 @@
 {
-  "version": "1.2.4",
+  "version": "1.2.5",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Windows'ta arka planda anlık açılıp kapanan siyah konsol penceresi (CREATE_NO_WINDOW + SW_HIDE) tüm alt süreçlerde tamamen kapatıldı; uygulama arka plandayken gereksiz kota yoklaması durduruldu"
+  "notes": "Mesaj gönderirken veya cevap geldiğinde sohbetin aniden yukarı kayması sorunu düzeltildi (yukarı kaydırma koruması + overflow-anchor + kesin alt hizalama)"
 }

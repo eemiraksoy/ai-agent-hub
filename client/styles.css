@@ -2465,10 +2465,9 @@ html, body {
   background: var(--bg-hover, rgba(255, 255, 255, 0.1));
 }
 
-/* Smooth 60fps Virtualized Painting for Long Chats & Sidebar */
-.msg-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 120px;
+/* Smooth 60fps Painting without Scroll-Height Jumps */
+.messages-scroll {
+  overflow-anchor: none;
 }
 
 .chat-row-item {

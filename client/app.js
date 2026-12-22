@@ -76,6 +76,8 @@ const state = {
   visibleMessageCount: 15,
   sidebarVisibleRecent: 40,
   _loadingOlderMessages: false,
+  _suppressScrollLoadUntil: 0,
+  _lastMsgScrollTop: 0,
   _streamRenderTimer: null,
   _streamPendingMsg: null,
   diffOpen: false,
@@ -667,18 +669,32 @@ function handleWsEvent(ev) {
   }
 
   if (ev.type === "turn_completed") {
+    if (state._streamRenderTimer) {
+      clearTimeout(state._streamRenderTimer);
+      state._streamRenderTimer = null;
+      state._streamPendingMsg = null;
+    }
     state.activeThreadIds.delete(ev.thread_id);
     if (ev.thread) {
       upsertThreadInList(ev.thread);
     }
     if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      const sc = document.getElementById("messagesScroll");
+      const wasNearBottom =
+        !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight < 280;
+      const prevScrollTop = sc ? sc.scrollTop : 0;
+
       if (ev.thread) state.activeThread = ev.thread;
       if (ev.message) {
         const idx = state.messages.findIndex((m) => m.id === ev.message.id);
         if (idx >= 0) state.messages[idx] = ev.message;
         else state.messages.push(ev.message);
       }
-      renderMessages(true);
+      renderMessages(wasNearBottom);
+      if (!wasNearBottom && sc) {
+        sc.scrollTop = prevScrollTop;
+        state._lastMsgScrollTop = prevScrollTop;
+      }
       renderTopbar();
       updateSwitchNotice();
       loadQuotas(true);
@@ -1264,6 +1280,8 @@ function renderMessages(scrollToBottom = false) {
     return;
   }
 
+  state._suppressScrollLoadUntil = Date.now() + 450;
+
   const isThreadRunning =
     state.activeThread && state.activeThreadIds.has(state.activeThread.id);
   const lastId = state.messages[state.messages.length - 1]?.id;
@@ -1287,7 +1305,14 @@ function renderMessages(scrollToBottom = false) {
 
   if (scrollToBottom) {
     const sc = document.getElementById("messagesScroll");
-    sc.scrollTop = sc.scrollHeight;
+    if (sc) {
+      sc.scrollTop = sc.scrollHeight;
+      state._lastMsgScrollTop = sc.scrollTop;
+      requestAnimationFrame(() => {
+        sc.scrollTop = sc.scrollHeight;
+        state._lastMsgScrollTop = sc.scrollTop;
+      });
+    }
   }
 }
 
@@ -3249,13 +3274,17 @@ function bindEvents() {
     }
   };
 
-  // Automatic infinite upward scroll for older messages (initial 15 -> +20 on scroll up)
+  // Automatic infinite upward scroll for older messages (ONLY when user actively scrolls UP!)
   const msgScrollEl = document.getElementById("messagesScroll");
   if (msgScrollEl) {
     msgScrollEl.addEventListener(
       "scroll",
       () => {
-        if (msgScrollEl.scrollTop < 160 && state.visibleMessageCount < state.messages.length) {
+        const currTop = msgScrollEl.scrollTop;
+        const scrollingUp = currTop < state._lastMsgScrollTop;
+        state._lastMsgScrollTop = currTop;
+        if (Date.now() < state._suppressScrollLoadUntil) return;
+        if (scrollingUp && currTop < 140 && state.visibleMessageCount < state.messages.length) {
           loadOlderMessagesOnScroll();
         }
       },
