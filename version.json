@@ -1,6 +1,6 @@
 {
-  "version": "1.2.7",
+  "version": "1.2.8",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "ChatGPT (Codex) Gmail/MCP araç izinleri düzeltildi: Tam erişim ve Benim için onayla modları artık Sohbet Modu ve devam eden oturumlarda (resume) da geçerli"
+  "notes": "ChatGPT (Codex) artık interaktif app-server üzerinden çalışıyor: Gmail/MCP araçları için canlı İzin Ver/Reddet kartı + Windows onay bildirimi (Tam erişimde otomatik onay) ve başlangıçta kapalı proje klasörleri eklendi"
 }

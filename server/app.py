@@ -57,6 +57,7 @@ class OrchestratorHub:
                 get_custom_path=lambda: self.db.get_setting("bin_codex")
             ),
         }
+        self.pending_approvals: dict[str, asyncio.Future[str]] = {}
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         if not self.ws_clients:
@@ -606,6 +607,29 @@ class OrchestratorHub:
                         }
                     )
 
+        async def _on_approval_request(req: dict[str, Any]) -> str:
+            aid = str(req.get("id") or uuid.uuid4())
+            req["id"] = aid
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[str] = loop.create_future()
+            self.pending_approvals[aid] = fut
+            await self.broadcast(
+                {
+                    "type": "approval_request",
+                    "thread_id": thread_id,
+                    "thread_title": thread.title,
+                    "message_id": assistant_message_id,
+                    "provider": provider,
+                    "approval": req,
+                }
+            )
+            try:
+                return await asyncio.wait_for(fut, timeout=180.0)
+            except Exception:
+                return "decline"
+            finally:
+                self.pending_approvals.pop(aid, None)
+
         handoff_used = initial_handoff
         effective_prompt = handoff_used.final_prompt
         if thread.mode == "agent" and approval_policy == "ask":
@@ -630,6 +654,7 @@ class OrchestratorHub:
                 image_paths=image_paths,
                 extra_dirs=extra_dirs,
                 approval_policy=approval_policy,
+                approval_callback=_on_approval_request,
             )
 
             # Automatic fallback if --resume session expired or belonged to another folder
@@ -664,6 +689,7 @@ class OrchestratorHub:
                     image_paths=image_paths,
                     extra_dirs=extra_dirs,
                     approval_policy=approval_policy,
+                    approval_callback=_on_approval_request,
                 )
 
             after_snap = (
@@ -1178,6 +1204,18 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
             return web.json_response({"error": "Dosya bulunamadı."}, status=404)
         return web.FileResponse(Path(meta["path"]))
 
+    async def api_resolve_approval(request: web.Request) -> web.Response:
+        aid = request.match_info["approval_id"]
+        body = await request.json() if request.can_read_body else {}
+        decision = "accept" if str(body.get("decision") or "").lower() == "accept" else "decline"
+        fut = hub.pending_approvals.get(aid)
+        if fut and not fut.done():
+            fut.set_result(decision)
+        await hub.broadcast(
+            {"type": "approval_resolved", "approval_id": aid, "decision": decision}
+        )
+        return web.json_response({"ok": True, "approval_id": aid, "decision": decision})
+
     async def api_cancel_run(request: web.Request) -> web.Response:
         tid = request.match_info["id"]
         stopped = hub.cancel_thread_run(tid)
@@ -1502,6 +1540,7 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     app.router.add_delete("/api/threads/{id}", api_delete_thread)
     app.router.add_delete("/api/threads/{id}/messages/{msg_id}", api_delete_message)
     app.router.add_post("/api/threads/{id}/messages", api_send_message)
+    app.router.add_post("/api/approvals/{approval_id}", api_resolve_approval)
     app.router.add_post("/api/threads/{id}/cancel", api_cancel_run)
     app.router.add_post("/api/threads/{id}/summarize", api_build_summary)
     app.router.add_post("/api/threads/{id}/compact", api_compact_thread)

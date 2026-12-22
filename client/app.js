@@ -38,7 +38,8 @@ const state = {
   sidebarView: "chats", // "chats" | "projects"
   threads: [],
   projects: [],
-  collapsedProjects: new Set(),
+  expandedProjects: new Set(), // Projects start collapsed on app load!
+  pendingApprovals: [], // Live interactive approval requests from Codex app-server
   projectsSectionCollapsed: false,
   templates: [],
   editingProjectId: null,
@@ -640,6 +641,27 @@ function handleWsEvent(ev) {
     return;
   }
 
+  if (ev.type === "approval_request") {
+    const req = ev.approval;
+    if (req && !state.pendingApprovals.find((a) => a.id === req.id)) {
+      state.pendingApprovals.push({
+        ...req,
+        thread_id: ev.thread_id,
+        thread_title: ev.thread_title || "Relay",
+        provider: ev.provider || "codex",
+      });
+      renderPendingApprovals();
+      showApprovalNotification(ev);
+    }
+    return;
+  }
+
+  if (ev.type === "approval_resolved") {
+    state.pendingApprovals = state.pendingApprovals.filter((a) => a.id !== ev.approval_id);
+    renderPendingApprovals();
+    return;
+  }
+
   if (ev.type === "tool_event") {
     if (state.activeThread && state.activeThread.id === ev.thread_id) {
       const target = state.messages.find((m) => m.id === ev.message_id);
@@ -762,6 +784,60 @@ async function ensureNotificationPermission() {
   } catch {
     return false;
   }
+}
+
+function showApprovalNotification(ev) {
+  if (!state.notifyEnabled || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+  const provLabel = getProviderMeta(ev.provider || "codex", "chat").label;
+  const title = ev.approval?.title || "İşlem Onayı";
+  const detail = String(ev.approval?.detail || "Devam etmek için onayınız gerekiyor.").slice(0, 120);
+  try {
+    const n = new Notification(`⚠️ Relay • ${provLabel} onay istiyor`, {
+      body: `${title}\n${detail}`,
+      icon: "/icon-192.png",
+      tag: `relay-approval-${ev.approval?.id || Date.now()}`,
+      requireInteraction: true,
+    });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch (_e) {}
+      if (ev.thread_id && (!state.activeThread || state.activeThread.id !== ev.thread_id)) {
+        selectThread(ev.thread_id);
+      }
+      n.close();
+    };
+    playSoftNotificationChime();
+  } catch (_e) {}
+}
+
+function renderPendingApprovals() {
+  const bar = document.getElementById("approvalRequestsBar");
+  if (!bar) return;
+  if (!state.pendingApprovals.length) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.innerHTML = state.pendingApprovals
+    .map((a) => {
+      const provLabel = getProviderMeta(a.provider || "codex", "chat").label;
+      return `
+        <div class="approval-req-card" data-aid="${escapeHtml(a.id)}">
+          <div class="approval-req-info">
+            <div class="approval-req-title">⚠️ ${escapeHtml(provLabel)} izin istiyor: <b>${escapeHtml(a.title || "İşlem")}</b></div>
+            <div class="approval-req-detail">${escapeHtml(a.detail || "")}</div>
+          </div>
+          <div class="approval-req-actions">
+            <button type="button" class="btn btn-sm btn-primary" data-approve-id="${escapeHtml(a.id)}" data-approve-dec="accept">✓ İzin Ver</button>
+            <button type="button" class="btn btn-sm btn-danger" data-approve-id="${escapeHtml(a.id)}" data-approve-dec="decline">✕ Reddet</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
 }
 
 function showReplyNotification(ev, force = false) {
@@ -1144,7 +1220,8 @@ function renderSidebarList() {
     } else {
       for (const g of sortedGroups) {
         const key = g.name.toLowerCase();
-        const collapsed = state.collapsedProjects.has(key);
+        const searchActive = Boolean((document.getElementById("searchInput")?.value || "").trim());
+        const collapsed = !searchActive && !state.expandedProjects.has(key);
         const folderIcon = collapsed ? "📁" : "📂";
         const instrBadge = g.custom_instructions ? ' <span title="Kalıcı talimat aktif" style="font-size:10px;opacity:0.8;">⭐</span>' : "";
         const childrenHtml = collapsed
@@ -2973,8 +3050,8 @@ function bindEvents() {
     const toggleHeader = e.target.closest("[data-proj-toggle]");
     if (toggleHeader) {
       const key = toggleHeader.getAttribute("data-proj-toggle");
-      if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
-      else state.collapsedProjects.add(key);
+      if (state.expandedProjects.has(key)) state.expandedProjects.delete(key);
+      else state.expandedProjects.add(key);
       renderSidebarList();
       return;
     }
@@ -3426,6 +3503,26 @@ function bindEvents() {
     await apiFetch(`/api/threads/${state.activeThread.id}/diff/reset`, { method: "POST" });
     await refreshDiff();
   };
+
+  // Live Interactive Approval Request buttons (✓ İzin Ver / ✕ Reddet)
+  const approvalReqBar = document.getElementById("approvalRequestsBar");
+  if (approvalReqBar) {
+    approvalReqBar.onclick = async (e) => {
+      const btn = e.target.closest("[data-approve-id]");
+      if (!btn) return;
+      const aid = btn.dataset.approveId;
+      const dec = btn.dataset.approveDec || "decline";
+      btn.disabled = true;
+      try {
+        await apiFetch(`/api/approvals/${encodeURIComponent(aid)}`, {
+          method: "POST",
+          body: { decision: dec },
+        });
+      } catch (_e) {}
+      state.pendingApprovals = state.pendingApprovals.filter((a) => a.id !== aid);
+      renderPendingApprovals();
+    };
+  }
 
   // Right Collapsible Overview Panel
   const btnToggleOverview = document.getElementById("btnToggleOverview");

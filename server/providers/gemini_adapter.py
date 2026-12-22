@@ -296,6 +296,7 @@ class GeminiCLIAdapter(BaseCLIAdapter):
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
         approval_policy: str = "auto",
+        approval_callback: Any = None,
     ) -> AdapterRunResult:
         exe, flavor = self.resolve_binary_with_flavor()
         if not exe:

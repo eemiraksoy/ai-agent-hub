@@ -145,6 +145,7 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
         approval_policy: str = "auto",
+        approval_callback: Any = None,
     ) -> AdapterRunResult:
         exe, backend = self.resolve_binary_with_backend()
         if not exe or backend not in ("claude", "agy_bridge"):

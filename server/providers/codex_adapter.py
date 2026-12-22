@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from server.providers.base import (
     AdapterRunResult,
@@ -12,6 +14,8 @@ from server.providers.base import (
     ProviderHealth,
     StreamCallback,
     find_executable,
+    hidden_subprocess_kwargs,
+    kill_process_tree,
 )
 
 
@@ -250,6 +254,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
         approval_policy: str = "auto",
+        approval_callback: Callable[[dict[str, Any]], Awaitable[str]] | None = None,
     ) -> AdapterRunResult:
         exe = self.resolve_binary()
         if not exe:
@@ -259,111 +264,333 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 error="Codex CLI bulunamadı.",
             )
 
-        extra_flags: list[str] = []
-        if model:
-            extra_flags.extend(["-m", model])
-        if reasoning_effort:
-            extra_flags.extend(["-c", f'model_reasoning_effort="{reasoning_effort}"'])
-        for img in image_paths or []:
-            extra_flags.extend(["-i", img])
-
-        if resume_session_id:
-            if approval_policy == "full":
-                policy_flags = ["--dangerously-bypass-approvals-and-sandbox", "--trust"]
-            else:
-                policy_flags = ["-c", 'approval_policy="never"']
-            cmd = [
-                exe,
-                "exec",
-                "resume",
-                *policy_flags,
-                *extra_flags,
-                "--skip-git-repo-check",
-                "--json",
-                resume_session_id,
-                "-",
-            ]
-        else:
-            dir_flags: list[str] = []
-            for d in extra_dirs or []:
-                dir_flags.extend(["--add-dir", d])
-            if approval_policy == "full":
-                cmd = [
-                    exe,
-                    "exec",
-                    *extra_flags,
-                    *dir_flags,
-                    "--skip-git-repo-check",
-                    "--dangerously-bypass-approvals-and-sandbox",
-                    "--trust",
-                    "--json",
-                    "-",
-                ]
-            elif approval_policy == "auto":
-                # Route MCP & tool approvals through Codex automatic review (works in both Chat & Agent modes)
-                cmd = [
-                    exe,
-                    "exec",
-                    *extra_flags,
-                    *dir_flags,
-                    "--skip-git-repo-check",
-                    "--approve-for-me",
-                    "--trust",
-                    "--json",
-                    "-",
-                ]
-            else:
-                sandbox_mode = "read-only"
-                cmd = [
-                    exe,
-                    "exec",
-                    "-c",
-                    'approval_policy="never"',
-                    *extra_flags,
-                    *dir_flags,
-                    "--skip-git-repo-check",
-                    "--sandbox",
-                    sandbox_mode,
-                    "--json",
-                    "-",
-                ]
-
-        state: dict[str, Any] = {
-            "session_id": resume_session_id,
-            "got_deltas": False,
-            "text_parts": [],
-            "plain_lines": [],
-            "tool_events": [],
-            "modified_files": [],
-            "error": None,
-        }
-
-        async def _handle_line(line: str) -> None:
-            for ev in parse_codex_jsonl_line(line, state):
-                await on_event(ev)
-
-        rc, stderr_text, cancelled = await self._spawn_and_stream_lines(
+        # Use interactive `codex app-server` JSON-RPC so MCP tools (Gmail, etc.) and
+        # real live Approve/Decline popups work cleanly instead of `approval_policy=never`!
+        return await self._run_via_app_server(
+            exe=exe,
             run_id=run_id,
-            cmd=cmd,
+            prompt=prompt,
             cwd=cwd,
-            stdin_text=prompt,
-            on_stdout_line=_handle_line,
+            mode=mode,
+            resume_session_id=resume_session_id,
+            on_event=on_event,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            image_paths=image_paths,
+            approval_policy=approval_policy,
+            approval_callback=approval_callback,
         )
 
-        final_text = "".join(state["text_parts"]).strip()
-        if not final_text and state["plain_lines"]:
-            final_text = "\n".join(state["plain_lines"]).strip()
+    async def _run_via_app_server(
+        self,
+        exe: str,
+        run_id: str,
+        prompt: str,
+        cwd: str,
+        mode: str,
+        resume_session_id: str | None,
+        on_event: StreamCallback,
+        model: str | None,
+        reasoning_effort: str | None,
+        image_paths: list[str] | None,
+        approval_policy: str,
+        approval_callback: Callable[[dict[str, Any]], Awaitable[str]] | None,
+    ) -> AdapterRunResult:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
 
-        err = state["error"]
-        if rc != 0 and not cancelled and not final_text:
-            err = err or stderr_text or f"Codex CLI hata kodu ile kapandı ({rc})."
+        proc = await asyncio.create_subprocess_exec(
+            exe,
+            "app-server",
+            cwd=cwd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            limit=8 * 1024 * 1024,
+            **hidden_subprocess_kwargs(),
+        )
+        self._active_procs[run_id] = proc
+        assert proc.stdin is not None and proc.stdout is not None
 
+        req_counter = 0
+
+        async def _send_json(obj: dict[str, Any]) -> None:
+            if proc.stdin is None or proc.returncode is not None:
+                return
+            payload = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+            proc.stdin.write(payload)
+            await proc.stdin.drain()
+
+        async def _send_request(method: str, params: dict[str, Any]) -> int:
+            nonlocal req_counter
+            req_counter += 1
+            rid = req_counter
+            await _send_json({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            return rid
+
+        async def _wait_for_response(expected_id: int, timeout: float = 20.0) -> dict[str, Any]:
+            while True:
+                line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
+                if not line_b:
+                    raise RuntimeError("Codex app-server beklenmedik şekilde kapandı.")
+                try:
+                    msg = json.loads(line_b.decode("utf-8", errors="replace"))
+                except Exception:
+                    continue
+                if msg.get("id") == expected_id and ("result" in msg or "error" in msg):
+                    return msg
+
+        def _build_approval_response(method: str, params: dict[str, Any], decision: str) -> dict[str, Any]:
+            accepted = decision == "accept"
+            if method == "mcpServer/elicitation/request":
+                return {"action": "accept" if accepted else "decline"}
+            if method == "item/permissions/requestApproval":
+                return {
+                    "permissions": params.get("permissions", {}) if accepted else {},
+                    "scope": "turn",
+                }
+            return {"decision": "accept" if accepted else "decline"}
+
+        def _describe_approval(method: str, params: dict[str, Any]) -> tuple[str, str]:
+            if method == "mcpServer/elicitation/request":
+                server_name = str(params.get("serverName") or "MCP")
+                msg_txt = str(params.get("message") or "").strip()
+                meta = params.get("_meta") or {}
+                tool_name = str(meta.get("toolName") or meta.get("tool") or server_name)
+                return f"{tool_name} ({server_name})", msg_txt or "Harici araç kullanımı için onay istiyor."
+            if method in ("item/commandExecution/requestApproval", "execCommandApproval"):
+                cmd_val = params.get("command") or params.get("parsedCmd") or ""
+                if isinstance(cmd_val, list):
+                    cmd_val = " ".join(str(x) for x in cmd_val)
+                reason = str(params.get("reason") or "")
+                return "Komut Çalıştırma", (f"{cmd_val}\n{reason}").strip() or "Terminal komutu çalıştırmak istiyor."
+            if method in ("item/fileChange/requestApproval", "applyPatchApproval"):
+                reason = str(params.get("reason") or "Dosya değişikliği yapmak istiyor.")
+                return "Dosya Değişikliği", reason
+            return method, str(params.get("reason") or params.get("message") or "İşlem için onay istiyor.")
+
+        text_parts: list[str] = []
+        got_deltas = False
+        tool_events: list[dict[str, Any]] = []
+        modified_files: list[str] = []
+        thread_id: str | None = resume_session_id
+        error_msg: str | None = None
+        cancelled = False
+
+        sandbox_mode = (
+            "danger-full-access"
+            if approval_policy == "full"
+            else ("workspace-write" if mode == "agent" else "read-only")
+        )
+        # Always use "on-request" so MCP tools (like gmail.send_email) ask for approval
+        # instead of being rejected with "approval policy is never"!
+        rpc_approval_policy = "on-request"
+
+        try:
+            init_id = await _send_request(
+                "initialize",
+                {
+                    "clientInfo": {"name": "relay", "version": "1.2.8"},
+                    "capabilities": {"experimentalApi": True},
+                },
+            )
+            await _wait_for_response(init_id, timeout=15.0)
+            await _send_json({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+            # Resume existing thread or start a new one
+            started_ok = False
+            if resume_session_id:
+                res_params: dict[str, Any] = {
+                    "threadId": resume_session_id,
+                    "cwd": cwd,
+                    "approvalPolicy": rpc_approval_policy,
+                    "sandbox": sandbox_mode,
+                }
+                if model:
+                    res_params["model"] = model
+                rid = await _send_request("thread/resume", res_params)
+                resp = await _wait_for_response(rid, timeout=20.0)
+                if "result" in resp and isinstance(resp["result"], dict):
+                    t_obj = resp["result"].get("thread") or {}
+                    thread_id = str(t_obj.get("id") or resume_session_id)
+                    started_ok = True
+
+            if not started_ok:
+                st_params: dict[str, Any] = {
+                    "cwd": cwd,
+                    "approvalPolicy": rpc_approval_policy,
+                    "sandbox": sandbox_mode,
+                }
+                if model:
+                    st_params["model"] = model
+                sid = await _send_request("thread/start", st_params)
+                resp = await _wait_for_response(sid, timeout=20.0)
+                if "error" in resp:
+                    raise RuntimeError(str(resp["error"].get("message") or resp["error"]))
+                t_obj = (resp.get("result") or {}).get("thread") or {}
+                thread_id = str(t_obj.get("id") or "")
+
+            if not thread_id:
+                raise RuntimeError("Codex oturumu başlatılamadı (threadId boş).")
+
+            # Build turn inputs (text + optional local images)
+            turn_inputs: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            for img in image_paths or []:
+                turn_inputs.append({"type": "localImage", "path": img})
+
+            turn_params: dict[str, Any] = {
+                "threadId": thread_id,
+                "input": turn_inputs,
+                "cwd": cwd,
+                "approvalPolicy": rpc_approval_policy,
+            }
+            if model:
+                turn_params["model"] = model
+            if reasoning_effort:
+                turn_params["effort"] = reasoning_effort
+
+            tid_req = await _send_request("turn/start", turn_params)
+
+            # Main event loop until turn/completed
+            while True:
+                line_b = await proc.stdout.readline()
+                if not line_b:
+                    break
+                raw = line_b.decode("utf-8", errors="replace").strip()
+                if not raw:
+                    continue
+                try:
+                    msg = json.loads(raw)
+                except Exception:
+                    continue
+
+                # Response to our turn/start request
+                if msg.get("id") == tid_req and "error" in msg:
+                    error_msg = str(msg["error"].get("message") or msg["error"])
+                    break
+
+                method = msg.get("method")
+                params = msg.get("params") or {}
+
+                # 1. Server-initiated interactive approval request!
+                if "id" in msg and isinstance(method, str):
+                    req_id = msg["id"]
+                    if method in (
+                        "mcpServer/elicitation/request",
+                        "item/commandExecution/requestApproval",
+                        "item/fileChange/requestApproval",
+                        "item/permissions/requestApproval",
+                        "applyPatchApproval",
+                        "execCommandApproval",
+                    ):
+                        title, detail = _describe_approval(method, params)
+                        if approval_policy == "full" or approval_callback is None:
+                            decision = "accept"
+                        else:
+                            decision = await approval_callback(
+                                {
+                                    "id": str(uuid.uuid4()),
+                                    "method": method,
+                                    "title": title,
+                                    "detail": detail,
+                                }
+                            )
+                        reply = _build_approval_response(method, params, decision)
+                        await _send_json({"jsonrpc": "2.0", "id": req_id, "result": reply})
+                        continue
+                    elif method == "item/tool/requestUserInput":
+                        await _send_json({"jsonrpc": "2.0", "id": req_id, "result": {"answers": {}}})
+                        continue
+
+                # 2. Streaming agent text deltas
+                if method == "item/agentMessage/delta":
+                    delta = str(params.get("delta") or "")
+                    if delta:
+                        got_deltas = True
+                        text_parts.append(delta)
+                        await on_event({"type": "text_delta", "delta": delta})
+                    continue
+
+                # 3. Tool calls / steps started or completed
+                if method in ("item/started", "item/completed"):
+                    item = params.get("item") or {}
+                    itype = str(item.get("type") or "")
+                    if method == "item/started" and itype in (
+                        "mcpToolCall",
+                        "commandExecution",
+                        "fileChange",
+                        "webSearch",
+                    ):
+                        t_name = (
+                            str(item.get("tool") or item.get("name") or itype)
+                            if itype == "mcpToolCall"
+                            else itype
+                        )
+                        t_sum = str(
+                            item.get("server")
+                            or item.get("command")
+                            or item.get("query")
+                            or ""
+                        )[:160]
+                        t_entry = {"name": t_name, "summary": t_sum, "status": "running"}
+                        tool_events.append(t_entry)
+                        await on_event({"type": "tool_event", "tool": t_entry})
+                    elif method == "item/completed":
+                        if itype == "agentMessage" and not got_deltas:
+                            txt = str(item.get("text") or "")
+                            if txt:
+                                text_parts.append(txt)
+                                await on_event({"type": "text_delta", "delta": txt})
+                        elif itype == "fileChange":
+                            for ch in item.get("changes") or []:
+                                if isinstance(ch, dict) and ch.get("path"):
+                                    p = str(ch["path"])
+                                    if p not in modified_files:
+                                        modified_files.append(p)
+                    continue
+
+                if method == "error":
+                    err_obj = params.get("error") or {}
+                    err_txt = str(err_obj.get("message") or params.get("message") or "")
+                    if err_txt and not params.get("willRetry"):
+                        error_msg = err_txt
+                    continue
+
+                if method == "turn/completed":
+                    turn_obj = params.get("turn") or {}
+                    if turn_obj.get("status") == "failed":
+                        err_obj = turn_obj.get("error") or {}
+                        error_msg = str(err_obj.get("message") or error_msg or "Codex yanıtı başarısız oldu.")
+                    elif turn_obj.get("status") == "interrupted":
+                        cancelled = True
+                    break
+
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception as exc:
+            error_msg = str(exc)
+        finally:
+            self._active_procs.pop(run_id, None)
+            if proc.returncode is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except Exception:
+                    if proc.pid:
+                        kill_process_tree(proc.pid)
+
+        final_text = "".join(text_parts).strip()
+        rc = 0 if (final_text or not error_msg) else 1
         return AdapterRunResult(
             text=final_text,
-            native_session_id=state["session_id"],
-            tool_events=state["tool_events"],
-            modified_files=state["modified_files"],
+            native_session_id=thread_id,
+            tool_events=tool_events,
+            modified_files=modified_files,
             exit_code=rc,
-            error=err,
+            error=error_msg,
             cancelled=cancelled,
         )

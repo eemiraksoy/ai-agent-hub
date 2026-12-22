@@ -140,6 +140,7 @@ class BaseCLIAdapter(ABC):
         image_paths: list[str] | None = None,
         extra_dirs: list[str] | None = None,
         approval_policy: str = "auto",
+        approval_callback: Callable[[dict[str, Any]], Awaitable[str]] | None = None,
     ) -> AdapterRunResult:
         raise NotImplementedError
 
