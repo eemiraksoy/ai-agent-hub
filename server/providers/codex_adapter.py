@@ -298,6 +298,17 @@ class CodexCLIAdapter(BaseCLIAdapter):
     ) -> AdapterRunResult:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
+        # Scrub desktop Codex IPC env vars so standalone app-server never clashes with Codex Desktop
+        for _k in (
+            "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+            "CODEX_WINDOWS_REGISTERED_CORE",
+            "CODEX_APP_TOOLS_PIPE_PATH",
+            "CODEX_SESSION_ID",
+            "CODEX_THREAD_ID",
+            "CODEX_MCP_PARENT_BINDING",
+            "CODEX_MCP_PARENT_PID",
+        ):
+            env.pop(_k, None)
 
         proc = await asyncio.create_subprocess_exec(
             exe,
@@ -378,20 +389,39 @@ class CodexCLIAdapter(BaseCLIAdapter):
         error_msg: str | None = None
         cancelled = False
 
-        sandbox_mode = (
-            "danger-full-access"
-            if approval_policy == "full"
-            else ("workspace-write" if mode == "agent" else "read-only")
+        is_chat_mode = mode != "agent"
+        if is_chat_mode:
+            sandbox_mode = "read-only"
+            rpc_approval_policy = "on-request"
+        else:
+            sandbox_mode = (
+                "danger-full-access"
+                if approval_policy == "full"
+                else "workspace-write"
+            )
+            # Always use "on-request" so MCP tools (like gmail.send_email) ask for approval
+            # instead of being rejected with "approval policy is never"!
+            rpc_approval_policy = "on-request"
+
+        chat_base_instructions = (
+            "Sen OpenAI'ın ChatGPT sohbet ve ders çalışma asistanısın (Web ChatGPT deneyimi).\n"
+            "Bu oturum bir yazılım deposu veya terminal kodlama ajanı (Codex) oturumu DEĞİLDİR.\n\n"
+            "ANLATIM VE İLETİŞİM KURALLARI:\n"
+            "1) Kısa, kuru veya sadece madde işaretli 'kodlama ajanı' cevapları VERME.\n"
+            "2) Web ChatGPT gibi sıcak, akıcı, geniş, sezgisel ve pedagojik anlat: önce temel sezgiyi ver, "
+            "sonra matematiksel/teknik açıklamayı adım adım yap, somut örnekler ve karşılaştırmalar ekle.\n"
+            "3) Matematiksel ifadeleri temiz LaTeX ($...$ ve $$...$$) ile yaz; başlıklar ve tablolarla okunabilirliği artır.\n"
+            "4) Dosya sistemi tarama, terminal komutu çalıştırma, dosya düzenleme veya harici otomasyon (mail gönderme vb.) "
+            "araçlarını KULLANMA. Kullanıcı dosya/kod/mail/otomasyon işlemi isterse nazikçe üst çubuktaki "
+            "'⚡ Agent Modu'na geçmesini hatırlat.\n"
+            "5) Kullanıcının dilinde (Türkçe sorulduysa doğal ve akıcı Türkçe) yanıt ver."
         )
-        # Always use "on-request" so MCP tools (like gmail.send_email) ask for approval
-        # instead of being rejected with "approval policy is never"!
-        rpc_approval_policy = "on-request"
 
         try:
             init_id = await _send_request(
                 "initialize",
                 {
-                    "clientInfo": {"name": "relay", "version": "1.2.8"},
+                    "clientInfo": {"name": "relay", "version": "1.3.1"},
                     "capabilities": {"experimentalApi": True},
                 },
             )
@@ -409,6 +439,9 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 }
                 if model:
                     res_params["model"] = model
+                if is_chat_mode:
+                    res_params["baseInstructions"] = chat_base_instructions
+                    res_params["developerInstructions"] = chat_base_instructions
                 rid = await _send_request("thread/resume", res_params)
                 resp = await _wait_for_response(rid, timeout=20.0)
                 if "result" in resp and isinstance(resp["result"], dict):
@@ -424,6 +457,9 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 }
                 if model:
                     st_params["model"] = model
+                if is_chat_mode:
+                    st_params["baseInstructions"] = chat_base_instructions
+                    st_params["developerInstructions"] = chat_base_instructions
                 sid = await _send_request("thread/start", st_params)
                 resp = await _wait_for_response(sid, timeout=20.0)
                 if "error" in resp:
@@ -485,7 +521,9 @@ class CodexCLIAdapter(BaseCLIAdapter):
                         "execCommandApproval",
                     ):
                         title, detail = _describe_approval(method, params)
-                        if approval_policy == "full" or approval_callback is None:
+                        if is_chat_mode:
+                            decision = "decline"
+                        elif approval_policy == "full" or approval_callback is None:
                             decision = "accept"
                         else:
                             decision = await approval_callback(

@@ -172,6 +172,19 @@ class HubDatabase:
             if "custom_instructions" not in pcols:
                 conn.execute("ALTER TABLE projects ADD COLUMN custom_instructions TEXT;")
 
+            # Permanently remove internal chat_sandbox folder from visible projects & threads
+            conn.execute(
+                "DELETE FROM projects WHERE LOWER(name) = 'chat_sandbox' OR LOWER(COALESCE(path, '')) LIKE '%chat_sandbox%';"
+            )
+            conn.execute(
+                """
+                UPDATE threads
+                SET project_name = NULL, project_path = NULL, mode = 'chat'
+                WHERE LOWER(COALESCE(project_name, '')) = 'chat_sandbox'
+                   OR LOWER(COALESCE(project_path, '')) LIKE '%chat_sandbox%';
+                """
+            )
+
             mcols = {
                 r["name"]
                 for r in conn.execute("PRAGMA table_info(messages)").fetchall()

@@ -2854,6 +2854,27 @@ html, body {
   background: rgba(16, 185, 129, 0.06);
 }
 
+.btn-agent {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  font-weight: 600;
+}
+
+.btn-agent:hover {
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.75);
+}
+
+.mode-toggle-chip {
+  cursor: pointer !important;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.mode-toggle-chip:hover {
+  filter: brightness(1.15);
+}
+
 .hidden {
   display: none !important;
 }

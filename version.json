@@ -1,6 +1,6 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Otopilot (Planla ve Faz Faz Yürüt): İş yüküne göre model & düşünme seviyesi seçimi, onay öncesi düzenlenebilir plan kartı, AI öncelik sırası, %10 kota koruması (devir/bekleme), adım bazlı 5 saatlik kota ölçümü ve farklı AI ile çapraz son kontrol + otomatik eksik düzeltme döngüsü"
+  "notes": "Sohbet Modu vs Agent Modu kesin ayrımı: Sol üstte +Sohbet / +Agent / +Klasör, üst çubukta tek tıkla Sohbet ↔ Agent anahtarı, Sohbet Modu'nda Codex kısa-konuşma promptunu ezen gerçek ChatGPT geniş anlatım kişiliği (baseInstructions) ve chat_sandbox klasörünün kalıcı temizliği"
 }

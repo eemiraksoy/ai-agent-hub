@@ -1158,7 +1158,12 @@ async function selectThread(threadId) {
   if (data.is_running) state.activeThreadIds.add(threadId);
 
   const hasDiskFolder = Boolean(state.activeThread.project_path);
-  const desiredMode = hasDiskFolder ? "agent" : "chat";
+  const desiredMode =
+    state.activeThread.mode === "agent" || state.activeThread.mode === "chat"
+      ? state.activeThread.mode
+      : hasDiskFolder
+      ? "agent"
+      : "chat";
 
   state.selectedProvider = state.activeThread.active_provider;
   state.selectedMode = desiredMode;
@@ -1171,16 +1176,6 @@ async function selectThread(threadId) {
     state.activeThread.active_model,
     state.activeThread.reasoning_effort
   );
-
-  // Sync mode automatically if an old thread had mismatched mode
-  if (state.activeThread.mode !== desiredMode) {
-    const patched = await apiFetch(`/api/threads/${threadId}`, {
-      method: "PATCH",
-      body: { mode: desiredMode },
-    });
-    state.activeThread = patched.thread;
-    upsertThreadInList(patched.thread);
-  }
 
   document.getElementById("composerWrap").classList.remove("hidden");
   restoreThreadDraft(threadId);
@@ -1361,13 +1356,14 @@ function renderTopbar() {
     : "Yeni Sohbet";
 
   if (isAgent) {
-    modeBadge.textContent = "⚡ Proje Agent Modu";
-    modeBadge.style.background = "rgba(16, 185, 129, 0.14)";
-    modeBadge.style.borderColor = "rgba(52, 211, 153, 0.45)";
+    modeBadge.textContent = "⚡ Agent Modu ⇄";
+    modeBadge.title = "Agent Modu aktif (Codex/Agent: dosya, kod, terminal, mail). Sohbet Modu'na geçmek için tıklayın.";
+    modeBadge.style.background = "rgba(16, 185, 129, 0.16)";
+    modeBadge.style.borderColor = "rgba(52, 211, 153, 0.5)";
     modeBadge.style.color = "#6ee7b7";
 
     folderBtn.classList.remove("hidden");
-    diffBtn.classList.remove("hidden");
+    diffBtn.classList.toggle("hidden", !state.selectedProjectPath);
     if (state.selectedProjectPath) {
       const parts = state.selectedProjectPath.replace(/\\/g, "/").split("/").filter(Boolean);
       const shortFolder = parts.slice(-2).join("/");
@@ -1375,13 +1371,14 @@ function renderTopbar() {
       folderBtn.title = state.selectedProjectPath;
       folderBtn.classList.remove("empty");
     } else {
-      folderBtn.textContent = "📁 Klasör Bağla...";
+      folderBtn.textContent = "📁 Klasör Bağla (Opsiyonel)";
       folderBtn.classList.add("empty");
     }
   } else {
-    modeBadge.textContent = "💬 Sohbet Modu";
+    modeBadge.textContent = "💬 Sohbet Modu ⇄";
+    modeBadge.title = "Sohbet & Ders Modu aktif (ChatGPT/Gemini/Claude geniş anlatım, araçsız). Agent Modu'na geçmek için tıklayın.";
     modeBadge.style.background = "rgba(59, 130, 246, 0.14)";
-    modeBadge.style.borderColor = "rgba(96, 165, 250, 0.4)";
+    modeBadge.style.borderColor = "rgba(96, 165, 250, 0.45)";
     modeBadge.style.color = "#bfdbfe";
 
     folderBtn.classList.add("hidden");
@@ -1449,10 +1446,14 @@ function renderComposerState() {
   }
 
   document.getElementById("handoffSelect").value = state.selectedStrategy;
+  const approvalWrap = document.querySelector(".approval-menu-wrap");
+  if (approvalWrap) {
+    approvalWrap.classList.toggle("hidden", mode !== "agent");
+  }
   document.getElementById("promptInput").placeholder =
     mode === "agent"
-      ? `${state.selectedProjectName || "Proje"} üzerinde Agent'a görev verin (dosya okuma/düzenleme, kod, terminal)...`
-      : `${getProviderMeta(state.selectedProvider, "chat").label} ile sohbet edin veya soru sorun (istediğiniz an başka modele geçebilirsiniz)...`;
+      ? `${getProviderMeta(state.selectedProvider, "agent").label}'a görev verin (dosya, kod, terminal, mail/otomasyon)...`
+      : `${getProviderMeta(state.selectedProvider, "chat").label} ile sohbet edin veya ders/konu sorun (geniş anlatım modu)...`;
 
   updateSwitchNotice();
 }
@@ -2354,12 +2355,6 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
     return;
   }
 
-  if (state.selectedMode === "agent" && !state.selectedProjectPath) {
-    state.folderPickerIntent = "bind";
-    openFolderModal();
-    return;
-  }
-
   // Autopilot Mode: generate 3-5 phase plan first (never executes until user approves!)
   if (state.autopilotMode && !hasOverride) {
     input.value = "";
@@ -3049,7 +3044,54 @@ function bindEvents() {
   };
 
   document.getElementById("btnNewChat").onclick = () => startNewChatFlow();
+  const btnNewAgent = document.getElementById("btnNewAgent");
+  if (btnNewAgent) {
+    btnNewAgent.onclick = () => {
+      saveCurrentThreadDraft();
+      state.activeThread = null;
+      state.messages = [];
+      state.autopilotPlan = null;
+      state.selectedMode = "agent";
+      state.selectedProjectPath = null;
+      state.selectedProjectName = null;
+      restoreThreadDraft("__new__");
+      renderSidebarList();
+      renderTopbar();
+      renderComposerState();
+      renderAutopilotPlanCard();
+      renderMessages();
+      updateContextTokenCounter();
+      document.getElementById("promptInput").focus();
+    };
+  }
   document.getElementById("btnNewProject").onclick = () => startNewProjectFlow();
+
+  // Clickable Topbar Mode Switcher (💬 Sohbet Modu ↔ ⚡ Agent Modu)
+  const modeBadgeEl = document.getElementById("modeStatusBadge");
+  if (modeBadgeEl) {
+    modeBadgeEl.onclick = async () => {
+      const nextMode = state.selectedMode === "agent" ? "chat" : "agent";
+      state.selectedMode = nextMode;
+      if (state.activeThread) {
+        try {
+          const patched = await apiFetch(`/api/threads/${state.activeThread.id}`, {
+            method: "PATCH",
+            body: { mode: nextMode },
+          });
+          state.activeThread = patched.thread;
+          upsertThreadInList(patched.thread);
+        } catch (_e) {}
+      }
+      renderTopbar();
+      renderComposerState();
+      renderSidebarList();
+      if (nextMode === "agent" && state.selectedProjectPath) {
+        refreshDiff();
+      } else {
+        closeDiffDrawer();
+      }
+    };
+  }
 
   document.getElementById("btnSyncLocal").onclick = () => syncLocalHistory(true);
 

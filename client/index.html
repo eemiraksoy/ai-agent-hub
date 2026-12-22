@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261222e" />
+  <link rel="stylesheet" href="/styles.css?v=20261222f" />
 </head>
 <body>
   <div class="app-shell">
@@ -28,12 +28,15 @@
           <img src="/icon.svg?v=20261221d" alt="Relay" class="brand-icon" />
           <span>Relay</span>
         </div>
-        <div style="display:flex;gap:5px;">
-          <button id="btnNewChat" class="btn btn-primary btn-sm" title="Yeni Genel Sohbet (ChatGPT / Gemini / Claude)">
+        <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+          <button id="btnNewChat" class="btn btn-primary btn-sm" title="Yeni Sohbet & Ders Çalışma Oturumu (ChatGPT / Gemini / Claude — geniş anlatım, araçsız)">
             + Sohbet
           </button>
-          <button id="btnNewProject" class="btn btn-sm" title="Yeni Proje Klasörü Bağla (Agent Modu)">
-            + Proje
+          <button id="btnNewAgent" class="btn btn-agent btn-sm" title="Tek Tıkla Yeni Agent Oturumu (Codex / Gemini / Claude Agent — dosya, kod, terminal, mail/otomasyon)">
+            + Agent
+          </button>
+          <button id="btnNewProject" class="btn btn-sm" title="Sol menüye yeni Proje / Ders Klasörü ekle">
+            + Klasör
           </button>
         </div>
       </div>
@@ -87,10 +90,10 @@
             ⬆ Güncelle
           </button>
 
-          <!-- Context Mode Indicator -->
-          <span id="modeStatusBadge" class="folder-chip" style="cursor:default;">
-            💬 Sohbet Modu
-          </span>
+          <!-- Context Mode Switcher (Click to toggle Chat <-> Agent) -->
+          <button id="modeStatusBadge" type="button" class="folder-chip mode-toggle-chip" title="Tıklayarak Sohbet Modu ↔ Agent Modu arasında anında geçiş yapın">
+            💬 Sohbet Modu ⇄
+          </button>
 
           <!-- Folder Selector (visible in Project/Agent Mode) -->
           <button id="btnPickFolder" class="folder-chip empty hidden" title="Proje Çalışma Klasörünü Seç / Değiştir">
@@ -588,6 +591,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261222e"></script>
+  <script type="module" src="/app.js?v=20261222f"></script>
 </body>
 </html>
