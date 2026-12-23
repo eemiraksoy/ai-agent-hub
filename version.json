@@ -1,6 +1,6 @@
 {
-  "version": "1.4.2",
+  "version": "1.4.3",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Gemini ve Claude kotalarının anlık zaman aşımında 'Veri yok' (0) görünmesi düzeltildi: son geçerli kota korunur, zaman aşımı 14 sn'ye çıkarıldı ve ilk açılışta otomatik tekrar denenir"
+  "notes": "Sohbet Modu'nda Ham Dosya olarak yüklenen PDF/DOCX/PPTX/Excel belgelerinin içeriği artık otomatik okunup doğrudan AI'a gönderilir (Agent Modu'na geçmeden tam okuma, 45K karakter limiti)"
 }

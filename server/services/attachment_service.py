@@ -488,7 +488,7 @@ def build_attachment_prompt_block(
             md_text = md_path.read_text(encoding="utf-8", errors="replace").strip()
             conv = att.get("converter", "markdown")
             md_name = att.get("md_name") or md_path.name
-            if len(md_text) <= 18000:
+            if len(md_text) <= 45000:
                 blocks.append(
                     f'<ek_belge ad="{md_name}" kaynak="{name}" donusturucu="{conv}">\n'
                     f"{md_text}\n"
@@ -498,7 +498,7 @@ def build_attachment_prompt_block(
                 blocks.append(
                     f'<ek_belge ad="{md_name}" kaynak="{name}" donusturucu="{conv}" '
                     f'dosya_yolu="{md_path}" kisaltildi="evet">\n'
-                    f"{md_text[:14000]}\n\n"
+                    f"{md_text[:40000]}\n\n"
                     f"... [Kalan kısım uzun olduğu için kesildi. Tam Markdown dosyası: {md_path}]\n"
                     f"</ek_belge>"
                 )
@@ -559,9 +559,38 @@ def build_attachment_prompt_block(
                 )
             continue
 
-        # 5. Raw unconverted binary file (PDF / PPTX / XLSX)
+        # 5. Raw unconverted document (PDF / DOCX / PPTX / XLSX / etc.) -> auto-extract text so Chat mode reads it!
         if raw_path and Path(raw_path).is_file():
+            raw_p = Path(raw_path)
             _track_dir(raw_path)
+            if raw_p.suffix.lower() in CONVERTIBLE_DOC_EXTS:
+                cache_md = raw_p.parent / f"{raw_p.stem}.auto_doc.md"
+                extracted_txt = ""
+                if cache_md.is_file():
+                    extracted_txt = cache_md.read_text(encoding="utf-8", errors="replace").strip()
+                else:
+                    try:
+                        svc = AttachmentService(uploads_root=raw_p.parent.parent)
+                        extracted_txt = svc._run_markitdown(raw_p).strip()
+                        if extracted_txt:
+                            cache_md.write_text(extracted_txt, encoding="utf-8")
+                    except Exception:
+                        extracted_txt = ""
+                if extracted_txt:
+                    if len(extracted_txt) <= 45000:
+                        blocks.append(
+                            f'<ek_belge ad="{name}" dosya_yolu="{raw_path}" otomatik_okuma="evet">\n'
+                            f"{extracted_txt}\n"
+                            f"</ek_belge>"
+                        )
+                    else:
+                        blocks.append(
+                            f'<ek_belge ad="{name}" dosya_yolu="{raw_path}" tam_metin_yolu="{cache_md}" otomatik_okuma="evet" kisaltildi="evet">\n'
+                            f"{extracted_txt[:40000]}\n\n"
+                            f"... [Kalan kısım uzun olduğu için kesildi. Tam metin dosyası: {cache_md}]\n"
+                            f"</ek_belge>"
+                        )
+                    continue
             blocks.append(
                 f'<ek_dosya ad="{name}" dosya_yolu="{raw_path}">'
                 f"Kullanıcı bu ham dosyayı ekledi: {raw_path}"
