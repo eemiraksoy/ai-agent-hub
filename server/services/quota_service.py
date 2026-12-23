@@ -56,6 +56,7 @@ class QuotaService:
         self.home = Path(home_dir) if home_dir else Path(os.path.expanduser("~"))
         self._cache: dict[str, Any] | None = None
         self._cache_ts: float = 0.0
+        self._last_good_providers: dict[str, dict[str, Any]] = {}
 
     async def get_all_quotas(self, force: bool = False) -> dict[str, Any]:
         now = time.time()
@@ -66,16 +67,31 @@ class QuotaService:
             self._fetch_antigravity_quotas(),
             self._fetch_codex_quota(),
         )
+        # If Antigravity usage timed out on cold start and we have no cached value yet, retry once
+        if not agy_quotas and "gemini" not in self._last_good_providers:
+            await asyncio.sleep(0.8)
+            agy_quotas = await self._fetch_antigravity_quotas()
+
+        fresh_map = {
+            "gemini": agy_quotas.get("gemini"),
+            "claude": agy_quotas.get("claude"),
+            "codex": codex_quota,
+        }
+        labels = {"gemini": "Gemini", "claude": "Claude", "codex": "ChatGPT"}
+        providers_out: dict[str, dict[str, Any]] = {}
+        for pid, fresh in fresh_map.items():
+            if fresh and fresh.get("available"):
+                self._last_good_providers[pid] = fresh
+                providers_out[pid] = fresh
+            elif pid in self._last_good_providers:
+                # Preserve last known good quota instead of wiping UI to "Veri yok" on transient timeout!
+                providers_out[pid] = self._last_good_providers[pid]
+            else:
+                providers_out[pid] = self._empty_provider(pid, labels[pid])
 
         result = {
             "updated_at": int(now * 1000),
-            "providers": {
-                "gemini": agy_quotas.get("gemini")
-                or self._empty_provider("gemini", "Gemini"),
-                "claude": agy_quotas.get("claude")
-                or self._empty_provider("claude", "Claude"),
-                "codex": codex_quota or self._empty_provider("codex", "ChatGPT"),
-            },
+            "providers": providers_out,
         }
         self._cache = result
         self._cache_ts = now
@@ -105,7 +121,7 @@ class QuotaService:
                 stderr=asyncio.subprocess.PIPE,
                 **hidden_subprocess_kwargs(),
             )
-            stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=8.0)
+            stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=14.0)
             raw = stdout_b.decode("utf-8", errors="replace").strip()
             if not raw:
                 return {}

@@ -1,6 +1,6 @@
 {
-  "version": "1.4.1",
+  "version": "1.4.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Canlı akışta sayfa yenileme/sohbet geçişinde yanıtın ortasından başlama ve KaTeX $$ kayması hatası düzeltildi (sunucu canlı tampon hidrasyonu + offset senkronizasyonu)"
+  "notes": "Gemini ve Claude kotalarının anlık zaman aşımında 'Veri yok' (0) görünmesi düzeltildi: son geçerli kota korunur, zaman aşımı 14 sn'ye çıkarıldı ve ilk açılışta otomatik tekrar denenir"
 }
