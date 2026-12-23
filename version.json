@@ -1,6 +1,6 @@
 {
-  "version": "1.4.5",
+  "version": "1.4.6",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "PDF/ZIP ekli mesaj gönderirken sunucunun donması düzeltildi: dosya metni çıkarma artık asyncio event loop'u kilitlemeden arka plan thread'inde (asyncio.to_thread) ve paylaşımlı MarkItDown örneğiyle çalışır"
+  "notes": "Planla ve Yürüt (Otopilot) artık eklenen dosyaları (PDF, Office, ZIP/RAR, görsel, kod) doğrudan okuyarak plan oluşturur, revizyonlarda ve yürütme fazlarında korur"
 }

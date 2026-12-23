@@ -2463,9 +2463,18 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
 
   // Autopilot Mode: generate 3-5 phase plan first (never executes until user approves!)
   if (state.autopilotMode && !hasOverride) {
+    const draftKeyBeforePlan = getCurrentDraftKey();
     input.value = "";
     input.style.height = "auto";
-    await generateAutopilotPlanFromComposer(text);
+    state.pendingAttachments = [];
+    delete state.draftsByThread[draftKeyBeforePlan];
+    renderPendingAttachments();
+    const ok = await generateAutopilotPlanFromComposer(text, readyAtts);
+    if (!ok) {
+      input.value = text;
+      state.pendingAttachments = readyAtts;
+      renderPendingAttachments();
+    }
     return;
   }
 
@@ -4652,17 +4661,19 @@ function syncAutopilotTickTimer() {
   }
 }
 
-async function generateAutopilotPlanFromComposer(goalText) {
-  if (state.autopilotPlanning) return;
+async function generateAutopilotPlanFromComposer(goalText, readyAtts = []) {
+  if (state.autopilotPlanning) return false;
   const thread = await ensureActiveThread();
   state.autopilotPlanning = true;
   renderAutopilotConfigBar();
+  const attIds = (readyAtts || []).map((a) => a.id).filter(Boolean);
+  const attNote = attIds.length ? ` (${attIds.length} ekli dosya inceleniyor)` : "";
   const host = document.getElementById("autopilotPlanHost");
   if (host) {
     host.classList.remove("hidden");
     host.innerHTML = `
       <div class="autopilot-compact-pill-bar">
-        <span><span class="streaming-pulse"></span> <b>🗺️ Plan Oluşturuluyor...</b> İş 3–5 kaba faza bölünüyor ve modeller atanıyor...</span>
+        <span><span class="streaming-pulse"></span> <b>🗺️ Plan Oluşturuluyor...</b> İş 3–5 kaba faza bölünüyor ve modeller atanıyor${escapeHtml(attNote)}...</span>
       </div>
     `;
   }
@@ -4671,6 +4682,7 @@ async function generateAutopilotPlanFromComposer(goalText) {
       method: "POST",
       body: {
         goal: goalText,
+        attachment_ids: attIds,
         provider_order: state.autopilotOrder,
         quota_threshold: state.autopilotQuotaThreshold,
         quota_policy: state.autopilotQuotaPolicy,
@@ -4688,9 +4700,11 @@ async function generateAutopilotPlanFromComposer(goalText) {
     state.autopilotCollapsed = false;
     state.autopilotModalOpen = true; // Auto-open spacious Plan Window!
     renderAutopilotPlanCard();
+    return true;
   } catch (err) {
     alert(`Plan oluşturma hatası: ${err.message}`);
     renderAutopilotPlanCard();
+    return false;
   } finally {
     state.autopilotPlanning = false;
     renderAutopilotConfigBar();
@@ -5036,6 +5050,14 @@ function renderAutopilotPlanCard() {
           <button type="button" class="btn btn-sm btn-primary" data-ap-action="close_modal">Kapat</button>
         `;
 
+      const planAtts = Array.isArray(plan.attachments) ? plan.attachments : [];
+      const planAttChipsHtml = planAtts.length
+        ? `<div style="display:flex;flex-wrap:wrap;gap:6px;padding:8px 18px;border-bottom:1px solid var(--border);background:var(--bg-surface-2, rgba(255,255,255,0.02));font-size:12px;align-items:center;">
+            <span style="color:var(--text-muted);font-weight:600;">📎 Plana Dahil Edilen Dosyalar (${planAtts.length}):</span>
+            ${planAtts.map((a) => `<span class="mode-tag" style="font-size:11.5px;">📄 ${escapeHtml(a.filename || "dosya")}</span>`).join("")}
+          </div>`
+        : "";
+
       modalBox.innerHTML = `
         <div class="autopilot-modal-header">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
@@ -5047,6 +5069,7 @@ function renderAutopilotPlanCard() {
           </div>
           <button type="button" class="btn btn-sm" data-ap-action="close_modal">✕</button>
         </div>
+        ${planAttChipsHtml}
         ${plan.status_note ? `<div class="autopilot-status-note" style="font-size:12.5px;padding:8px 18px;">${escapeHtml(plan.status_note)}</div>` : ""}
         <div class="autopilot-modal-body">${modalPhasesHtml}</div>
         <div class="autopilot-modal-footer">${modalFooterHtml}</div>

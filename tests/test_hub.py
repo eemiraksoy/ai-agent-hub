@@ -631,6 +631,28 @@ class TestAutopilotEngine(unittest.TestCase):
             self.assertIn("%74", md)
             self.assertIn("Gemini", md)
 
+            # Planner prompt with attachments & DB persistence
+            from server.services.autopilot_service import build_planner_prompt
+
+            p_prompt = build_planner_prompt(
+                goal="Ekli ödevi çöz",
+                mode="agent",
+                project_path=str(tmp),
+                attachments_block="<ek_belge dosya='odev.pdf'>Soru 1: 2.4 GHz LNA NF < 1.2 dB</ek_belge>",
+            )
+            self.assertIn("KULLANICININ YÜKLEDİĞİ EK DOSYALAR", p_prompt)
+            self.assertIn("2.4 GHz LNA NF < 1.2 dB", p_prompt)
+
+            plan_att = db.create_autopilot_plan(
+                thread_id=t.id,
+                goal="Ekli dosyaya göre planla",
+                provider_order=["codex", "gemini"],
+                phases=[],
+                attachments=[{"id": "att-1", "filename": "odev.pdf"}],
+            )
+            self.assertEqual(len(plan_att["attachments"]), 1)
+            self.assertEqual(plan_att["attachments"][0]["filename"], "odev.pdf")
+
 
 if __name__ == "__main__":
     unittest.main()

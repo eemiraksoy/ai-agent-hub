@@ -986,6 +986,7 @@ class OrchestratorHub:
         planner_provider: str | None = None,
         planner_model: str | None = None,
         planner_effort: str | None = None,
+        attachment_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         thread = self.db.get_thread(thread_id)
         if not thread:
@@ -1011,10 +1012,25 @@ class OrchestratorHub:
             )
 
         prev_phases = None
+        existing_attachments: list[dict[str, Any]] = []
         if existing_plan_id:
             old_p = self.db.get_autopilot_plan(existing_plan_id)
             if old_p:
                 prev_phases = old_p.get("phases")
+                existing_attachments = old_p.get("attachments") or []
+
+        if attachment_ids:
+            attachments = self.attachment_service.get_attachments(attachment_ids)
+        else:
+            attachments = existing_attachments
+
+        att_block = ""
+        image_paths: list[str] = []
+        extra_dirs: list[str] = []
+        if attachments:
+            att_block, image_paths, extra_dirs = await asyncio.to_thread(
+                build_attachment_prompt_block, attachments
+            )
 
         planner_prompt = build_planner_prompt(
             goal=goal,
@@ -1022,6 +1038,7 @@ class OrchestratorHub:
             project_path=thread.project_path,
             revision_note=revision_note,
             previous_phases=prev_phases,
+            attachments_block=att_block or None,
         )
         catalogs = self.get_all_catalogs()
         eff_planner_prov = (
@@ -1051,17 +1068,21 @@ class OrchestratorHub:
 
         raw_phases: list[dict[str, Any]] = []
         eff_lbl = f" • {plan_effort}" if plan_effort else ""
-        status_note = f"Plan {PROVIDER_LABELS.get(eff_planner_prov, eff_planner_prov)} ({plan_model}{eff_lbl}) tarafından hazırlandı. Onayınızı bekliyor."
+        att_lbl = f" ({len(attachments)} ekli dosya incelendi)" if attachments else ""
+        status_note = f"Plan {PROVIDER_LABELS.get(eff_planner_prov, eff_planner_prov)} ({plan_model}{eff_lbl}) tarafından hazırlandı{att_lbl}. Onayınızı bekliyor."
+        plan_cwd = self.resolve_execution_cwd(thread.mode, thread.project_path)
         try:
             res = await self.adapters[eff_planner_prov].run_turn(
                 run_id=f"plan-{uuid.uuid4()}",
                 prompt=planner_prompt,
-                cwd=str(self.db.chat_sandbox_dir),
-                mode="chat",
+                cwd=plan_cwd,
+                mode=thread.mode,
                 resume_session_id=None,
                 on_event=_noop,
                 model=plan_model,
                 reasoning_effort=plan_effort,
+                image_paths=image_paths or None,
+                extra_dirs=extra_dirs or None,
             )
             parsed = extract_json_block(res.text or "")
             if parsed and isinstance(parsed.get("phases"), list) and parsed["phases"]:
@@ -1093,6 +1114,7 @@ class OrchestratorHub:
                 status="awaiting_approval",
                 status_note=status_note,
                 wait_until_iso=None,
+                attachments=attachments,
             )
         else:
             plan = self.db.create_autopilot_plan(
@@ -1106,6 +1128,7 @@ class OrchestratorHub:
                 approval_policy=approval_policy,
                 status="awaiting_approval",
                 status_note=status_note,
+                attachments=attachments,
             )
         assert plan is not None
         await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
@@ -1356,6 +1379,13 @@ class OrchestratorHub:
 
                 loop = asyncio.get_running_loop()
                 done_fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+                phase_att_ids: list[str] | None = None
+                if next_idx == 0 and plan.get("attachments"):
+                    phase_att_ids = [
+                        str(a["id"])
+                        for a in plan["attachments"]
+                        if isinstance(a, dict) and a.get("id")
+                    ] or None
                 try:
                     await self.execute_turn(
                         thread_id=plan["thread_id"],
@@ -1363,6 +1393,7 @@ class OrchestratorHub:
                         provider=provider,
                         model=phase.get("model"),
                         reasoning_effort=phase.get("reasoning_effort"),
+                        attachment_ids=phase_att_ids,
                         approval_policy=plan.get("approval_policy", "auto"),
                         done_future=done_fut,
                     )
@@ -2330,8 +2361,13 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         thread_id = request.match_info["id"]
         body = await request.json()
         goal = str(body.get("goal") or "").strip()
-        if not goal:
-            return web.json_response({"error": "Planlamak için bir hedef yazın."}, status=400)
+        att_ids = body.get("attachment_ids") or []
+        if not isinstance(att_ids, list):
+            att_ids = []
+        if not goal and not att_ids:
+            return web.json_response({"error": "Planlamak için bir hedef yazın veya dosya ekleyin."}, status=400)
+        if not goal and att_ids:
+            goal = "Ekli dosyaları inceleyerek kapsamlı bir uygulama planı oluştur ve uygula."
         plan = await hub.generate_autopilot_plan(
             thread_id=thread_id,
             goal=goal,
@@ -2343,6 +2379,7 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
             planner_provider=body.get("planner_provider") or None,
             planner_model=body.get("planner_model") or None,
             planner_effort=body.get("planner_effort") or None,
+            attachment_ids=[str(x) for x in att_ids if x],
         )
         return web.json_response({"plan": plan}, status=201)
 

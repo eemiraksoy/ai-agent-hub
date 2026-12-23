@@ -136,6 +136,7 @@ class HubDatabase:
                     wait_until_iso TEXT,
                     rework_count INTEGER NOT NULL DEFAULT 0,
                     summary_json TEXT,
+                    attachments_json TEXT,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
@@ -193,6 +194,13 @@ class HubDatabase:
                 conn.execute("ALTER TABLE messages ADD COLUMN reasoning_effort TEXT;")
             if "attachments_json" not in mcols:
                 conn.execute("ALTER TABLE messages ADD COLUMN attachments_json TEXT;")
+
+            apcols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(autopilot_plans)").fetchall()
+            }
+            if "attachments_json" not in apcols:
+                conn.execute("ALTER TABLE autopilot_plans ADD COLUMN attachments_json TEXT;")
 
     # ------------------------------------------------------------------
     # Settings
@@ -775,6 +783,9 @@ class HubDatabase:
             "wait_until_iso": row["wait_until_iso"],
             "rework_count": int(row["rework_count"] or 0),
             "summary": json.loads(row["summary_json"]) if row["summary_json"] else None,
+            "attachments": json.loads(row["attachments_json"])
+            if ("attachments_json" in row.keys() and row["attachments_json"])
+            else [],
             "created_at": int(row["created_at"]),
             "updated_at": int(row["updated_at"]),
         }
@@ -791,9 +802,11 @@ class HubDatabase:
         approval_policy: str = "auto",
         status: str = "awaiting_approval",
         status_note: str = "",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         plan_id = str(uuid.uuid4())
         now = _now_ms()
+        att_json = json.dumps(attachments, ensure_ascii=False) if attachments else None
         with self._connect() as conn:
             conn.execute(
                 """
@@ -802,8 +815,8 @@ class HubDatabase:
                     quota_threshold, quota_policy, enable_cross_review,
                     approval_policy, phases_json, current_phase_idx,
                     status_note, wait_until_iso, rework_count, summary_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 0, NULL, ?, ?)
+                    attachments_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, 0, NULL, ?, ?, ?)
                 """,
                 (
                     plan_id,
@@ -817,6 +830,7 @@ class HubDatabase:
                     approval_policy,
                     json.dumps(phases, ensure_ascii=False),
                     status_note,
+                    att_json,
                     now,
                     now,
                 ),
@@ -864,6 +878,7 @@ class HubDatabase:
             "wait_until_iso": "wait_until_iso",
             "rework_count": "rework_count",
             "summary": "summary_json",
+            "attachments": "attachments_json",
         }
         cols: list[str] = []
         vals: list[Any] = []

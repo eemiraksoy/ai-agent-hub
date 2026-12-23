@@ -287,6 +287,7 @@ def build_planner_prompt(
     project_path: str | None,
     revision_note: str | None = None,
     previous_phases: list[dict[str, Any]] | None = None,
+    attachments_block: str | None = None,
 ) -> str:
     mode_desc = (
         f"Proje / Agent Modu (Çalışma Klasörü: {project_path})"
@@ -312,10 +313,19 @@ def build_planner_prompt(
             "Mevcut planı bu talebe göre güncelle.\n"
         )
 
+    att_section = ""
+    if attachments_block and attachments_block.strip():
+        att_section = (
+            "\n\nKULLANICININ YÜKLEDİĞİ EK DOSYALAR (PLANI HAZIRLAMADAN ÖNCE BUNLARI DİKKATLE İNCELE):\n"
+            "ÖNEMLİ: Planı yalnızca kısa hedef metnine göre değil, aşağıdaki ek dosyaların gerçek içeriğine, "
+            "teknik gereksinimlerine, tablolarına, verilerine ve dosya yollarına dayanarak somut ve doğru şekilde oluştur!\n"
+            f"{attachments_block.strip()}\n"
+        )
+
     return (
         "SİSTEM GÖREVİ — OTOPİLOT FAZ PLANLAYICI (SADECE JSON DÖNDÜR):\n"
         f"Çalışma Ortamı: {mode_desc}\n"
-        "Kullanıcının hedefini optimum **3 ile 5 arası kaba, anlamlı FAZA (Milestone)** böl.\n"
+        "Kullanıcının hedefini (ve varsa ekli dosyalarını) inceleyerek optimum **3 ile 5 arası kaba, anlamlı FAZA (Milestone)** böl.\n"
         "KURALLAR:\n"
         "1) 10-15 küçük mikro adıma BÖLME! Token ve önbellek (cache) verimliliği için 3 ila 5 büyük faz oluştur.\n"
         "2) Her fazda AI'ın somut olarak NE YAPACAĞINI, NELERİ ÇIKARACAĞINI ve NELERİ KAYDEDECEĞİNİ açıkça yaz.\n"
@@ -340,7 +350,8 @@ def build_planner_prompt(
         "  ]\n"
         "}\n"
         "```\n"
-        f"{rev_block}\n"
+        f"{rev_block}"
+        f"{att_section}\n"
         f"KULLANICI HEDEFİ:\n{goal}\n"
     )
 
