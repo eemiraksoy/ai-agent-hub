@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261223c" />
+  <link rel="stylesheet" href="/styles.css?v=20261223d" />
 </head>
 <body>
   <div class="app-shell">
@@ -130,6 +130,10 @@
       <!-- WORKSPACE BODY -->
       <div class="workspace-body">
         <section class="chat-column">
+          <!-- Antigravity-style Vertical Turn Navigator Minimap -->
+          <div id="chatMinimapRail" class="chat-minimap-rail hidden" aria-label="Sohbet mesaj gezinme şeridi"></div>
+          <div id="chatMinimapTooltip" class="chat-minimap-tooltip hidden"></div>
+
           <div id="messagesScroll" class="messages-scroll">
             <div id="autopilotLiveChatHost" class="autopilot-live-chat-host hidden"></div>
             <div id="messagesInner" class="messages-inner"></div>
@@ -608,6 +612,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261223c"></script>
+  <script type="module" src="/app.js?v=20261223d"></script>
 </body>
 </html>

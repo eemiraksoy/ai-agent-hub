@@ -1,6 +1,6 @@
 {
-  "version": "1.3.9",
+  "version": "1.4.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Gemini ve Claude (Antigravity köprüsü) Tam Geçmiş Aktarımı artık 24K+ karakterlik devasa sohbetlerde orta kısmı ASLA kesmez; %100 eksiksiz tam geçmişi dosya üzerinden (--add-dir) modele okutur"
+  "notes": "Antigravity tarzı sol kenar noktalı mesaj gezinme şeridi (hover önizleme kartı + tek tıkla eski mesajlara anında atlama)"
 }
