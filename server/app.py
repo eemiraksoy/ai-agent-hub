@@ -600,13 +600,21 @@ class OrchestratorHub:
         accumulated_text: list[str] = []
         accumulated_tools: list[dict[str, Any]] = []
         turn_started_ms = int(time.time() * 1000)
+        if thread_id in self.active_runs:
+            self.active_runs[thread_id]["text_parts"] = accumulated_text
+            self.active_runs[thread_id]["tool_events"] = accumulated_tools
+            self.active_runs[thread_id]["text_len"] = 0
 
         async def _on_stream_event(ev: dict[str, Any]) -> None:
             etype = ev.get("type")
             if etype == "text_delta":
                 delta = str(ev.get("delta") or "")
                 if delta:
+                    run_info = self.active_runs.get(thread_id)
+                    offset = int(run_info.get("text_len", 0)) if run_info else sum(len(x) for x in accumulated_text)
                     accumulated_text.append(delta)
+                    if run_info is not None:
+                        run_info["text_len"] = offset + len(delta)
                     await self.broadcast(
                         {
                             "type": "message_delta",
@@ -614,6 +622,7 @@ class OrchestratorHub:
                             "message_id": assistant_message_id,
                             "provider": provider,
                             "delta": delta,
+                            "offset": offset,
                         }
                     )
             elif etype == "tool_event":
@@ -1710,6 +1719,18 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         if not thread:
             return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
         messages = [m.to_dict() for m in hub.db.list_messages(tid)]
+        run_info = hub.active_runs.get(tid)
+        if run_info:
+            amid = run_info.get("assistant_message_id")
+            live_text = "".join(run_info.get("text_parts") or [])
+            live_tools = list(run_info.get("tool_events") or [])
+            for m in messages:
+                if m.get("id") == amid:
+                    if live_text and not m.get("content"):
+                        m["content"] = live_text
+                    if live_tools and not m.get("tool_events"):
+                        m["tool_events"] = live_tools
+                    break
         return web.json_response(
             {
                 "thread": thread.to_dict(),

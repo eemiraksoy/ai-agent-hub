@@ -416,7 +416,13 @@ function renderMarkdown(raw) {
   );
 
   // 3. Protect Display LaTeX: $$...$$ and \[...\]
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr) => hold(renderLatexExpr(expr, true)));
+  // Guard: never let an inverted/unclosed $$ swallow Markdown headings or tables while streaming!
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (full, expr) => {
+    if (/\n\s*#{1,4}\s|\n\s*\|[-:| ]+\|/m.test(expr)) {
+      return full;
+    }
+    return hold(renderLatexExpr(expr, true));
+  });
   text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr) => hold(renderLatexExpr(expr, true)));
 
   // 4. Protect Inline LaTeX: \(...\) and $...$
@@ -668,7 +674,38 @@ function handleWsEvent(ev) {
     if (state.activeThread && state.activeThread.id === ev.thread_id) {
       const target = state.messages.find((m) => m.id === ev.message_id);
       if (target) {
-        target.content = (target.content || "") + ev.delta;
+        const curLen = (target.content || "").length;
+        if (typeof ev.offset === "number") {
+          if (curLen === ev.offset) {
+            target.content = (target.content || "") + ev.delta;
+          } else if (curLen < ev.offset) {
+            // Missed earlier chunks (e.g. reconnect/refresh mid-stream) -> hydrate full text from server!
+            if (!state._hydratingStreamId) {
+              state._hydratingStreamId = ev.message_id;
+              apiFetch(`/api/threads/${ev.thread_id}`)
+                .then((d) => {
+                  const fresh = (d.messages || []).find((m) => m.id === ev.message_id);
+                  if (fresh && fresh.content && state.activeThread?.id === ev.thread_id) {
+                    const t2 = state.messages.find((m) => m.id === ev.message_id);
+                    if (t2) {
+                      t2.content = fresh.content;
+                      scheduleStreamingMessageDom(t2);
+                    }
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  state._hydratingStreamId = null;
+                });
+            }
+            return;
+          } else {
+            // Already hydrated past this offset -> skip duplicate delta
+            return;
+          }
+        } else {
+          target.content = (target.content || "") + ev.delta;
+        }
         scheduleStreamingMessageDom(target);
         if (state.autopilotPlan && state.autopilotPlan.status === "running") {
           const provLbl = getProviderMeta(ev.provider || target.provider || "codex", state.selectedMode).label;

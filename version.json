@@ -1,6 +1,6 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Antigravity tarzı sol kenar noktalı mesaj gezinme şeridi (hover önizleme kartı + tek tıkla eski mesajlara anında atlama)"
+  "notes": "Canlı akışta sayfa yenileme/sohbet geçişinde yanıtın ortasından başlama ve KaTeX $$ kayması hatası düzeltildi (sunucu canlı tampon hidrasyonu + offset senkronizasyonu)"
 }
