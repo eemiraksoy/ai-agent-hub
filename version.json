@@ -1,6 +1,6 @@
 {
-  "version": "1.3.7",
+  "version": "1.3.8",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Docling 5x-10x hızlandırıldı (dijital PDF'lerde gereksiz OCR kapalı + TableFormer FAST + 12 CPU çekirdeği + taranmış PDF için otomatik OCR fallback + SHA-256 disk önbelleği) ve çoklu yüklemelerde her dosya bittikçe anında yeşil olma"
+  "notes": "AI yanıt saati artık mesajın gönderildiği an yerine yanıtın gerçekten bittiği saati gösterir ve yanında '⏱️ 2 dk 14 sn çalıştı' çalışma süresi rozeti görünür"
 }

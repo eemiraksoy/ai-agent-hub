@@ -1857,6 +1857,15 @@ function renderMermaidDiagrams() {
   }
 }
 
+function formatDurationTr(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
+  const totalSec = Math.max(1, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec} sn çalıştı`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs > 0 ? `${mins} dk ${secs} sn çalıştı` : `${mins} dk çalıştı`;
+}
+
 function renderSingleMessageHtml(msg, isStreaming) {
   if (msg.role === "system") {
     const meta = msg.handoff_meta || {};
@@ -1930,10 +1939,18 @@ function renderSingleMessageHtml(msg, isStreaming) {
         }</span>`
       : "";
 
+  const durationMs = !isUser ? msg.handoff_meta?.duration_ms : null;
+  const durationLabel = durationMs != null ? formatDurationTr(durationMs) : "";
+  const durationChip =
+    !isUser && !isStreaming && durationLabel
+      ? `<span class="mode-tag" style="color:var(--text-muted);font-weight:500;" title="Yanıt üretme süresi">⏱️ ${escapeHtml(durationLabel)}</span>`
+      : "";
+
   const authorHtml = isUser
     ? `<span>Siz</span>`
     : `<span class="ai-pill ${escapeHtml(prov)}">${meta.icon} ${escapeHtml(meta.label)}</span>
        ${modelChip}
+       ${durationChip}
        ${isStreaming ? '<span class="streaming-pulse" title="Yanıt üretiliyor..."></span>' : ""}`;
 
   const bodyHtml = msg.content

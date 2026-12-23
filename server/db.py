@@ -659,6 +659,7 @@ class HubDatabase:
         tool_events: list[dict[str, Any]] | None = None,
         modified_files: list[str] | None = None,
         handoff_meta: dict[str, Any] | None = None,
+        created_at: int | None = None,
     ) -> Message | None:
         fields: dict[str, Any] = {}
         if content is not None:
@@ -669,6 +670,8 @@ class HubDatabase:
             fields["modified_files_json"] = json.dumps(modified_files, ensure_ascii=False)
         if handoff_meta is not None:
             fields["handoff_meta_json"] = json.dumps(handoff_meta, ensure_ascii=False)
+        if created_at is not None:
+            fields["created_at"] = int(created_at)
         if not fields:
             return None
         set_clause = ", ".join(f"{k} = ?" for k in fields)

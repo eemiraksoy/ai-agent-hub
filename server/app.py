@@ -599,6 +599,7 @@ class OrchestratorHub:
 
         accumulated_text: list[str] = []
         accumulated_tools: list[dict[str, Any]] = []
+        turn_started_ms = int(time.time() * 1000)
 
         async def _on_stream_event(ev: dict[str, Any]) -> None:
             etype = ev.get("type")
@@ -732,12 +733,20 @@ class OrchestratorHub:
             elif not final_content and result.error:
                 final_content = f"**Hata ({adapter.label}):** {result.error}"
 
+            completed_at_ms = int(time.time() * 1000)
+            duration_ms = max(0, completed_at_ms - turn_started_ms)
+            final_meta = dict(handoff_used.to_meta() or {})
+            final_meta["duration_ms"] = duration_ms
+            final_meta["started_at_ms"] = turn_started_ms
+            final_meta["completed_at_ms"] = completed_at_ms
+
             saved_msg = self.db.update_message(
                 message_id=assistant_message_id,
                 content=final_content or "*(Boş yanıt)*",
                 tool_events=result.tool_events or accumulated_tools,
                 modified_files=all_modified,
-                handoff_meta=handoff_used.to_meta(),
+                handoff_meta=final_meta,
+                created_at=completed_at_ms,
             )
 
             # Save native session ID & sync sequence so next turns use native --resume (0 extra tokens!)
