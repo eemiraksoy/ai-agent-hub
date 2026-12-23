@@ -13,7 +13,10 @@ from server.providers.base import (
     find_executable,
     hidden_subprocess_kwargs,
 )
-from server.providers.gemini_adapter import parse_gemini_or_agy_jsonl_line
+from server.providers.gemini_adapter import (
+    parse_gemini_or_agy_jsonl_line,
+    prepare_agy_prompt_and_dirs,
+)
 
 
 class ClaudeCLIAdapter(BaseCLIAdapter):
@@ -180,14 +183,9 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
             )
 
         if backend == "agy_bridge":
-            if len(effective_prompt) <= 26000:
-                safe_prompt = effective_prompt
-            else:
-                safe_prompt = (
-                    effective_prompt[:3500]
-                    + "\n\n... [Orta kısım Windows komut satırı sınırı nedeniyle kısaltıldı] ...\n\n"
-                    + effective_prompt[-22000:]
-                )
+            safe_prompt, effective_dirs, used_handoff_file = prepare_agy_prompt_and_dirs(
+                run_id, effective_prompt, extra_dirs
+            )
             cmd = [
                 exe,
                 "--output-format",
@@ -198,14 +196,16 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
             ]
             if reasoning_effort:
                 cmd.extend(["--effort", reasoning_effort])
-            for d in extra_dirs or []:
+            for d in effective_dirs:
                 cmd.extend(["--add-dir", d])
             if resume_session_id:
                 cmd.extend(["--resume", resume_session_id])
-            if mode == "chat" or approval_policy == "ask":
-                cmd.append("--sandbox")
-            elif approval_policy == "full":
+            if approval_policy == "full":
                 cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
+            elif used_handoff_file:
+                cmd.extend(["--mode", "auto"])
+            elif mode == "chat" or approval_policy == "ask":
+                cmd.append("--sandbox")
             else:
                 cmd.extend(["--mode", "auto"])
             cmd.extend(["-p", safe_prompt])

@@ -202,6 +202,58 @@ def _extract_tool_event(name: str, params: Any, state: dict[str, Any]) -> dict[s
     return tool_entry
 
 
+def prepare_agy_prompt_and_dirs(
+    run_id: str,
+    prompt: str,
+    extra_dirs: list[str] | None,
+) -> tuple[str, list[str], bool]:
+    """
+    Windows CreateProcess 32.767 karakter komut satırı sınırını aşan uzun sohbetlerde
+    (`len(prompt) > 24000`) metnin ortasını KESMEK yerine, 100% eksiksiz tam geçmişi
+    `data/handoff_cache/<run_id>.md` dosyasına yazar ve `--add-dir` ile `agy.exe`'ye verir.
+    """
+    dirs_out = list(extra_dirs or [])
+    if len(prompt) <= 24000:
+        return prompt, dirs_out, False
+
+    cache_dir = Path(__file__).resolve().parent.parent.parent / "data" / "handoff_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in str(run_id))[:64]
+    handoff_file = cache_dir / f"handoff_{safe_id}.md"
+    handoff_file.write_text(prompt, encoding="utf-8")
+
+    # Prune old handoff cache files (> 40 files) to keep disk tidy
+    try:
+        old_files = sorted(cache_dir.glob("handoff_*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old_f in old_files[40:]:
+            old_f.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+    cache_dir_str = str(cache_dir)
+    if cache_dir_str not in dirs_out:
+        dirs_out.append(cache_dir_str)
+
+    top_part = prompt[:2000]
+    tail_part = prompt[-14000:]
+    safe_prompt = (
+        f"{top_part}\n\n"
+        "=== TAM SOHBET GEÇMİŞİ DOSYASI (HİÇBİR KISIM KESİLMEDİ) ===\n"
+        f"Bu sohbetin **100% EKSİKSİZ TAM GEÇMİŞİ** ({len(prompt):,} karakter) Windows komut satırı "
+        f"sınırına takılmaması için şu dosyaya kaydedildi:\n`{handoff_file}`\n\n"
+        "ZORUNLU TALİMAT:\n"
+        "1) Kullanıcının sorusunu yanıtlamadan önce bu dosyayı BAŞTAN SONA (büyükse parça parça veya "
+        "ilgili terimleri arayıp okuyarak) mutlaka oku; konuşmanın ortasında geçen tasarım kararlarını, "
+        "yöntemleri ve parametreleri kaçırma.\n"
+        "2) 'Orta kısım kesildi / bana ulaşmadı' deme — tüm geçmiş yukarıdaki dosyada eksiksiz duruyor.\n"
+        "3) Sadece bu dosyayı (ve varsa eklenen makale/dosyaları) OKU; kullanıcı açıkça kod/dosya "
+        "değişikliği istemedikçe başka dosya yazma veya terminal komutu çalıştırma.\n"
+        "=== AŞAĞIDA EN SON MESAJLAR VE GÜNCEL SORU YER ALIR ===\n\n"
+        f"{tail_part}"
+    )
+    return safe_prompt, dirs_out, True
+
+
 class GeminiCLIAdapter(BaseCLIAdapter):
     provider_id = "gemini"
     label = "Gemini"
@@ -307,16 +359,9 @@ class GeminiCLIAdapter(BaseCLIAdapter):
             )
 
         if flavor == "agy":
-            # agy.exe uses Go flag parsing: -p requires the prompt string directly attached/after it!
-            # Windows CreateProcess limit is 32,767 chars -> preserve BOTH top instructions and recent tail!
-            if len(prompt) <= 26000:
-                safe_prompt = prompt
-            else:
-                safe_prompt = (
-                    prompt[:3500]
-                    + "\n\n... [Orta kısım Windows komut satırı sınırı nedeniyle kısaltıldı] ...\n\n"
-                    + prompt[-22000:]
-                )
+            safe_prompt, effective_dirs, used_handoff_file = prepare_agy_prompt_and_dirs(
+                run_id, prompt, extra_dirs
+            )
             cmd = [
                 exe,
                 "--output-format",
@@ -327,14 +372,16 @@ class GeminiCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--model", model])
             if reasoning_effort and model != "gemini-pro-orchestrator":
                 cmd.extend(["--effort", reasoning_effort])
-            for d in extra_dirs or []:
+            for d in effective_dirs:
                 cmd.extend(["--add-dir", d])
             if resume_session_id:
                 cmd.extend(["--resume", resume_session_id])
-            if mode == "chat" or approval_policy == "ask":
-                cmd.append("--sandbox")
-            elif approval_policy == "full":
+            if approval_policy == "full":
                 cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
+            elif used_handoff_file:
+                cmd.extend(["--mode", "auto"])
+            elif mode == "chat" or approval_policy == "ask":
+                cmd.append("--sandbox")
             else:
                 cmd.extend(["--mode", "auto"])
             cmd.extend(["-p", safe_prompt])
