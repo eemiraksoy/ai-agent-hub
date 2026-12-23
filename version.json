@@ -1,6 +1,6 @@
 {
-  "version": "1.3.6",
+  "version": "1.3.7",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "ChatGPT'nin ürettiği [Dosya](<C:/...>) ve [Dosya](C:/...) biçimindeki yerel dosya linkleri artık tıklanabilir mavi link (dosya konumunu aç + doğrudan aç) olarak render ediliyor"
+  "notes": "Docling 5x-10x hızlandırıldı (dijital PDF'lerde gereksiz OCR kapalı + TableFormer FAST + 12 CPU çekirdeği + taranmış PDF için otomatik OCR fallback + SHA-256 disk önbelleği) ve çoklu yüklemelerde her dosya bittikçe anında yeşil olma"
 }

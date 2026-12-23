@@ -2239,40 +2239,47 @@ async function uploadSelectedFiles(fileList) {
   const ownerKey = getCurrentDraftKey();
   const activePluginAtStart = state.activePlugin;
 
-  // Show temporary uploading placeholders in the thread that initiated the upload
+  // Show temporary uploading placeholders for all files immediately
   const currentList = [...getThreadAttachmentsRef(ownerKey)];
-  const tempIds = files.map((f, idx) => {
+  const entries = files.map((f, idx) => {
     const tid = `tmp-${Date.now()}-${idx}`;
     currentList.push({
       id: tid,
       name: f.name,
       _converting: activePluginAtStart === "raw" ? "Yükleniyor" : activePluginAtStart,
     });
-    return tid;
+    return { file: f, tempId: tid };
   });
   setThreadAttachments(ownerKey, currentList);
 
-  try {
-    const fd = new FormData();
-    fd.append("converter", activePluginAtStart);
-    for (const f of files) {
-      fd.append("file", f, f.name);
-    }
-    const res = await fetch(`/api/uploads?converter=${encodeURIComponent(activePluginAtStart)}`, {
-      method: "POST",
-      body: fd,
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Dosya yüklenemedi");
+  // Upload & convert progressively file-by-file so each chip turns green as soon as THAT file finishes!
+  for (const { file, tempId } of entries) {
+    try {
+      const fd = new FormData();
+      fd.append("converter", activePluginAtStart);
+      fd.append("file", file, file.name);
+      const res = await fetch(`/api/uploads?converter=${encodeURIComponent(activePluginAtStart)}`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Dosya yüklenemedi");
 
-    // Replace temp placeholders inside the owner thread (even if user switched threads!)
-    const updatedList = getThreadAttachmentsRef(ownerKey).filter((x) => !tempIds.includes(x.id));
-    updatedList.push(...(data.attachments || []));
-    setThreadAttachments(ownerKey, updatedList);
-  } catch (err) {
-    const cleaned = getThreadAttachmentsRef(ownerKey).filter((x) => !tempIds.includes(x.id));
-    setThreadAttachments(ownerKey, cleaned);
-    alert(`Dosya yükleme hatası: ${err.message}`);
+      const list = [...getThreadAttachmentsRef(ownerKey)];
+      const idx = list.findIndex((x) => x.id === tempId);
+      const uploaded = (data.attachments || [])[0];
+      if (uploaded) {
+        if (idx >= 0) list[idx] = uploaded;
+        else list.push(uploaded);
+      } else if (idx >= 0) {
+        list.splice(idx, 1);
+      }
+      setThreadAttachments(ownerKey, list);
+    } catch (err) {
+      const cleaned = getThreadAttachmentsRef(ownerKey).filter((x) => x.id !== tempId);
+      setThreadAttachments(ownerKey, cleaned);
+      alert(`Dosya yükleme hatası (${file.name}): ${err.message}`);
+    }
   }
 }
 
