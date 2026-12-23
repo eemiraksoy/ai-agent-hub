@@ -390,30 +390,24 @@ class CodexCLIAdapter(BaseCLIAdapter):
         cancelled = False
 
         is_chat_mode = mode != "agent"
-        if is_chat_mode:
-            sandbox_mode = "read-only"
-            rpc_approval_policy = "on-request"
-        else:
-            sandbox_mode = (
-                "danger-full-access"
-                if approval_policy == "full"
-                else "workspace-write"
-            )
-            # Always use "on-request" so MCP tools (like gmail.send_email) ask for approval
-            # instead of being rejected with "approval policy is never"!
-            rpc_approval_policy = "on-request"
+        sandbox_mode = (
+            "danger-full-access"
+            if approval_policy == "full"
+            else "workspace-write"
+        )
+        # Always use "on-request" so MCP tools (like gmail.send_email) ask for approval
+        # instead of being rejected with "approval policy is never"!
+        rpc_approval_policy = "on-request"
 
         chat_base_instructions = (
-            "Sen OpenAI'ın ChatGPT sohbet ve ders çalışma asistanısın (Web ChatGPT deneyimi).\n"
-            "Bu oturum bir yazılım deposu veya terminal kodlama ajanı (Codex) oturumu DEĞİLDİR.\n\n"
-            "ANLATIM VE İLETİŞİM KURALLARI:\n"
-            "1) Kısa, kuru veya sadece madde işaretli 'kodlama ajanı' cevapları VERME.\n"
+            "Sen OpenAI'ın ChatGPT sohbet ve ders çalışma asistanısın (Web ChatGPT deneyimi).\n\n"
+            "ANLATIM VE İLETİŞİM TARZIN:\n"
+            "1) Kısa, kuru veya sadece özet madde işaretli cevaplar VERME.\n"
             "2) Web ChatGPT gibi sıcak, akıcı, geniş, sezgisel ve pedagojik anlat: önce temel sezgiyi ver, "
             "sonra matematiksel/teknik açıklamayı adım adım yap, somut örnekler ve karşılaştırmalar ekle.\n"
             "3) Matematiksel ifadeleri temiz LaTeX ($...$ ve $$...$$) ile yaz; başlıklar ve tablolarla okunabilirliği artır.\n"
-            "4) Dosya sistemi tarama, terminal komutu çalıştırma, dosya düzenleme veya harici otomasyon (mail gönderme vb.) "
-            "araçlarını KULLANMA. Kullanıcı dosya/kod/mail/otomasyon işlemi isterse nazikçe üst çubuktaki "
-            "'⚡ Agent Modu'na geçmesini hatırlat.\n"
+            "4) Kullanıcının istediği her konuda (araştırma, web araması, eklenen PDF/dosya okuma, hesaplama, analiz, araç kullanımı) "
+            "tam yetkinlikle yardımcı ol; gereksiz kısıtlama koyma.\n"
             "5) Kullanıcının dilinde (Türkçe sorulduysa doğal ve akıcı Türkçe) yanıt ver."
         )
 
@@ -521,9 +515,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
                         "execCommandApproval",
                     ):
                         title, detail = _describe_approval(method, params)
-                        if is_chat_mode:
-                            decision = "decline"
-                        elif approval_policy == "full" or approval_callback is None:
+                        if approval_policy == "full" or approval_callback is None:
                             decision = "accept"
                         else:
                             decision = await approval_callback(

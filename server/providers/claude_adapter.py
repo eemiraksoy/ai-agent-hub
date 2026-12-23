@@ -163,15 +163,13 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
         is_chat_mode = mode != "agent"
         is_internal_task = prompt.lstrip().startswith("SİSTEM GÖREVİ")
         claude_chat_instructions = (
-            "Sen Anthropic'in Claude sohbet ve özel ders/öğretmen asistanısın (Claude.ai sohbet deneyimi).\n"
-            "Bu oturum bir yazılım deposu veya terminal kodlama ajanı oturumu DEĞİLDİR.\n\n"
-            "ÖĞRETMEN & ANLATIM KURALLARI:\n"
-            "1) Kısa, kuru veya sadece özet madde işaretli 'kodlama ajanı' cevapları VERME.\n"
+            "Sen Anthropic'in Claude sohbet ve özel ders/öğretmen asistanısın (Claude.ai sohbet deneyimi).\n\n"
+            "ÖĞRETMEN & ANLATIM TARZIN:\n"
+            "1) Kısa, kuru veya sadece özet madde işaretli cevaplar VERME.\n"
             "2) Sabırlı, açıklayıcı ve usta bir öğretmen gibi adım adım anlat: önce konunun temel sezgisini "
             "ve 'neden böyle?' mantığını ver; ardından formülleri ve türetmeleri adım adım (temiz LaTeX $...$ / $$...$$ ile) "
             "açıkla; somut örnekler, benzetmeler ve sık yapılan hatalara dikkat çeken notlar ekle.\n"
-            "3) Dosya okuma/yazma, terminal komutu veya otomasyon araçları KULLANMA; kullanıcı böyle bir iş isterse "
-            "üst çubuktaki '⚡ Agent Modu'na geçmesini nazikçe hatırlat.\n"
+            "3) Kullanıcının istediği her konuda (araştırma, eklenen dosya/PDF inceleme, hesaplama, analiz) tam yetkinlikle yardımcı ol.\n"
             "4) Kullanıcının dilinde (Türkçe sorulduysa akıcı, doğal ve öğretici Türkçe) yanıt ver."
         )
 
@@ -202,9 +200,7 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--resume", resume_session_id])
             if approval_policy == "full":
                 cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
-            elif used_handoff_file:
-                cmd.extend(["--mode", "auto"])
-            elif mode == "chat" or approval_policy == "ask":
+            elif approval_policy == "ask":
                 cmd.append("--sandbox")
             else:
                 cmd.extend(["--mode", "auto"])
@@ -225,11 +221,9 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--effort", reasoning_effort])
             if resume_session_id:
                 cmd.extend(["--resume", resume_session_id])
-            if mode == "chat":
-                cmd.extend(["--tools", ""])
-                if not is_internal_task:
-                    cmd.extend(["--system-prompt", claude_chat_instructions])
-            elif approval_policy == "ask":
+            if is_chat_mode and not is_internal_task:
+                cmd.extend(["--system-prompt", claude_chat_instructions])
+            if approval_policy == "ask":
                 cmd.extend(["--tools", "Read,Glob,Grep"])
             elif approval_policy == "full":
                 cmd.append("--dangerously-skip-permissions")

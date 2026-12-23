@@ -40,14 +40,12 @@ class HubDatabase:
         asistanı (ChatGPT, Gemini, Claude) olarak konumlandırmasını sağlar.
         """
         chat_rule = (
-            "# SOHBET VE ÇALIŞMA MODU KURALI\n\n"
-            "Bu oturum bir yazılım deposu veya kodlama ajanı (Codex / IDE Agent) oturumu DEĞİLDİR.\n"
+            "# SOHBET VE ÇALIŞMA MODU TARZI\n\n"
             "- Kullanıcı şu an **Sohbet & Ders Çalışma** modundadır.\n"
-            "- Kendini 'Codex' veya 'kodlama ajanı' olarak tanıtma; OpenAI modeliysen doğrudan **ChatGPT**, "
-            "Google modeliysen **Gemini**, Anthropic modeliysen **Claude** sohbet ve çalışma asistanı olarak doğal, "
-            "akıcı ve doğrudan yanıt ver.\n"
-            "- Dosya sistemi taraması veya terminal komutu çalıştırma; doğrudan kullanıcının sorusuna, "
-            "konusuna, matematik/mühendislik hesabına veya sohbetine odaklan.\n"
+            "- OpenAI modeliysen **ChatGPT**, Google modeliysen **Gemini**, Anthropic modeliysen **Claude** "
+            "sohbet ve çalışma asistanı gibi doğal, sıcak, geniş, adım adım ve öğretici bir üslupla yanıt ver.\n"
+            "- Kısa ve kuru kodlama ajanı cevapları yerine açıklayıcı, sezgisel ve örnekli anlatım yap.\n"
+            "- Kullanıcının istediği araştırma, dosya/PDF inceleme, hesaplama ve analizlerde tam yetkinlikle yardımcı ol.\n"
         )
         for fname in ("AGENTS.md", "GEMINI.md", "CLAUDE.md"):
             target = self.chat_sandbox_dir / fname

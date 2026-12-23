@@ -1,6 +1,6 @@
 {
-  "version": "1.4.3",
+  "version": "1.4.4",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Sohbet Modu'nda Ham Dosya olarak yüklenen PDF/DOCX/PPTX/Excel belgelerinin içeriği artık otomatik okunup doğrudan AI'a gönderilir (Agent Modu'na geçmeden tam okuma, 45K karakter limiti)"
+  "notes": "Sohbet Modu ve Agent Modu'ndaki tüm yapay araç/sandbox kısıtlamaları kaldırıldı: Sohbet Modu sadece geniş, adım adım ve öğretici anlatım tarzı uygular; dosya, PDF, web araması ve araçlar her iki modda da serbesttir"
 }

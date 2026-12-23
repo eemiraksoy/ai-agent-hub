@@ -378,9 +378,7 @@ class GeminiCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--resume", resume_session_id])
             if approval_policy == "full":
                 cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
-            elif used_handoff_file:
-                cmd.extend(["--mode", "auto"])
-            elif mode == "chat" or approval_policy == "ask":
+            elif approval_policy == "ask" and not used_handoff_file:
                 cmd.append("--sandbox")
             else:
                 cmd.extend(["--mode", "auto"])

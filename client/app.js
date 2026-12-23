@@ -1528,7 +1528,7 @@ function renderComposerState() {
   document.getElementById("handoffSelect").value = state.selectedStrategy;
   const approvalWrap = document.querySelector(".approval-menu-wrap");
   if (approvalWrap) {
-    approvalWrap.classList.toggle("hidden", mode !== "agent");
+    approvalWrap.classList.remove("hidden");
   }
   document.getElementById("promptInput").placeholder =
     mode === "agent"
