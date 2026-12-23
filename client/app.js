@@ -148,18 +148,32 @@ function renderLatexExpr(expr, displayMode) {
     : `<code class="inline-code">${safe}</code>`;
 }
 
+function _buildLocalFileChipHtml(label, rawPath) {
+  const cleanPath = String(rawPath || "")
+    .replace(/^&lt;|&gt;$/g, "")
+    .replace(/^<|>$/g, "")
+    .trim();
+  return (
+    `<span class="local-file-wrap">` +
+    `<a href="#" class="local-file-link" data-revealpath="${cleanPath}" title="Tıklayınca Windows Gezgini'nde dosya konumu açılır">📄 ${label}</a>` +
+    `<button class="local-file-open-btn" data-openpath="${cleanPath}" title="Dosyayı doğrudan aç">↗ Aç</button>` +
+    `</span>`
+  );
+}
+
 function renderInlineFormatting(escapedText) {
   let s = escapedText;
-  // Local file links: [label](file:///C:/path/to/file.pdf) -> clickable blue link (reveals folder) + direct open button
+  // 1) Local file links with optional angle brackets (<...>):
+  //    [label](file:///C:/...), [label](<C:/Users/...>), [label](C:/Users/...), [label](C:\Users\...)
   s = s.replace(
-    /\[([^\]]+)\]\((file:\/\/\/[^\s)]+)\)/gi,
-    (_m, label, fileUrl) =>
-      `<span class="local-file-wrap">` +
-        `<a href="#" class="local-file-link" data-revealpath="${fileUrl}" title="Tıklayınca Windows Gezgini'nde dosya konumu açılır">📄 ${label}</a>` +
-        `<button class="local-file-open-btn" data-openpath="${fileUrl}" title="Dosyayı doğrudan aç">↗ Aç</button>` +
-      `</span>`
+    /\[([^\]]+)\]\((?:&lt;)?((?:file:\/\/\/|[A-Za-z]:[\\/])[^)\n<>]+?)(?:&gt;)?\)/gi,
+    (_m, label, filePath) => _buildLocalFileChipHtml(label, filePath)
   );
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  // 2) Standard web links (with optional angle brackets)
+  s = s.replace(
+    /\[([^\]]+)\]\((?:&lt;)?(https?:\/\/[^\s)<>]+?)(?:&gt;)?\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+  );
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
   s = s.replace(/(^|[^\w\\])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
