@@ -1,6 +1,6 @@
 {
-  "version": "1.4.4",
+  "version": "1.4.5",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Sohbet Modu ve Agent Modu'ndaki tüm yapay araç/sandbox kısıtlamaları kaldırıldı: Sohbet Modu sadece geniş, adım adım ve öğretici anlatım tarzı uygular; dosya, PDF, web araması ve araçlar her iki modda da serbesttir"
+  "notes": "PDF/ZIP ekli mesaj gönderirken sunucunun donması düzeltildi: dosya metni çıkarma artık asyncio event loop'u kilitlemeden arka plan thread'inde (asyncio.to_thread) ve paylaşımlı MarkItDown örneğiyle çalışır"
 }

@@ -479,7 +479,9 @@ class OrchestratorHub:
             workspace_changed = [f["path"] for f in diff_state.get("files", [])]
 
         attachments = self.attachment_service.get_attachments(attachment_ids or [])
-        att_block, image_paths, extra_dirs = build_attachment_prompt_block(attachments)
+        att_block, image_paths, extra_dirs = await asyncio.to_thread(
+            build_attachment_prompt_block, attachments
+        )
         prompt_with_attachments = (
             f"{att_block}\n\n{user_content}".strip() if att_block else user_content
         )

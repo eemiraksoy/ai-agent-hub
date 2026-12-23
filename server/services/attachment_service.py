@@ -451,6 +451,18 @@ class AttachmentService:
         )
 
 
+_SHARED_MARKITDOWN: Any = None
+
+
+def _get_shared_markitdown() -> Any:
+    global _SHARED_MARKITDOWN
+    if _SHARED_MARKITDOWN is None:
+        from markitdown import MarkItDown
+
+        _SHARED_MARKITDOWN = MarkItDown()
+    return _SHARED_MARKITDOWN
+
+
 def build_attachment_prompt_block(
     attachments: list[dict[str, Any]],
 ) -> tuple[str, list[str], list[str]]:
@@ -570,8 +582,10 @@ def build_attachment_prompt_block(
                     extracted_txt = cache_md.read_text(encoding="utf-8", errors="replace").strip()
                 else:
                     try:
-                        svc = AttachmentService(uploads_root=raw_p.parent.parent)
-                        extracted_txt = svc._run_markitdown(raw_p).strip()
+                        res_md = _get_shared_markitdown().convert(str(raw_p))
+                        extracted_txt = str(
+                            getattr(res_md, "text_content", "") or getattr(res_md, "markdown", "") or ""
+                        ).strip()
                         if extracted_txt:
                             cache_md.write_text(extracted_txt, encoding="utf-8")
                     except Exception:
