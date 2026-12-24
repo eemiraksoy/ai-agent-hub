@@ -546,7 +546,13 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 if method in ("item/started", "item/completed"):
                     item = params.get("item") or {}
                     itype = str(item.get("type") or "")
-                    if method == "item/started" and itype in (
+                    if method == "item/started" and itype == "agentMessage":
+                        # Separate consecutive agentMessage blocks cleanly so previous unfinished
+                        # text never glues directly onto the next block (e.g. "\end{bmatrix}Sambo")
+                        if text_parts and not text_parts[-1].endswith("\n"):
+                            text_parts.append("\n\n")
+                            await on_event({"type": "text_delta", "delta": "\n\n"})
+                    elif method == "item/started" and itype in (
                         "mcpToolCall",
                         "commandExecution",
                         "fileChange",
@@ -583,7 +589,14 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 if method == "error":
                     err_obj = params.get("error") or {}
                     err_txt = str(err_obj.get("message") or params.get("message") or "")
-                    if err_txt and not params.get("willRetry"):
+                    if params.get("willRetry"):
+                        # Codex is retrying the response from scratch after a transient stream error:
+                        # discard partial half-written output so it never glues onto the fresh reply!
+                        if text_parts:
+                            text_parts.clear()
+                            got_deltas = False
+                            await on_event({"type": "text_reset"})
+                    elif err_txt:
                         error_msg = err_txt
                     continue
 

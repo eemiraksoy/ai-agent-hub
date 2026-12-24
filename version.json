@@ -1,6 +1,6 @@
 {
-  "version": "1.4.6",
+  "version": "1.4.7",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Planla ve Yürüt (Otopilot) artık eklenen dosyaları (PDF, Office, ZIP/RAR, görsel, kod) doğrudan okuyarak plan oluşturur, revizyonlarda ve yürütme fazlarında korur"
+  "notes": "Kendi kendini onaran LaTeX $$ ayrıştırıcısı ve Codex willRetry temizleme: tek bir kapanmamış $$ veya ağ yeniden denemesi artık geri kalan tüm formülleri tersine çevirmiyor"
 }

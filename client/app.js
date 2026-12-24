@@ -363,6 +363,53 @@ function replaceOuterTagBlocks(input, tagName, replacer) {
   return result;
 }
 
+function replaceDisplayMathBlocks(input, holdFn) {
+  // Self-healing $$...$$ scanner: if a single stray/unclosed $$ appears anywhere
+  // (e.g., from a model typo or mid-stream retry), skip ONLY that opening $$
+  // without consuming the next real opening $$, preventing inverted math across
+  // the rest of the entire message.
+  let result = "";
+  let cursor = 0;
+  const len = input.length;
+
+  while (cursor < len) {
+    const start = input.indexOf("$$", cursor);
+    if (start === -1) {
+      result += input.slice(cursor);
+      break;
+    }
+    const end = input.indexOf("$$", start + 2);
+    if (end === -1) {
+      result += input.slice(cursor);
+      break;
+    }
+
+    const expr = input.slice(start + 2, end);
+    const trimmed = expr.trim();
+    const hasMarkdownBoundary =
+      /\n[ \t]*#{1,4}\s/.test(expr) ||
+      /\n[ \t]*---+[ \t]*(\n|$)/.test(expr) ||
+      /\n[ \t]*\|[-:| ]+\|/.test(expr) ||
+      /\n[ \t]*\n/.test(trimmed);
+    const looksLikePlainProseOnly =
+      trimmed.length > 0 &&
+      !/[\\=^_{}<>/*|[\]()0-9+\-]/.test(trimmed) &&
+      /[a-zA-ZçğıöşüÇĞİÖŞÜ]{3,}/.test(trimmed);
+
+    if (!trimmed || hasMarkdownBoundary || looksLikePlainProseOnly) {
+      // Stray/unmatched opening $$: keep it literal and advance ONLY past start+2
+      // so the closing delimiter at `end` can properly open the real math block!
+      result += input.slice(cursor, start + 2);
+      cursor = start + 2;
+      continue;
+    }
+
+    result += input.slice(cursor, start) + holdFn(renderLatexExpr(expr, true));
+    cursor = end + 2;
+  }
+  return result;
+}
+
 function renderMarkdown(raw) {
   if (!raw) return "";
   const placeholders = [];
@@ -416,13 +463,8 @@ function renderMarkdown(raw) {
   );
 
   // 3. Protect Display LaTeX: $$...$$ and \[...\]
-  // Guard: never let an inverted/unclosed $$ swallow Markdown headings or tables while streaming!
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (full, expr) => {
-    if (/\n\s*#{1,4}\s|\n\s*\|[-:| ]+\|/m.test(expr)) {
-      return full;
-    }
-    return hold(renderLatexExpr(expr, true));
-  });
+  // Use self-healing scanner so a single unmatched $$ never inverts the rest of the message!
+  text = replaceDisplayMathBlocks(text, hold);
   text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr) => hold(renderLatexExpr(expr, true)));
 
   // 4. Protect Inline LaTeX: \(...\) and $...$
@@ -711,6 +753,17 @@ function handleWsEvent(ev) {
           const provLbl = getProviderMeta(ev.provider || target.provider || "codex", state.selectedMode).label;
           updateAutopilotLiveActivity(`✍️ ${provLbl} yanıt yazıyor (${target.content.length} karakter)...`);
         }
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "message_reset") {
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      const target = state.messages.find((m) => m.id === ev.message_id);
+      if (target) {
+        target.content = "";
+        scheduleStreamingMessageDom(target);
       }
     }
     return;

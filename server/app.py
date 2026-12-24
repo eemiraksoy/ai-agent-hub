@@ -627,6 +627,19 @@ class OrchestratorHub:
                             "offset": offset,
                         }
                     )
+            elif etype == "text_reset":
+                accumulated_text.clear()
+                run_info = self.active_runs.get(thread_id)
+                if run_info is not None:
+                    run_info["text_len"] = 0
+                await self.broadcast(
+                    {
+                        "type": "message_reset",
+                        "thread_id": thread_id,
+                        "message_id": assistant_message_id,
+                        "provider": provider,
+                    }
+                )
             elif etype == "tool_event":
                 tool = ev.get("tool")
                 if tool:
