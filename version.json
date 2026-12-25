@@ -1,6 +1,6 @@
 {
-  "version": "1.5.3",
+  "version": "1.5.4",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Okunmamış yanıt göstergesi (sabit mavi nokta + kapalı proje klasöründe rozet) eklendi; yanıt gelince sohbete tıklayana kadar mavi nokta kalır"
+  "notes": "Sol nokta çubuğundan (minimap) mesaja atlarken tüm ekranın yatay kayması düzeltildi (sadece sohbet alanı dikey kaydırılır, dış katmanlar overflow: clip ile kilitlendi)"
 }

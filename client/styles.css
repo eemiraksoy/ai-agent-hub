@@ -171,6 +171,7 @@ html, body {
   height: 100vh;
   width: 100vw;
   overflow: hidden;
+  overflow: clip;
 }
 
 /* Sidebar */
@@ -559,6 +560,8 @@ html, body {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow: hidden;
+  overflow: clip;
   background: var(--bg-root);
 }
 
@@ -662,6 +665,7 @@ html, body {
   display: flex;
   min-height: 0;
   overflow: hidden;
+  overflow: clip;
 }
 
 .chat-column {
@@ -669,10 +673,13 @@ html, body {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow: hidden;
+  overflow: clip;
 }
 
 .messages-scroll {
   flex: 1;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 18px 28px 24px;
 }

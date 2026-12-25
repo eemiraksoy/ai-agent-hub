@@ -4224,7 +4224,7 @@ function bindEvents() {
       const jumpEl = e.target.closest("[data-ov-jump]");
       if (jumpEl) {
         const card = document.querySelector(`[data-msgid="${CSS.escape(jumpEl.dataset.ovJump)}"]`);
-        if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (card) scrollMessageCardIntoView(card, "center");
         return;
       }
       const actEl = e.target.closest("[data-ov-action]");
@@ -4785,6 +4785,26 @@ function updateActiveMinimapDot() {
   }
 }
 
+function scrollMessageCardIntoView(el, align = "start") {
+  const sc = document.getElementById("messagesScroll");
+  if (!el || !sc) return;
+  const scRect = sc.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  let targetTop;
+  if (align === "center") {
+    targetTop = sc.scrollTop + (elRect.top - scRect.top) - Math.max(16, (scRect.height - elRect.height) / 2);
+  } else {
+    targetTop = sc.scrollTop + (elRect.top - scRect.top) - 16;
+  }
+  sc.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+  // Ensure outer shell containers never shift horizontally/vertically
+  const shell = document.querySelector(".app-shell");
+  if (shell) {
+    shell.scrollLeft = 0;
+    shell.scrollTop = 0;
+  }
+}
+
 function jumpToMinimapTurn(turnIdx) {
   const turn = _minimapTurnsCache[turnIdx];
   if (!turn) return;
@@ -4798,7 +4818,7 @@ function jumpToMinimapTurn(turnIdx) {
     const el = document.querySelector(`#messagesInner .msg-card[data-msgid="${CSS.escape(turn.msgId)}"]`);
     if (el) {
       state._suppressScrollLoadUntil = Date.now() + 600;
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      scrollMessageCardIntoView(el, "start");
       el.classList.add("minimap-flash");
       setTimeout(() => el.classList.remove("minimap-flash"), 950);
     }
