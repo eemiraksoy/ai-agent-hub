@@ -1,0 +1,365 @@
+import { apiFetch } from "./api.js";
+import { renderAutopilotPlanCard, showAutopilotNotification, updateAutopilotLiveActivity } from "./autopilot.js";
+import {
+  renderMessages,
+  scheduleStreamingMessageDom,
+  updateRunningUi,
+  updateStreamingToolsDom,
+  updateSwitchNotice,
+} from "./messages.js";
+import { refreshDiff } from "./modals.js";
+import { renderScheduledTasksHost } from "./multi_schedule.js";
+import {
+  closeTrackedNotification,
+  renderPendingApprovals,
+  showApprovalNotification,
+  showReplyNotification,
+} from "./notifications.js";
+import {
+  loadQuotas,
+  renderSidebarList,
+  renderTopbar,
+  upsertThreadInList,
+} from "./sidebar.js";
+import { getProviderMeta, markThreadUnread, state } from "./state.js";
+
+// ------------------------------------------------------------------
+// WebSocket Real-time Connection
+// ------------------------------------------------------------------
+export function connectWebSocket() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  state.ws = ws;
+
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      handleWsEvent(msg);
+    } catch (_e) {
+      // ignore malformed
+    }
+  };
+
+  ws.onclose = () => {
+    setTimeout(connectWebSocket, 2000);
+  };
+}
+
+export function handleWsEvent(ev) {
+  if (ev.type === "connected") {
+    state.activeThreadIds = new Set(ev.active_thread_ids || []);
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "multi_turn_started") {
+    state.activeThreadIds.add(ev.thread.id);
+    upsertThreadInList(ev.thread);
+    if (state.activeThread && state.activeThread.id === ev.thread.id) {
+      state.activeThread = ev.thread;
+      // Remove any optimistic placeholder messages before inserting real DB messages
+      state.messages = state.messages.filter((m) => !m._optimistic);
+      if (ev.user_message && !state.messages.find((m) => m.id === ev.user_message.id)) {
+        state.messages.push(ev.user_message);
+      }
+      for (const am of ev.assistant_messages || []) {
+        if (am && !state.messages.find((m) => m.id === am.id)) {
+          state.messages.push(am);
+        }
+      }
+      renderMessages(true);
+      renderTopbar();
+    }
+    renderSidebarList();
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "multi_turn_finished") {
+    state.activeThreadIds.delete(ev.thread_id);
+    if (ev.thread) upsertThreadInList(ev.thread);
+    const isViewingNow =
+      state.activeThread &&
+      state.activeThread.id === ev.thread_id &&
+      !document.hidden &&
+      document.hasFocus();
+    if (!isViewingNow && ev.thread_id) {
+      markThreadUnread(ev.thread_id);
+    }
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      if (ev.thread) state.activeThread = ev.thread;
+      renderMessages(false);
+      renderTopbar();
+      loadQuotas(true);
+    }
+    renderSidebarList();
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "scheduled_task_updated") {
+    if (ev.task) {
+      const idx = state.scheduledTasks.findIndex((t) => t.id === ev.task.id);
+      if (ev.task.status === "pending" || ev.task.status === "running") {
+        if (idx >= 0) state.scheduledTasks[idx] = ev.task;
+        else state.scheduledTasks.push(ev.task);
+      } else if (idx >= 0) {
+        state.scheduledTasks.splice(idx, 1);
+      }
+      renderScheduledTasksHost();
+    }
+    return;
+  }
+
+  if (ev.type === "scheduled_task_deleted") {
+    state.scheduledTasks = state.scheduledTasks.filter((t) => t.id !== ev.schedule_id);
+    renderScheduledTasksHost();
+    return;
+  }
+
+  if (ev.type === "turn_started") {
+    state.activeThreadIds.add(ev.thread.id);
+    upsertThreadInList(ev.thread);
+    if (state.activeThread && state.activeThread.id === ev.thread.id) {
+      state.activeThread = ev.thread;
+      // Replace optimistic placeholders cleanly with real persisted messages
+      state.messages = state.messages.filter((m) => !m._optimistic);
+      if (!state.messages.find((m) => m.id === ev.user_message.id)) {
+        state.messages.push(ev.user_message);
+      }
+      if (!state.messages.find((m) => m.id === ev.assistant_message.id)) {
+        state.messages.push(ev.assistant_message);
+      }
+      if (state.autopilotPlan && state.autopilotPlan.status === "running") {
+        const provLbl = getProviderMeta(ev.assistant_message?.provider || state.selectedProvider, state.selectedMode).label;
+        state.autopilotPhaseStartedAt = Date.now();
+        updateAutopilotLiveActivity(`🧠 ${provLbl} düşünüyor ve adımı hazırlıyor...`);
+      }
+      renderMessages(true);
+      renderTopbar();
+    }
+    renderSidebarList();
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "message_delta") {
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      const target = state.messages.find((m) => m.id === ev.message_id);
+      if (target) {
+        const curLen = (target.content || "").length;
+        if (typeof ev.offset === "number") {
+          if (curLen === ev.offset) {
+            target.content = (target.content || "") + ev.delta;
+          } else if (curLen < ev.offset) {
+            // Missed earlier chunks (e.g. reconnect/refresh mid-stream) -> hydrate full text from server!
+            if (!state._hydratingStreamId) {
+              state._hydratingStreamId = ev.message_id;
+              apiFetch(`/api/threads/${ev.thread_id}`)
+                .then((d) => {
+                  const fresh = (d.messages || []).find((m) => m.id === ev.message_id);
+                  if (fresh && fresh.content && state.activeThread?.id === ev.thread_id) {
+                    const t2 = state.messages.find((m) => m.id === ev.message_id);
+                    if (t2) {
+                      t2.content = fresh.content;
+                      scheduleStreamingMessageDom(t2);
+                    }
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  state._hydratingStreamId = null;
+                });
+            }
+            return;
+          } else {
+            // Already hydrated past this offset -> skip duplicate delta
+            return;
+          }
+        } else {
+          target.content = (target.content || "") + ev.delta;
+        }
+        scheduleStreamingMessageDom(target);
+        if (state.autopilotPlan && state.autopilotPlan.status === "running") {
+          const provLbl = getProviderMeta(ev.provider || target.provider || "codex", state.selectedMode).label;
+          updateAutopilotLiveActivity(`✍️ ${provLbl} yanıt yazıyor (${target.content.length} karakter)...`);
+        }
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "message_reset") {
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      const target = state.messages.find((m) => m.id === ev.message_id);
+      if (target) {
+        target.content = "";
+        scheduleStreamingMessageDom(target);
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "approval_request") {
+    const req = ev.approval;
+    if (req && !state.pendingApprovals.find((a) => a.id === req.id)) {
+      state.pendingApprovals.push({
+        ...req,
+        thread_id: ev.thread_id,
+        thread_title: ev.thread_title || "Relay",
+        provider: ev.provider || "codex",
+      });
+      renderPendingApprovals();
+      showApprovalNotification(ev);
+    }
+    return;
+  }
+
+  if (ev.type === "approval_resolved") {
+    state.pendingApprovals = state.pendingApprovals.filter((a) => a.id !== ev.approval_id);
+    closeTrackedNotification(`approval-${ev.approval_id}`);
+    renderPendingApprovals();
+    return;
+  }
+
+  if (ev.type === "tool_event") {
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      const target = state.messages.find((m) => m.id === ev.message_id);
+      if (target) {
+        target.tool_events = target.tool_events || [];
+        target.tool_events.push(ev.tool);
+        updateStreamingToolsDom(target);
+        if (state.autopilotPlan && state.autopilotPlan.status === "running") {
+          const provLbl = getProviderMeta(ev.provider || target.provider || "codex", state.selectedMode).label;
+          const tName = ev.tool?.name || "araç";
+          const tSum = ev.tool?.summary ? ` — ${String(ev.tool.summary).slice(0, 75)}` : "";
+          updateAutopilotLiveActivity(`⚡ ${provLbl} araç çalıştırıyor: ${tName}${tSum}`);
+        }
+      }
+    }
+    return;
+  }
+
+  if (ev.type === "thread_compacted") {
+    if (ev.thread) {
+      upsertThreadInList(ev.thread);
+    }
+    if (state.activeThread && ev.thread && state.activeThread.id === ev.thread.id) {
+      state.activeThread = ev.thread;
+      if (ev.system_message && !state.messages.find((m) => m.id === ev.system_message.id)) {
+        state.messages.push(ev.system_message);
+      }
+      renderMessages(true);
+      renderTopbar();
+      updateSwitchNotice();
+    }
+    renderSidebarList();
+    return;
+  }
+
+  if (ev.type === "turn_completed") {
+    if (state._streamRenderTimer) {
+      clearTimeout(state._streamRenderTimer);
+      state._streamRenderTimer = null;
+      state._streamPendingMsg = null;
+    }
+    if (!ev.multi_still_running) {
+      state.activeThreadIds.delete(ev.thread_id);
+    }
+    if (ev.thread) {
+      upsertThreadInList(ev.thread);
+    }
+    const isViewingCompleted =
+      state.activeThread &&
+      state.activeThread.id === ev.thread_id &&
+      !document.hidden &&
+      document.hasFocus();
+    if (!isViewingCompleted && ev.thread_id && !ev.cancelled) {
+      markThreadUnread(ev.thread_id);
+    }
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      const sc = document.getElementById("messagesScroll");
+      const wasNearBottom =
+        !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight < 280;
+      const prevScrollTop = sc ? sc.scrollTop : 0;
+
+      if (ev.thread) state.activeThread = ev.thread;
+      if (ev.message) {
+        const idx = state.messages.findIndex((m) => m.id === ev.message.id);
+        if (idx >= 0) state.messages[idx] = ev.message;
+        else state.messages.push(ev.message);
+      }
+      renderMessages(wasNearBottom);
+      if (!wasNearBottom && sc) {
+        sc.scrollTop = prevScrollTop;
+        state._lastMsgScrollTop = prevScrollTop;
+      }
+      renderTopbar();
+      updateSwitchNotice();
+      loadQuotas(true);
+      if (state.activeThread.mode === "agent") {
+        refreshDiff();
+      }
+    }
+    showReplyNotification(ev);
+    renderSidebarList();
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "autopilot_plan_updated") {
+    if (ev.plan && state.activeThread && ev.plan.thread_id === state.activeThread.id) {
+      state.autopilotPlan = ev.plan;
+      if (ev.plan.status === "running") {
+        if (!state.autopilotPhaseStartedAt) state.autopilotPhaseStartedAt = Date.now();
+        if (ev.plan.status_note) state.autopilotLiveActivity = ev.plan.status_note;
+      } else {
+        state.autopilotPhaseStartedAt = null;
+      }
+      renderAutopilotPlanCard();
+      loadQuotas(false);
+    }
+    return;
+  }
+
+  if (ev.type === "autopilot_waiting_quota") {
+    if (ev.plan && state.activeThread && ev.plan.thread_id === state.activeThread.id) {
+      state.autopilotPlan = ev.plan;
+      renderAutopilotPlanCard();
+      loadQuotas(true);
+    }
+    showAutopilotNotification(
+      "⏳ Relay Otopilot • Kota Bekleniyor",
+      ev.plan?.status_note || "5 saatlik kota eşiğine ulaşıldı, yenilenmesi bekleniyor.",
+      ev.plan?.thread_id
+    );
+    return;
+  }
+
+  if (ev.type === "autopilot_completed") {
+    const apTid = ev.plan?.thread_id;
+    const isViewingAp =
+      state.activeThread &&
+      state.activeThread.id === apTid &&
+      !document.hidden &&
+      document.hasFocus();
+    if (!isViewingAp && apTid) {
+      markThreadUnread(apTid);
+      renderSidebarList();
+    }
+    if (ev.plan && state.activeThread && ev.plan.thread_id === state.activeThread.id) {
+      state.autopilotPlan = ev.plan;
+      if (ev.system_message && !state.messages.find((m) => m.id === ev.system_message.id)) {
+        state.messages.push(ev.system_message);
+        renderMessages(true);
+      }
+      renderAutopilotPlanCard();
+      loadQuotas(true);
+    }
+    showAutopilotNotification(
+      "✅ Relay Otopilot • Plan Tamamlandı",
+      ev.plan?.goal ? String(ev.plan.goal).slice(0, 110) : "Tüm fazlar başarıyla tamamlandı.",
+      ev.plan?.thread_id
+    );
+  }
+}

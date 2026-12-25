@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
+
+from aiohttp import web
+
+from server.types import VALID_PROVIDERS
+
+if TYPE_CHECKING:
+    from server.core.hub import OrchestratorHub
+
+
+def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> None:
+    async def api_fs_list(request: web.Request) -> web.Response:
+        raw_path = request.query.get("path", "").strip()
+        home = Path(os.path.expanduser("~"))
+        shortcuts = [
+            {"label": "Ana Klasör", "path": str(home)},
+            {"label": "Masaüstü", "path": str(home / "Desktop")},
+            {"label": "Belgeler", "path": str(home / "Documents")},
+            {
+                "label": "Antigravity Scratch",
+                "path": str(home / ".gemini" / "antigravity" / "scratch"),
+            },
+        ]
+        shortcuts = [s for s in shortcuts if Path(s["path"]).is_dir()]
+
+        target = Path(raw_path) if raw_path else home
+        if not target.is_dir():
+            target = home
+
+        subdirs: list[dict[str, str]] = []
+        try:
+            for entry in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+                if entry.is_dir() and not entry.name.startswith("$"):
+                    subdirs.append({"name": entry.name, "path": str(entry)})
+        except Exception:
+            pass
+
+        parent = str(target.parent) if target.parent != target else None
+        return web.json_response(
+            {
+                "current": str(target),
+                "parent": parent,
+                "shortcuts": shortcuts,
+                "directories": subdirs[:200],
+            }
+        )
+
+    async def api_fs_mkdir(request: web.Request) -> web.Response:
+        body = await request.json()
+        parent = Path(str(body.get("parent") or ""))
+        name = str(body.get("name") or "").strip()
+        if not parent.is_dir() or not name or any(c in name for c in r'\/:*?"<>|'):
+            return web.json_response({"error": "Geçersiz klasör adı veya dizin."}, status=400)
+        new_dir = parent / name
+        new_dir.mkdir(parents=True, exist_ok=True)
+        return web.json_response({"path": str(new_dir)})
+
+    async def api_fs_open(request: web.Request) -> web.Response:
+        """Yerel dosya/klasör linkine tıklandığında Windows Gezgini'nde doğru klasörü açar ve dosyayı seçer."""
+        import html as _html
+        import re as _re
+        import subprocess
+        import sys
+
+        body = await request.json()
+        raw_path = _html.unescape(str(body.get("path") or "").strip())
+        action = str(body.get("action") or "reveal").strip().lower()
+
+        # Strip optional surrounding angle brackets or quotes
+        if (raw_path.startswith("<") and raw_path.endswith(">")) or (
+            raw_path.startswith('"') and raw_path.endswith('"')
+        ):
+            raw_path = raw_path[1:-1].strip()
+
+        if raw_path.lower().startswith("file:///"):
+            raw_path = unquote(raw_path[8:])
+        elif raw_path.lower().startswith("file://"):
+            raw_path = unquote(raw_path[7:])
+        else:
+            raw_path = unquote(raw_path)
+
+        # Normalize leading slash before Windows drive letter (e.g. /C:/Users/...)
+        raw_path = _re.sub(r"^/+([A-Za-z]:)", r"\1", raw_path)
+
+        # Strip optional #L10-L20 line anchors
+        if "#" in raw_path:
+            raw_path = raw_path.split("#", 1)[0]
+
+        target = Path(raw_path)
+        # Strip optional trailing :line or :line:col (e.g. file.py:42) if path doesn't exist verbatim
+        if not target.exists():
+            stripped = _re.sub(r":\d+(?::\d+)?$", "", raw_path)
+            if stripped != raw_path and Path(stripped).exists():
+                target = Path(stripped)
+
+        if not target.exists():
+            return web.json_response(
+                {"error": f"Dosya veya klasör bulunamadı: {raw_path}"},
+                status=404,
+            )
+
+        resolved_target = target.resolve()
+
+        def _open_or_reveal_sync(t: Path, act: str) -> None:
+            if sys.platform == "win32":
+                win_path = os.path.normpath(str(t))
+                if act == "open":
+                    os.startfile(win_path)  # type: ignore[attr-defined]
+                    return
+                if t.is_file():
+                    # Native Windows Shell32 API: works reliably for ALL file types,
+                    # paths with spaces, Turkish characters, OneDrive folders, etc.
+                    # (Avoids Python's Popen list-quoting bug `"/select,C:\..."` which
+                    # makes explorer.exe fall back to Documents!)
+                    try:
+                        import ctypes
+
+                        ole32 = ctypes.windll.ole32
+                        shell32 = ctypes.windll.shell32
+                        shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+                        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+                        shell32.SHOpenFolderAndSelectItems.argtypes = [
+                            ctypes.c_void_p,
+                            ctypes.c_uint,
+                            ctypes.c_void_p,
+                            ctypes.c_ulong,
+                        ]
+                        shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+                        shell32.ILFree.argtypes = [ctypes.c_void_p]
+
+                        ole32.CoInitialize(None)
+                        try:
+                            pidl = shell32.ILCreateFromPathW(win_path)
+                            if pidl:
+                                try:
+                                    hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+                                    if hr == 0:
+                                        return
+                                finally:
+                                    shell32.ILFree(pidl)
+                        finally:
+                            ole32.CoUninitialize()
+                    except Exception:
+                        pass
+                    # Fallback: pass raw command string so `/select,` stays OUTSIDE quotes
+                    subprocess.Popen(f'explorer.exe /select,"{win_path}"')
+                else:
+                    os.startfile(win_path)  # type: ignore[attr-defined]
+            else:
+                opener = "open" if sys.platform == "darwin" else "xdg-open"
+                subprocess.Popen([opener, str(t if act == "open" else t.parent)])
+
+        try:
+            await asyncio.to_thread(_open_or_reveal_sync, resolved_target, action)
+            return web.json_response(
+                {"opened": True, "path": str(resolved_target), "action": action}
+            )
+        except Exception as exc:
+            return web.json_response({"error": f"Açılamadı: {exc}"}, status=500)
+
+    async def api_voice_status(_request: web.Request) -> web.Response:
+        return web.json_response(hub.voice_service.get_status())
+
+    async def api_voice_transcribe(request: web.Request) -> web.Response:
+        if not hub.voice_service.is_available():
+            return web.json_response(
+                {"error": "Yerel Whisper (faster-whisper) kurulu değil."},
+                status=503,
+            )
+        reader = await request.multipart()
+        audio_bytes = b""
+        suffix = ".webm"
+        language = "tr"
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            if field.name == "language":
+                language = (await field.text()).strip().lower() or "tr"
+            elif field.name == "audio":
+                fname = getattr(field, "filename", None) or "recording.webm"
+                suffix = Path(fname).suffix or ".webm"
+                audio_bytes = await field.read(decode=False)
+
+        if not audio_bytes:
+            return web.json_response({"error": "Ses verisi alınamadı."}, status=400)
+
+        try:
+            res = await hub.voice_service.transcribe(audio_bytes, suffix=suffix, language=language)
+            return web.json_response(res)
+        except Exception as exc:
+            return web.json_response({"error": f"Ses çözümleme hatası: {exc}"}, status=500)
+
+    async def api_external_list(request: web.Request) -> web.Response:
+        prov = request.query.get("provider") or None
+        items = [s.to_dict() for s in hub.history_scanner.scan_all(provider_filter=prov)]
+        return web.json_response({"sessions": items})
+
+    async def api_external_detail(request: web.Request) -> web.Response:
+        ext_id = unquote(request.match_info["external_id"])
+        detail = hub.history_scanner.get_external_session_detail(ext_id)
+        if not detail:
+            return web.json_response({"error": "Dış oturum bulunamadı."}, status=404)
+        return web.json_response({"session": detail})
+
+    async def api_external_import(request: web.Request) -> web.Response:
+        body = await request.json()
+        ext_id = str(body.get("external_id") or "")
+        target_provider = body.get("active_provider")
+        detail = hub.history_scanner.get_external_session_detail(ext_id)
+        if not detail:
+            return web.json_response({"error": "Dış oturum bulunamadı."}, status=404)
+
+        existing = hub.db.get_thread_by_external_id(ext_id)
+        if existing:
+            if target_provider in VALID_PROVIDERS:
+                existing = hub.db.update_thread(existing.id, active_provider=target_provider) or existing
+            return web.json_response({"thread": existing.to_dict(), "already_imported": True})
+
+        cwd = detail.get("cwd")
+        has_valid_cwd = bool(cwd and Path(cwd).is_dir())
+        mode = "agent" if has_valid_cwd else "chat"
+        active_prov = (
+            target_provider
+            if target_provider in VALID_PROVIDERS
+            else detail["provider"]
+        )
+
+        thread = hub.db.create_thread(
+            title=detail["title"],
+            mode=mode,
+            project_path=cwd if has_valid_cwd else None,
+            active_provider=active_prov,
+            handoff_strategy="auto",
+            source_external_id=ext_id,
+        )
+
+        last_msg = None
+        for m in detail["messages"]:
+            last_msg = hub.db.add_message(
+                thread_id=thread.id,
+                role=m["role"],
+                content=m["content"],
+                provider=m.get("provider"),
+                created_at=m.get("created_at"),
+            )
+
+        # Register native session ID for original provider so continuing with same AI uses native --resume!
+        if last_msg and detail.get("native_session_id"):
+            hub.db.upsert_provider_session(
+                thread_id=thread.id,
+                provider=detail["provider"],
+                native_session_id=detail["native_session_id"],
+                last_synced_seq=last_msg.seq,
+            )
+
+        refreshed = hub.db.get_thread(thread.id)
+        return web.json_response(
+            {
+                "thread": refreshed.to_dict() if refreshed else thread.to_dict(),
+                "already_imported": False,
+            },
+            status=201,
+        )
+
+    app.router.add_get("/api/fs/list", api_fs_list)
+    app.router.add_post("/api/fs/mkdir", api_fs_mkdir)
+    app.router.add_post("/api/fs/open", api_fs_open)
+    app.router.add_get("/api/voice/status", api_voice_status)
+    app.router.add_post("/api/voice/transcribe", api_voice_transcribe)
+    app.router.add_get("/api/external-sessions", api_external_list)
+    app.router.add_get("/api/external-sessions/{external_id}", api_external_detail)
+    app.router.add_post("/api/external-sessions/import", api_external_import)

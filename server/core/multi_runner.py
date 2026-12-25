@@ -1,0 +1,399 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from typing import TYPE_CHECKING, Any
+
+from aiohttp import web
+
+from server.handoff import build_handoff_prompt
+from server.services.attachment_service import build_attachment_prompt_block
+from server.types import VALID_MODES, VALID_PROVIDERS, VALID_STRATEGIES
+
+if TYPE_CHECKING:
+    from server.core.hub import OrchestratorHub
+
+
+class MultiRunnerMixin:
+    """Parallel multi-provider send (Multi-Send) engine for OrchestratorHub."""
+
+    async def execute_multi_turn(
+        self,
+        thread_id: str,
+        user_content: str,
+        providers: list[str],
+        models: dict[str, str] | None = None,
+        efforts: dict[str, str | None] | None = None,
+        mode: str | None = None,
+        project_path: str | None = None,
+        handoff_strategy: str | None = None,
+        attachment_ids: list[str] | None = None,
+        approval_policy: str | None = None,
+        done_future: asyncio.Future[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        thread = self.db.get_thread(thread_id)
+        if not thread:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": "Sohbet bulunamadı."}, ensure_ascii=False),
+                content_type="application/json",
+            )
+        if thread_id in self.active_runs:
+            raise web.HTTPConflict(
+                text=json.dumps(
+                    {"error": "Bu sohbette zaten devam eden bir AI yanıtı var."},
+                    ensure_ascii=False,
+                ),
+                content_type="application/json",
+            )
+
+        clean_providers: list[str] = []
+        for p in providers:
+            if p in VALID_PROVIDERS and p not in clean_providers:
+                clean_providers.append(p)
+        if not clean_providers:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "En az bir geçerli AI seçin."}, ensure_ascii=False),
+                content_type="application/json",
+            )
+
+        updates: dict[str, Any] = {}
+        if mode in VALID_MODES:
+            updates["mode"] = mode
+        if project_path is not None:
+            updates["project_path"] = project_path.strip() or None
+        if handoff_strategy in VALID_STRATEGIES:
+            updates["handoff_strategy"] = handoff_strategy
+        if thread.title == "Yeni Sohbet" and user_content.strip():
+            clean_title = " ".join(user_content.strip().split())[:52]
+            updates["title"] = clean_title
+        if updates:
+            thread = self.db.update_thread(thread_id, **updates) or thread
+
+        prior_messages = self.db.list_messages(thread_id)
+        workspace_changed: list[str] = []
+        if thread.mode == "agent" and thread.project_path:
+            def _multi_ws_diff() -> list[str]:
+                self.diff_service.capture_baseline(thread.id, thread.project_path)
+                diff_state = self.diff_service.get_workspace_diff(thread.id, thread.project_path)
+                return [f["path"] for f in diff_state.get("files", [])]
+            workspace_changed = await asyncio.to_thread(_multi_ws_diff)
+
+        attachments = self.attachment_service.get_attachments(attachment_ids or [])
+        att_block, image_paths, extra_dirs = await asyncio.to_thread(
+            build_attachment_prompt_block, attachments
+        )
+        prompt_with_attachments = (
+            f"{att_block}\n\n{user_content}".strip() if att_block else user_content
+        )
+
+        proj_obj = (
+            self.db.get_project_by_name_or_path(thread.project_name, thread.project_path)
+            if (thread.project_name or thread.project_path)
+            else None
+        )
+        proj_instructions = proj_obj.custom_instructions if proj_obj else None
+
+        user_msg = self.db.add_message(
+            thread_id=thread_id,
+            role="user",
+            content=user_content,
+            provider=None,
+            attachments=attachments,
+        )
+
+        models_map = models or {}
+        efforts_map = efforts or {}
+        assistant_msgs: list[dict[str, Any]] = []
+        sub_runs: dict[str, dict[str, Any]] = {}
+        tasks_to_spawn: list[dict[str, Any]] = []
+
+        for prov in clean_providers:
+            chosen_m, chosen_e = self._resolve_model_and_effort(
+                prov, models_map.get(prov), efforts_map.get(prov)
+            )
+            prov_session = self.db.get_provider_session(thread_id, prov)
+            handoff = build_handoff_prompt(
+                thread=thread,
+                prior_messages=prior_messages,
+                current_user_message=prompt_with_attachments,
+                target_provider=prov,
+                provider_session=prov_session,
+                strategy_override=thread.handoff_strategy,
+                workspace_modified_files=workspace_changed,
+                project_instructions=proj_instructions,
+            )
+            a_meta = dict(handoff.to_meta() or {})
+            a_meta["multi_send"] = True
+            a_msg = self.db.add_message(
+                thread_id=thread_id,
+                role="assistant",
+                content="",
+                provider=prov,
+                model=chosen_m,
+                reasoning_effort=chosen_e,
+                handoff_meta=a_meta,
+            )
+            rid = str(uuid.uuid4())
+            sub_runs[a_msg.id] = {
+                "run_id": rid,
+                "provider": prov,
+                "assistant_message_id": a_msg.id,
+                "text_parts": [],
+                "tool_events": [],
+                "text_len": 0,
+                "done": False,
+            }
+            assistant_msgs.append(a_msg.to_dict())
+            tasks_to_spawn.append(
+                {
+                    "run_id": rid,
+                    "provider": prov,
+                    "model": chosen_m,
+                    "effort": chosen_e,
+                    "assistant_msg": a_msg,
+                    "handoff": handoff,
+                }
+            )
+
+        updated_thread = self.db.get_thread(thread_id)
+        self.active_runs[thread_id] = {
+            "multi": True,
+            "sub_runs": sub_runs,
+        }
+
+        await self.broadcast(
+            {
+                "type": "multi_turn_started",
+                "thread": updated_thread.to_dict() if updated_thread else thread.to_dict(),
+                "user_message": user_msg.to_dict(),
+                "assistant_messages": assistant_msgs,
+            }
+        )
+
+        clean_policy = approval_policy if approval_policy in ("ask", "auto", "full") else "auto"
+        asyncio.create_task(
+            self._run_multi_coordinator(
+                thread_id=thread_id,
+                tasks_spec=tasks_to_spawn,
+                image_paths=image_paths,
+                extra_dirs=extra_dirs,
+                approval_policy=clean_policy,
+                done_future=done_future,
+            )
+        )
+
+        return {
+            "thread": updated_thread.to_dict() if updated_thread else thread.to_dict(),
+            "user_message": user_msg.to_dict(),
+            "assistant_messages": assistant_msgs,
+        }
+
+    async def _run_multi_coordinator(
+        self,
+        thread_id: str,
+        tasks_spec: list[dict[str, Any]],
+        image_paths: list[str] | None,
+        extra_dirs: list[str] | None,
+        approval_policy: str,
+        done_future: asyncio.Future[dict[str, Any]] | None = None,
+    ) -> None:
+        thread = self.db.get_thread(thread_id)
+        if not thread:
+            self.active_runs.pop(thread_id, None)
+            if done_future and not done_future.done():
+                done_future.set_result({"ok": False, "error": "Sohbet bulunamadı.", "cancelled": False})
+            return
+        exec_cwd = self.resolve_execution_cwd(thread.mode, thread.project_path)
+        outcomes: list[dict[str, Any]] = []
+
+        async def _run_one(spec: dict[str, Any]) -> None:
+            prov = spec["provider"]
+            run_id = spec["run_id"]
+            a_msg = spec["assistant_msg"]
+            handoff = spec["handoff"]
+            adapter = self.adapters[prov]
+            turn_started_ms = int(time.time() * 1000)
+
+            run_box = self.active_runs.get(thread_id, {})
+            sub = (run_box.get("sub_runs") or {}).get(a_msg.id, {})
+            accumulated_text: list[str] = sub.get("text_parts", [])
+            accumulated_tools: list[dict[str, Any]] = sub.get("tool_events", [])
+
+            async def _on_ev(ev: dict[str, Any]) -> None:
+                etype = ev.get("type")
+                if etype == "text_delta":
+                    delta = str(ev.get("delta") or "")
+                    if delta:
+                        offset = int(sub.get("text_len", 0))
+                        accumulated_text.append(delta)
+                        sub["text_len"] = offset + len(delta)
+                        await self.broadcast(
+                            {
+                                "type": "message_delta",
+                                "thread_id": thread_id,
+                                "message_id": a_msg.id,
+                                "provider": prov,
+                                "delta": delta,
+                                "offset": offset,
+                            }
+                        )
+                elif etype == "text_reset":
+                    accumulated_text.clear()
+                    sub["text_len"] = 0
+                    await self.broadcast(
+                        {
+                            "type": "message_reset",
+                            "thread_id": thread_id,
+                            "message_id": a_msg.id,
+                            "provider": prov,
+                        }
+                    )
+                elif etype == "tool_event":
+                    tool = ev.get("tool")
+                    if tool:
+                        accumulated_tools.append(tool)
+                        await self.broadcast(
+                            {
+                                "type": "tool_event",
+                                "thread_id": thread_id,
+                                "message_id": a_msg.id,
+                                "provider": prov,
+                                "tool": tool,
+                            }
+                        )
+
+            async def _on_approval(req: dict[str, Any]) -> str:
+                aid = str(req.get("id") or uuid.uuid4())
+                req["id"] = aid
+                loop = asyncio.get_running_loop()
+                fut: asyncio.Future[str] = loop.create_future()
+                self.pending_approvals[aid] = fut
+                await self.broadcast(
+                    {
+                        "type": "approval_request",
+                        "thread_id": thread_id,
+                        "thread_title": thread.title,
+                        "provider": prov,
+                        "approval": req,
+                    }
+                )
+                try:
+                    return await asyncio.wait_for(fut, timeout=300.0)
+                except Exception:
+                    return "decline"
+                finally:
+                    self.pending_approvals.pop(aid, None)
+
+            try:
+                result = await adapter.run_turn(
+                    run_id=run_id,
+                    prompt=handoff.final_prompt,
+                    cwd=exec_cwd,
+                    mode=thread.mode,
+                    resume_session_id=handoff.used_resume_session_id,
+                    on_event=_on_ev,
+                    model=spec["model"],
+                    reasoning_effort=spec["effort"],
+                    image_paths=image_paths,
+                    extra_dirs=extra_dirs,
+                    approval_policy=approval_policy,
+                    approval_callback=_on_approval,
+                )
+                outcomes.append(
+                    {
+                        "provider": prov,
+                        "ok": (result.exit_code == 0 and not result.error and not result.cancelled),
+                        "error": result.error,
+                        "cancelled": result.cancelled,
+                    }
+                )
+                final_content = result.text.strip() or "".join(accumulated_text).strip()
+                if result.cancelled:
+                    final_content = (
+                        (final_content + "\n\n*(Durduruldu)*").strip()
+                        if final_content
+                        else "*(Yanıt kullanıcı tarafından durduruldu.)*"
+                    )
+                elif not final_content and result.error:
+                    final_content = f"**Hata ({adapter.label}):** {result.error}"
+
+                completed_at_ms = int(time.time() * 1000)
+                final_meta = dict(handoff.to_meta() or {})
+                final_meta["multi_send"] = True
+                final_meta["duration_ms"] = max(0, completed_at_ms - turn_started_ms)
+                final_meta["started_at_ms"] = turn_started_ms
+                final_meta["completed_at_ms"] = completed_at_ms
+
+                saved_msg = self.db.update_message(
+                    message_id=a_msg.id,
+                    content=final_content or "*(Boş yanıt)*",
+                    tool_events=result.tool_events or accumulated_tools,
+                    modified_files=result.modified_files,
+                    handoff_meta=final_meta,
+                    created_at=completed_at_ms,
+                )
+                sub["done"] = True
+                refreshed = self.db.get_thread(thread_id)
+                still_running = any(
+                    not s.get("done")
+                    for s in (self.active_runs.get(thread_id, {}).get("sub_runs") or {}).values()
+                )
+                await self.broadcast(
+                    {
+                        "type": "turn_completed",
+                        "thread_id": thread_id,
+                        "thread": refreshed.to_dict() if refreshed else None,
+                        "message": saved_msg.to_dict() if saved_msg else None,
+                        "error": result.error,
+                        "cancelled": result.cancelled,
+                        "multi_still_running": still_running,
+                    }
+                )
+            except Exception as exc:
+                sub["done"] = True
+                outcomes.append({"provider": prov, "ok": False, "error": str(exc), "cancelled": False})
+                err_txt = f"**Beklenmeyen Sunucu Hatası:** {exc}"
+                saved_msg = self.db.update_message(message_id=a_msg.id, content=err_txt)
+                still_running = any(
+                    not s.get("done")
+                    for s in (self.active_runs.get(thread_id, {}).get("sub_runs") or {}).values()
+                )
+                await self.broadcast(
+                    {
+                        "type": "turn_completed",
+                        "thread_id": thread_id,
+                        "message": saved_msg.to_dict() if saved_msg else None,
+                        "error": str(exc),
+                        "cancelled": False,
+                        "multi_still_running": still_running,
+                    }
+                )
+
+        try:
+            await asyncio.gather(*[_run_one(s) for s in tasks_spec])
+        finally:
+            # Clear native provider sessions after multi-send so whichever AI the user
+            # continues with next automatically receives ALL other AIs' replies in context!
+            self.db.clear_all_provider_sessions(thread_id)
+            self.active_runs.pop(thread_id, None)
+            refreshed = self.db.get_thread(thread_id)
+            await self.broadcast(
+                {
+                    "type": "multi_turn_finished",
+                    "thread_id": thread_id,
+                    "thread": refreshed.to_dict() if refreshed else None,
+                }
+            )
+            if done_future and not done_future.done():
+                all_cancelled = bool(outcomes) and all(o.get("cancelled") for o in outcomes)
+                any_ok = any(o.get("ok") for o in outcomes)
+                errors = [f"{o['provider']}: {o['error']}" for o in outcomes if o.get("error")]
+                done_future.set_result(
+                    {
+                        "ok": any_ok and not errors,
+                        "error": "; ".join(errors) if errors else None,
+                        "cancelled": all_cancelled,
+                    }
+                )

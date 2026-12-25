@@ -1,0 +1,175 @@
+:root,
+[data-theme="charcoal"] {
+  --bg-root: #212121;
+  --bg-sidebar: #171717;
+  --bg-surface: #2a2a2a;
+  --bg-elevated: #2f2f2f;
+  --bg-hover: #383838;
+  --bg-composer: #1b1b1b;
+  --bg-user-bubble: #2f2f2f;
+  --bg-code: #141414;
+  --bg-code-head: #1f1f1f;
+  --bg-table: #1b1b1b;
+  --bg-table-head: #262626;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.17);
+  --text-primary: #ececec;
+  --text-secondary: #b4b4b4;
+  --text-muted: #8e8e8e;
+  --heading-color: #f5f5f5;
+
+  --gemini-color: #7ab3ff;
+  --gemini-bg: rgba(122, 179, 255, 0.14);
+  --gemini-border: rgba(122, 179, 255, 0.36);
+
+  --claude-color: #f4a261;
+  --claude-bg: rgba(244, 162, 97, 0.14);
+  --claude-border: rgba(244, 162, 97, 0.36);
+
+  --codex-color: #4ade80;
+  --codex-bg: rgba(74, 222, 128, 0.13);
+  --codex-border: rgba(74, 222, 128, 0.35);
+
+  --accent: #3b82f6;
+  --danger: #ef4444;
+  --msg-font-size: 15px;
+}
+
+[data-theme="oled"] {
+  --bg-root: #000000;
+  --bg-sidebar: #0a0a0a;
+  --bg-surface: #141414;
+  --bg-elevated: #1c1c1c;
+  --bg-hover: #242424;
+  --bg-composer: #080808;
+  --bg-user-bubble: #1b1b1b;
+  --bg-code: #0a0a0a;
+  --bg-code-head: #141414;
+  --bg-table: #0c0c0c;
+  --bg-table-head: #161616;
+  --border: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --text-primary: #f0f0f0;
+  --text-secondary: #a8a8a8;
+  --text-muted: #7a7a7a;
+  --heading-color: #ffffff;
+}
+
+[data-theme="slate"] {
+  --bg-root: #141820;
+  --bg-sidebar: #0f1218;
+  --bg-surface: #1c222e;
+  --bg-elevated: #232a38;
+  --bg-hover: #2b3446;
+  --bg-composer: #11151c;
+  --bg-user-bubble: #232b3a;
+  --bg-code: #0c0f15;
+  --bg-code-head: #171c26;
+  --bg-table: #11151c;
+  --bg-table-head: #1c222e;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.24);
+  --text-primary: #e8edf5;
+  --text-secondary: #9aa7bc;
+  --text-muted: #6e7d94;
+  --heading-color: #f8fafc;
+}
+
+[data-theme="espresso"] {
+  --bg-root: #1e1b18;
+  --bg-sidebar: #161412;
+  --bg-surface: #282420;
+  --bg-elevated: #312c27;
+  --bg-hover: #3b352f;
+  --bg-composer: #191614;
+  --bg-user-bubble: #2f2a25;
+  --bg-code: #141210;
+  --bg-code-head: #221e1b;
+  --bg-table: #191614;
+  --bg-table-head: #26221e;
+  --border: rgba(235, 220, 200, 0.1);
+  --border-strong: rgba(235, 220, 200, 0.2);
+  --text-primary: #eee7de;
+  --text-secondary: #b9aea0;
+  --text-muted: #8a7f72;
+  --heading-color: #faf5ee;
+}
+
+[data-theme="light"] {
+  --bg-root: #ffffff;
+  --bg-sidebar: #f7f7f8;
+  --bg-surface: #f1f2f4;
+  --bg-elevated: #e8eaed;
+  --bg-hover: #dfe2e6;
+  --bg-composer: #f9f9fa;
+  --bg-user-bubble: #eef2f6;
+  --bg-code: #f5f6f8;
+  --bg-code-head: #e9ecef;
+  --bg-table: #ffffff;
+  --bg-table-head: #f1f3f5;
+  --border: rgba(15, 23, 42, 0.1);
+  --border-strong: rgba(15, 23, 42, 0.2);
+  --text-primary: #1f2328;
+  --text-secondary: #57606a;
+  --text-muted: #768390;
+  --heading-color: #111827;
+
+  --gemini-color: #2563eb;
+  --gemini-bg: rgba(37, 99, 235, 0.1);
+  --gemini-border: rgba(37, 99, 235, 0.35);
+
+  --claude-color: #d97706;
+  --claude-bg: rgba(217, 119, 6, 0.1);
+  --claude-border: rgba(217, 119, 6, 0.35);
+
+  --codex-color: #059669;
+  --codex-bg: rgba(5, 150, 105, 0.1);
+  --codex-border: rgba(5, 150, 105, 0.35);
+}
+
+[data-fontsize="sm"] { --msg-font-size: 14px; --sidebar-font-size: 12.5px; }
+[data-fontsize="md"] { --msg-font-size: 15px; --sidebar-font-size: 13.5px; }
+[data-fontsize="lg"] { --msg-font-size: 16.5px; --sidebar-font-size: 15px; }
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg-root);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+/* Layout */
+.app-shell {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  overflow: clip;
+}

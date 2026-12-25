@@ -1,6 +1,6 @@
 {
-  "version": "1.5.6",
+  "version": "1.5.7",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Kararlılık ve güvenilirlik paketi: Çoklu Gönderim HandoffResult düzeltmesi, Otopilot 4 durumlu denetim (PASS/NEEDS_FIX/UNVERIFIED/FAILED), Zamanlayıcı gerçek bitiş/hata takibi, mesaj silince oturum sıfırlama, günlük SQLite yedeği ve güncelleme geri yükleme noktası"
+  "notes": "Tam modüler mimari: server/app.py -> server/core/* + server/routes/* (78 satır giriş noktası), client/app.js -> client/js/* (13 ES modülü) ve client/styles.css -> client/css/* (7 stil modülü)"
 }

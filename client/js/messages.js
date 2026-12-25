@@ -1,0 +1,691 @@
+import { getModelDisplayLabel, syncModelAndEffortForProvider } from "./api.js";
+import { startNewChatFlow, startNewProjectFlow } from "./composer.js";
+import { renderMarkdown, renderMermaidDiagrams } from "./markdown.js";
+import { renderChatMinimap } from "./minimap.js";
+import {
+  EFFORT_LABELS,
+  STRATEGY_LABELS,
+  escapeHtml,
+  formatDurationTr,
+  formatTime,
+  getProviderMeta,
+  state,
+} from "./state.js";
+
+export function renderComposerState() {
+  const mode = state.selectedMode;
+  const gMeta = getProviderMeta("gemini", mode);
+  const cMeta = getProviderMeta("claude", mode);
+  const xMeta = getProviderMeta("codex", mode);
+
+  document.getElementById("provBtnGemini").textContent = `${gMeta.icon} ${gMeta.label}`;
+  document.getElementById("provBtnClaude").textContent = `${cMeta.icon} ${cMeta.label}`;
+  document.getElementById("provBtnCodex").textContent = `${xMeta.icon} ${xMeta.label}`;
+
+  document.querySelectorAll(".provider-btn").forEach((btn) => {
+    const p = btn.getAttribute("data-provider");
+    btn.classList.toggle("active", p === state.selectedProvider);
+  });
+
+  // Populate Model Select
+  const modelSel = document.getElementById("modelSelect");
+  const effortSel = document.getElementById("effortSelect");
+  const cat = state.catalogs[state.selectedProvider];
+
+  if (cat && cat.models && cat.models.length) {
+    if (!cat.models.some((m) => m.id === state.selectedModel)) {
+      syncModelAndEffortForProvider(state.selectedProvider);
+    }
+    modelSel.innerHTML = cat.models
+      .map(
+        (m) =>
+          `<option value="${escapeHtml(m.id)}" ${
+            m.id === state.selectedModel ? "selected" : ""
+          }>${escapeHtml(m.label)}</option>`
+      )
+      .join("");
+    modelSel.classList.remove("hidden");
+
+    const activeModelObj =
+      cat.models.find((m) => m.id === state.selectedModel) || cat.models[0];
+    const efforts = activeModelObj.efforts || [];
+    if (efforts.length) {
+      if (!efforts.includes(state.selectedEffort)) {
+        state.selectedEffort = activeModelObj.default_effort || efforts[0];
+      }
+      effortSel.innerHTML = efforts
+        .map(
+          (ef) =>
+            `<option value="${escapeHtml(ef)}" ${
+              ef === state.selectedEffort ? "selected" : ""
+            }>${escapeHtml(EFFORT_LABELS[ef] || ef)}</option>`
+        )
+        .join("");
+      effortSel.classList.remove("hidden");
+    } else {
+      effortSel.innerHTML = "";
+      effortSel.classList.add("hidden");
+    }
+  } else {
+    modelSel.classList.add("hidden");
+    effortSel.classList.add("hidden");
+  }
+
+  document.getElementById("handoffSelect").value = state.selectedStrategy;
+  const approvalWrap = document.querySelector(".approval-menu-wrap");
+  if (approvalWrap) {
+    approvalWrap.classList.remove("hidden");
+  }
+  document.getElementById("promptInput").placeholder =
+    mode === "agent"
+      ? `${getProviderMeta(state.selectedProvider, "agent").label}'a görev verin (dosya, kod, terminal, mail/otomasyon)...`
+      : `${getProviderMeta(state.selectedProvider, "chat").label} ile sohbet edin veya ders/konu sorun (geniş anlatım modu)...`;
+
+  updateSwitchNotice();
+}
+
+export function updateSwitchNotice() {
+  const noticeEl = document.getElementById("switchNotice");
+  const lastAssistant = [...state.messages]
+    .reverse()
+    .find((m) => m.role === "assistant" && m.provider);
+  if (!lastAssistant) {
+    noticeEl.classList.add("hidden");
+    return;
+  }
+  const prev = lastAssistant.provider;
+  const curr = state.selectedProvider;
+  const prevLabel = getProviderMeta(prev, state.selectedMode).label;
+  const currLabel = getProviderMeta(curr, state.selectedMode).label;
+  const modelLabel = getModelDisplayLabel(curr, state.selectedModel);
+  const effortLabel = state.selectedEffort
+    ? (EFFORT_LABELS[state.selectedEffort] || state.selectedEffort).replace("🧠 ", "")
+    : "";
+
+  if (prev !== curr) {
+    noticeEl.textContent = `🔄 Model Geçişi: Önceki yanıt ${prevLabel} ile alındı. Gönderdiğinizde bağlam ${currLabel} (${modelLabel}${effortLabel ? " • " + effortLabel : ""}) modeline devredilecek.`;
+    noticeEl.classList.remove("hidden");
+  } else {
+    noticeEl.textContent = `✓ Aktif: ${currLabel} • ${modelLabel}${effortLabel ? " • Düşünme: " + effortLabel : ""}`;
+    noticeEl.classList.remove("hidden");
+  }
+}
+
+export function updateRunningUi() {
+  const isRunning =
+    state.activeThread && state.activeThreadIds.has(state.activeThread.id);
+  document.getElementById("btnSend").classList.toggle("hidden", Boolean(isRunning));
+  document.getElementById("btnStop").classList.toggle("hidden", !isRunning);
+}
+
+export function renderMessages(scrollToBottom = false) {
+  const inner = document.getElementById("messagesInner");
+  if (!state.messages.length) {
+    const isAgent = state.selectedMode === "agent";
+    inner.innerHTML = `
+      <div class="welcome-box">
+        <h2 class="welcome-title">${
+          isAgent
+            ? `⚡ Proje Agent Modu: ${escapeHtml(state.selectedProjectName || "Proje Seçin")}`
+            : "💬 Birleşik Sohbet: Gemini • Claude • ChatGPT"
+        }</h2>
+        <p class="welcome-sub">${
+          isAgent
+            ? "Bu proje klasöründe Gemini Agent, Claude Agent ve Codex Agent ile dosya düzenleyebilir, kod yazdırabilir ve sağ panelden canlı Diff inceleyebilirsiniz."
+            : "Sohbet modundasınız: AI'lar kodlama ajanı (Codex) kimliğiyle değil, doğrudan doğal sohbet, araştırma ve ders çalışma asistanı (ChatGPT, Gemini, Claude) olarak yanıt verir."
+        }</p>
+        <div class="welcome-grid">
+          <div class="welcome-card" id="cardQuickChat">
+            <h4>💬 Sohbet Moduna Geç</h4>
+            <p>Klasörden bağımsız ChatGPT, Gemini ve Claude sohbet / ders çalışma alanı.</p>
+          </div>
+          <div class="welcome-card" id="cardQuickAgent">
+            <h4>📂 Proje (Agent) Aç</h4>
+            <p>Proje klasörü seçerek dosya okuma/yazma ve terminal yetkili Agent modunda çalışın.</p>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);">
+          Alt çubuktan istediğiniz <b>Modeli</b> (ör. GPT-6.3-Astra, Gemini 4 Neon, Claude Opus 5.5) ve <b>Düşünme Seviyesini</b> (Düşük / Orta / Yüksek / XHigh / Max) her mesajda değiştirebilirsiniz.
+        </div>
+      </div>
+    `;
+    const cChat = document.getElementById("cardQuickChat");
+    const cAgent = document.getElementById("cardQuickAgent");
+    if (cChat) cChat.onclick = () => startNewChatFlow();
+    if (cAgent) cAgent.onclick = () => startNewProjectFlow();
+    renderChatMinimap();
+    return;
+  }
+
+  state._suppressScrollLoadUntil = Date.now() + 450;
+
+  const isThreadRunning =
+    state.activeThread && state.activeThreadIds.has(state.activeThread.id);
+  const lastId = state.messages[state.messages.length - 1]?.id;
+
+  const limit = Math.max(15, state.visibleMessageCount || 15);
+  const startIdx = Math.max(0, state.messages.length - limit);
+  const visibleMsgs = state.messages.slice(startIdx);
+
+  inner.innerHTML = visibleMsgs
+    .map((msg) =>
+      renderSingleMessageHtml(
+        msg,
+        isThreadRunning && msg.id === lastId && msg.role === "assistant"
+      )
+    )
+    .join("");
+
+  updateContextTokenCounter();
+  renderOverviewPanel();
+  renderMermaidDiagrams();
+  renderChatMinimap();
+
+  if (scrollToBottom) {
+    const sc = document.getElementById("messagesScroll");
+    if (sc) {
+      sc.scrollTop = sc.scrollHeight;
+      state._lastMsgScrollTop = sc.scrollTop;
+      requestAnimationFrame(() => {
+        sc.scrollTop = sc.scrollHeight;
+        state._lastMsgScrollTop = sc.scrollTop;
+      });
+    }
+  }
+}
+
+export function loadOlderMessagesOnScroll() {
+  if (state._loadingOlderMessages) return;
+  const total = state.messages.length;
+  const currentVisible = Math.max(15, state.visibleMessageCount || 15);
+  if (currentVisible >= total) return;
+
+  const sc = document.getElementById("messagesScroll");
+  const inner = document.getElementById("messagesInner");
+  if (!sc || !inner) return;
+
+  state._loadingOlderMessages = true;
+  const oldEnd = total - currentVisible;
+  const batchSize = 20;
+  const newStart = Math.max(0, oldEnd - batchSize);
+  const olderChunk = state.messages.slice(newStart, oldEnd);
+
+  if (olderChunk.length) {
+    const prevHeight = sc.scrollHeight;
+    const prevTop = sc.scrollTop;
+    const chunkHtml = olderChunk.map((m) => renderSingleMessageHtml(m, false)).join("");
+    inner.insertAdjacentHTML("afterbegin", chunkHtml);
+    state.visibleMessageCount = total - newStart;
+    // Preserve exact viewport position with zero visual jump
+    sc.scrollTop = sc.scrollHeight - prevHeight + prevTop;
+    renderMermaidDiagrams();
+  }
+  state._loadingOlderMessages = false;
+}
+
+export function renderOverviewPanel() {
+  const drawer = document.getElementById("overviewDrawer");
+  const body = document.getElementById("overviewBody");
+  const toggleBtn = document.getElementById("btnToggleOverview");
+  if (!drawer || !body) return;
+
+  drawer.classList.toggle("hidden", !state.overviewOpen);
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("btn-primary", state.overviewOpen);
+  }
+  if (!state.overviewOpen) return;
+
+  const msgs = state.messages || [];
+
+  // 1. Collect Uploads (newest first)
+  const uploads = [];
+  const seenUploadIds = new Set();
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    for (const a of m.attachments || []) {
+      const key = a.id || a.path || a.name;
+      if (key && !seenUploadIds.has(key)) {
+        seenUploadIds.add(key);
+        uploads.push({ ...a, _msgId: m.id });
+      }
+    }
+  }
+
+  // 2. Collect Generated Files / Artifacts (file:/// links in assistant messages + modified_files)
+  const artifacts = [];
+  const seenArt = new Set();
+  const fileLinkRe = /\[([^\]]+)\]\(file:\/\/\/([^)\s]+)\)/g;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.role === "assistant" && m.content) {
+      let match;
+      while ((match = fileLinkRe.exec(m.content)) !== null) {
+        const label = match[1].trim();
+        let fpath = decodeURIComponent(match[2].trim()).replace(/\//g, "\\");
+        if (!seenArt.has(fpath.toLowerCase())) {
+          seenArt.add(fpath.toLowerCase());
+          artifacts.push({ label, path: fpath, icon: label.toLowerCase().endsWith(".pdf") ? "📕" : "📄" });
+        }
+      }
+    }
+    for (const mf of m.modified_files || []) {
+      const key = String(mf).toLowerCase();
+      if (!seenArt.has(key)) {
+        seenArt.add(key);
+        artifacts.push({ label: String(mf).split(/[\\/]/).pop(), path: String(mf), icon: "📝" });
+      }
+    }
+  }
+
+  // 3. Collect Agent Steps / Background Tasks
+  const steps = [];
+  for (const m of msgs) {
+    for (const t of m.tool_events || []) {
+      steps.push({ name: t.name || "işlem", summary: t.summary || "", msgId: m.id });
+    }
+  }
+
+  const pluginNames = { raw: "Ham Dosya", markitdown: "MarkItDown", docling: "Docling" };
+  const activePluginLabel = pluginNames[state.activePlugin] || "Ham Dosya";
+  const tokText = document.getElementById("contextTokenBadge")?.textContent || "~0 token";
+
+  const visibleSteps = state.overviewShowAllSteps ? steps.slice().reverse() : steps.slice(-4).reverse();
+  const stepsHtml = visibleSteps.length
+    ? visibleSteps
+        .map(
+          (s) =>
+            `<button type="button" class="overview-row" data-ov-jump="${escapeHtml(s.msgId)}" title="${escapeHtml(s.summary || s.name)}">` +
+            `<span class="overview-row-icon">⚙</span>` +
+            `<span class="overview-row-text">${escapeHtml(s.name)}${s.summary ? " — " + escapeHtml(s.summary) : ""}</span>` +
+            `</button>`
+        )
+        .join("") +
+      (steps.length > 4
+        ? `<button type="button" class="overview-see-all" data-ov-toggle="steps">${
+            state.overviewShowAllSteps ? "Daha az göster" : `Tümünü gör (${steps.length})`
+          }</button>`
+        : "")
+    : `<div class="overview-empty">Bu sohbette henüz agent işlemi yok.</div>`;
+
+  const artifactsHtml = artifacts.length
+    ? artifacts
+        .slice(0, 12)
+        .map(
+          (a) =>
+            `<button type="button" class="overview-row" data-ov-reveal="${escapeHtml(a.path)}" title="Klasörde göster: ${escapeHtml(a.path)}">` +
+            `<span class="overview-row-icon">${a.icon}</span>` +
+            `<span class="overview-row-text">${escapeHtml(a.label)}</span>` +
+            `<span class="overview-row-meta">📂</span>` +
+            `</button>`
+        )
+        .join("")
+    : `<div class="overview-empty">Oluşturulan dosya veya not yok.</div>`;
+
+  const visibleUploads = state.overviewShowAllUploads ? uploads : uploads.slice(0, 5);
+  const uploadsHtml = visibleUploads.length
+    ? visibleUploads
+        .map((u) => {
+          const icon = u.kind === "image" ? "🖼️" : u.converted ? "⚡" : "📎";
+          const actionAttr =
+            u.converted && u.id
+              ? `data-ov-preview="${escapeHtml(u.id)}"`
+              : u.path
+              ? `data-ov-reveal="${escapeHtml(u.path)}"`
+              : "";
+          return (
+            `<button type="button" class="overview-row" ${actionAttr} title="${escapeHtml(u.name || "dosya")}">` +
+            `<span class="overview-row-icon">${icon}</span>` +
+            `<span class="overview-row-text">${escapeHtml(u.name || "dosya")}</span>` +
+            `</button>`
+          );
+        })
+        .join("") +
+      (uploads.length > 5
+        ? `<button type="button" class="overview-see-all" data-ov-toggle="uploads">${
+            state.overviewShowAllUploads ? "Daha az göster" : `Tümünü gör (${uploads.length})`
+          }</button>`
+        : "")
+    : `<div class="overview-empty">Bu sohbete dosya yüklenmedi.</div>`;
+
+  body.innerHTML = `
+    <div class="overview-section first">
+      <button type="button" class="overview-row" data-ov-action="files">
+        <span class="overview-row-icon">📄</span>
+        <span class="overview-row-text">Dosyalar</span>
+        <span class="overview-row-meta">${artifacts.length || ""}</span>
+      </button>
+      <button type="button" class="overview-row" data-ov-action="plugins">
+        <span class="overview-row-icon">🧩</span>
+        <span class="overview-row-text">Eklentiler</span>
+        <span class="overview-row-meta">${escapeHtml(activePluginLabel)} ›</span>
+      </button>
+      <button type="button" class="overview-row" data-ov-action="summary">
+        <span class="overview-row-icon">🧠</span>
+        <span class="overview-row-text">Bağlam &amp; Özet</span>
+        <span class="overview-row-meta">${escapeHtml(tokText)}</span>
+      </button>
+    </div>
+
+    <div class="overview-section">
+      <div class="overview-section-title">
+        <span>Agent İşlemleri</span>
+        <span class="overview-count-pill">${steps.length}</span>
+      </div>
+      ${stepsHtml}
+    </div>
+
+    <div class="overview-section">
+      <div class="overview-section-title">
+        <span>Oluşturulan Dosyalar</span>
+        <span class="overview-count-pill">${artifacts.length}</span>
+      </div>
+      ${artifactsHtml}
+    </div>
+
+    <div class="overview-section">
+      <div class="overview-section-title">
+        <span>Yüklenenler</span>
+        <span class="overview-count-pill">${uploads.length}</span>
+      </div>
+      ${uploadsHtml}
+    </div>
+  `;
+}
+
+export function updateContextTokenCounter() {
+  const badge = document.getElementById("contextTokenBadge");
+  const suggestBar = document.getElementById("compactSuggestBar");
+  const suggestText = document.getElementById("compactSuggestText");
+  if (!badge) return;
+
+  const anchor = Number(state.activeThread?.compacted_after_seq || 0);
+  const activeMsgs = (state.messages || []).filter(
+    (m) => (m.role === "user" || m.role === "assistant") && Number(m.seq || 0) > anchor
+  );
+  let chars = activeMsgs.reduce((acc, m) => acc + (m.content ? m.content.length : 0), 0);
+  if (anchor > 0 && state.activeThread?.rolling_summary) {
+    chars += state.activeThread.rolling_summary.length;
+  }
+  const estTokens = chars ? Math.max(1, Math.round(chars / 3.8)) : 0;
+  const label = estTokens >= 1000 ? `~${(estTokens / 1000).toFixed(1)}K token` : `~${estTokens} token`;
+  badge.textContent = label;
+  const threshold = Number(state.compactThreshold || 0);
+  const isHeavy = threshold > 0 && estTokens >= threshold;
+  badge.classList.toggle("warn", isHeavy);
+
+  if (suggestBar) {
+    if (isHeavy && state.activeThread) {
+      if (suggestText) {
+        suggestText.textContent = `💡 Bağlam büyüdü (${label} / ${Math.round(threshold / 1000)}K eşik) — token tasarrufu için sıkıştırabilirsiniz.`;
+      }
+      suggestBar.classList.remove("hidden");
+    } else {
+      suggestBar.classList.add("hidden");
+    }
+  }
+}
+
+export function renderSingleMessageHtml(msg, isStreaming) {
+  if (msg.role === "system") {
+    const meta = msg.handoff_meta || {};
+    if (meta.type === "compact") {
+      const savedPill =
+        typeof meta.saved_pct === "number"
+          ? `<span class="compact-save-pill">-%${meta.saved_pct} token</span>`
+          : "";
+      const tokText =
+        meta.before_tokens && meta.after_tokens
+          ? `~${meta.before_tokens} → ~${meta.after_tokens} token`
+          : "";
+      const focusTag = meta.focus_note
+        ? `<div style="font-size:11.5px;color:#cbd5e1;margin-top:4px;">🎯 Odak: ${escapeHtml(meta.focus_note)}</div>`
+        : "";
+      return `
+        <div class="compact-divider-card" data-msgid="${escapeHtml(msg.id || "")}">
+          <div class="compact-divider-head">
+            <span>🗜️ <b>Bağlam Sıkıştırıldı (/compact)</b> • ${escapeHtml(meta.engine || "Özet")}</span>
+            <span class="compact-divider-stats">
+              <span>${meta.compacted_messages || 0} mesaj özetlendi</span>
+              ${tokText ? `<span>${tokText}</span>` : ""}
+              ${savedPill}
+              <button class="btn btn-sm" data-uncompact="1" title="Sıkıştırmayı geri al (tüm eski mesajlar korunur)" style="padding:2px 8px;font-size:11px;">↩️ Geri Al</button>
+            </span>
+          </div>
+          ${focusTag}
+          <details class="compact-divider-details">
+            <summary>Sıkıştırılan bağlam özetini göster (sonraki mesajlarda AI'a sadece bu gider)</summary>
+            <div class="compact-divider-body">${renderMarkdown(msg.content || "")}</div>
+          </details>
+        </div>
+      `;
+    }
+    if (meta.type === "autopilot_summary") {
+      return `
+        <div class="compact-divider-card autopilot-summary-card" data-msgid="${escapeHtml(msg.id || "")}">
+          <div class="compact-divider-body">${renderMarkdown(msg.content || "")}</div>
+        </div>
+      `;
+    }
+    return `
+      <div class="compact-divider-card" data-msgid="${escapeHtml(msg.id || "")}">
+        <div class="compact-divider-body">${renderMarkdown(msg.content || "")}</div>
+      </div>
+    `;
+  }
+
+  const isUser = msg.role === "user";
+  const prov = msg.provider || "gemini";
+  const meta = getProviderMeta(prov, state.selectedMode);
+
+  let handoffBanner = "";
+  if (!isUser && msg.handoff_meta && msg.handoff_meta.handoff_applied) {
+    const hm = msg.handoff_meta;
+    const fromL = getProviderMeta(hm.from_provider, state.selectedMode).label;
+    const toL = getProviderMeta(hm.to_provider, state.selectedMode).label;
+    const stratL = STRATEGY_LABELS[hm.strategy_used] || hm.strategy_used;
+    handoffBanner = `
+      <div class="handoff-banner">
+        <span>🔄 <b>Bağlam Devredildi:</b> ${escapeHtml(fromL)} → ${escapeHtml(toL)} • ${escapeHtml(stratL)}</span>
+        <span>${hm.delta_message_count} mesaj (~${hm.estimated_handoff_tokens} token)</span>
+      </div>
+    `;
+  }
+
+  const modelChip =
+    !isUser && msg.model
+      ? `<span class="mode-tag">${escapeHtml(getModelDisplayLabel(prov, msg.model))}${
+          msg.reasoning_effort ? " • " + escapeHtml(msg.reasoning_effort) : ""
+        }</span>`
+      : "";
+
+  const durationMs = !isUser ? msg.handoff_meta?.duration_ms : null;
+  const durationLabel = durationMs != null ? formatDurationTr(durationMs) : "";
+  const durationChip =
+    !isUser && !isStreaming && durationLabel
+      ? `<span class="mode-tag" style="color:var(--text-muted);font-weight:500;" title="Yanıt üretme süresi">⏱️ ${escapeHtml(durationLabel)}</span>`
+      : "";
+
+  const authorHtml = isUser
+    ? `<span>Siz</span>`
+    : `<span class="ai-pill ${escapeHtml(prov)}">${meta.icon} ${escapeHtml(meta.label)}</span>
+       ${modelChip}
+       ${durationChip}
+       ${isStreaming ? '<span class="streaming-pulse" title="Yanıt üretiliyor..."></span>' : ""}`;
+
+  const bodyHtml = msg.content
+    ? renderMarkdown(msg.content)
+    : isStreaming
+    ? `<span style="color:var(--text-muted);font-style:italic;">${escapeHtml(meta.label)} düşünüyor...</span>`
+    : "";
+
+  const toolsHtml = buildAgentStepsHtml(msg, isStreaming);
+
+  let filesHtml = "";
+  if (msg.modified_files && msg.modified_files.length) {
+    filesHtml = `<div class="files-strip">${msg.modified_files
+      .map((f) => `<span class="file-tag">± ${escapeHtml(f)}</span>`)
+      .join("")}</div>`;
+  }
+
+  let attHtml = "";
+  if (msg.attachments && msg.attachments.length) {
+    attHtml = `<div class="msg-attachments">${msg.attachments
+      .map((a) => {
+        if (a.converted && a.md_name) {
+          const tok = a.estimated_tokens ? ` • ~${a.estimated_tokens} tok` : "";
+          return `<span class="att-chip converted">⚡ <b>${escapeHtml(a.md_name)}</b> <span class="att-badge">${escapeHtml(a.converter || "md")}${tok}</span> <button class="att-action-btn preview-md-btn" data-uid="${escapeHtml(a.id)}" title="Markdown Önizle">👁</button></span>`;
+        }
+        if (a.kind === "image") {
+          return `<span class="att-chip"><img class="att-thumb" src="/api/uploads/${escapeHtml(a.id)}/file" alt="" /><span>${escapeHtml(a.name)}</span></span>`;
+        }
+        return `<span class="att-chip">📎 <span>${escapeHtml(a.name)}</span></span>`;
+      })
+      .join("")}</div>`;
+  }
+
+  let actionsHtml = "";
+  if (!isStreaming && msg.id) {
+    if (isUser) {
+      actionsHtml = `
+        <div class="msg-actions-bar">
+          <button class="msg-act-btn" data-copy-mid="${escapeHtml(msg.id)}" title="Mesajı Kopyala">📋 Kopyala</button>
+          <button class="msg-act-btn" data-del-mid="${escapeHtml(msg.id)}" title="Mesajı Sil">🗑 Sil</button>
+        </div>
+      `;
+    } else {
+      const altProv = prov === "codex" ? "gemini" : "codex";
+      const altLabel = altProv === "codex" ? "ChatGPT" : "Gemini";
+      actionsHtml = `
+        <div class="msg-actions-bar">
+          <button class="msg-act-btn" data-copy-mid="${escapeHtml(msg.id)}" title="Markdown Olarak Kopyala">📋 Kopyala</button>
+          <button class="msg-act-btn" data-regen-mid="${escapeHtml(msg.id)}" title="Aynı modelle yeniden üret">↻ Yeniden Üret</button>
+          <button class="msg-act-btn cross-check-btn" data-verify-mid="${escapeHtml(msg.id)}" data-verify-prov="${altProv}" title="Bu cevabı ${altLabel} ile teknik ve matematiksel olarak doğrulat">🔍 ${altLabel} ile Doğrula</button>
+          <button class="msg-act-btn" data-del-mid="${escapeHtml(msg.id)}" title="Mesajı Sil">🗑 Sil</button>
+        </div>
+      `;
+    }
+  }
+
+  const rawText = String(msg.content || "");
+  const lineCount = rawText ? rawText.split("\n").length : 0;
+  const isCollapsible =
+    !isStreaming &&
+    Boolean(msg.id) &&
+    (isUser ? rawText.length > 260 || lineCount > 5 : rawText.length > 360 || lineCount > 6);
+  const defaultCollapsed = isUser && (rawText.length > 420 || lineCount > 7);
+  const isCollapsed =
+    isCollapsible &&
+    (state.collapsedMsgIds.has(msg.id) ||
+      (defaultCollapsed && !state.expandedMsgIds.has(msg.id)));
+
+  const headerCollapseBtn = isCollapsible
+    ? `<button class="msg-collapse-chip" data-toggle-collapse-mid="${escapeHtml(msg.id)}" title="${
+        isCollapsed ? "Mesajı aşağıya doğru aç" : "Mesajı daralt"
+      }">${isCollapsed ? "▾ Aç" : "▴ Daralt"}</button>`
+    : "";
+
+  const footerExpandBtn = isCollapsed
+    ? `<button class="msg-expand-bar" data-toggle-collapse-mid="${escapeHtml(msg.id)}">▾ Tamamını Göster (${lineCount} satır)</button>`
+    : "";
+
+  return `
+    ${handoffBanner}
+    <article class="msg-card ${isUser ? "user" : `assistant ${escapeHtml(prov)}`}" data-msgid="${escapeHtml(msg.id || "")}">
+      <div class="msg-header">
+        <div class="msg-author">${authorHtml}</div>
+        <div class="msg-header-right">
+          ${headerCollapseBtn}
+          <span>${formatTime(msg.created_at)}</span>
+        </div>
+      </div>
+      ${attHtml}
+      <div class="msg-content ${isCollapsed ? "is-collapsed" : ""}">${bodyHtml}</div>
+      ${footerExpandBtn}
+      ${toolsHtml}
+      ${filesHtml}
+      ${actionsHtml}
+    </article>
+  `;
+}
+
+export function buildAgentStepsHtml(msg, isStreaming) {
+  if (!msg.tool_events || !msg.tool_events.length) return "";
+  const toolLabelMap = {
+    read_file: "Dosya okunuyor",
+    write_file: "Dosya yazılıyor",
+    edit_file: "Dosya düzenleniyor",
+    replace_file_content: "Dosya güncelleniyor",
+    multi_replace_file_content: "Dosya güncelleniyor",
+    run_command: "Komut çalıştırılıyor",
+    command_execution: "Komut çalıştırılıyor",
+    file_change: "Dosya değiştirildi",
+    grep_search: "Kodda arama yapılıyor",
+    find_by_name: "Dosya aranıyor",
+    list_dir: "Klasör inceleniyor",
+    search_web: "Web araması yapılıyor",
+    web_search: "Web araması yapılıyor",
+    agent_thought: "Planlanıyor",
+    thinking: "Düşünülüyor",
+    tool_call: "Araç çalıştırılıyor",
+  };
+  const rows = msg.tool_events
+    .map((t, idx) => {
+      const rawName = String(t.name || "işlem");
+      const niceLabel = toolLabelMap[rawName.toLowerCase()] || rawName;
+      const isLastActive = isStreaming && idx === msg.tool_events.length - 1;
+      const badge = isLastActive ? "⏳" : `${idx + 1}.`;
+      const summary = t.summary ? `<span class="agent-step-summary">${escapeHtml(t.summary)}</span>` : "";
+      return `<div class="agent-step-item ${isLastActive ? "active" : ""}"><span class="agent-step-num">${badge}</span><span class="agent-step-label">${escapeHtml(niceLabel)}</span>${summary}</div>`;
+    })
+    .join("");
+  const shouldOpen = isStreaming || msg.tool_events.length <= 6;
+  const headText = isStreaming
+    ? `⚡ Çalışıyor — ${msg.tool_events.length}. adım işleniyor...`
+    : `⚡ ${msg.tool_events.length} adım sırayla tamamlandı`;
+  return `
+    <details class="agent-steps-box" ${shouldOpen ? "open" : ""}>
+      <summary>${headText}</summary>
+      <div class="agent-steps-list">${rows}</div>
+    </details>
+  `;
+}
+
+export function scheduleStreamingMessageDom(msg) {
+  state._streamPendingMsg = msg;
+  if (state._streamRenderTimer) return;
+  state._streamRenderTimer = setTimeout(() => {
+    state._streamRenderTimer = null;
+    const target = state._streamPendingMsg;
+    state._streamPendingMsg = null;
+    if (target) updateStreamingMessageDom(target);
+  }, 75);
+}
+
+export function updateStreamingMessageDom(msg) {
+  const card = document.querySelector(`.msg-card[data-msgid="${CSS.escape(msg.id)}"] .msg-content`);
+  if (card) {
+    card.innerHTML = renderMarkdown(msg.content);
+    const sc = document.getElementById("messagesScroll");
+    const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 180;
+    if (nearBottom) sc.scrollTop = sc.scrollHeight;
+  } else {
+    renderMessages(true);
+  }
+}
+
+export function updateStreamingToolsDom(msg) {
+  const article = document.querySelector(`.msg-card[data-msgid="${CSS.escape(msg.id)}"]`);
+  if (!article) return;
+  const html = buildAgentStepsHtml(msg, true);
+  const existing = article.querySelector(".agent-steps-box");
+  if (existing) {
+    existing.outerHTML = html;
+  } else {
+    const contentEl = article.querySelector(".msg-content");
+    if (contentEl) contentEl.insertAdjacentHTML("afterend", html);
+  }
+  const sc = document.getElementById("messagesScroll");
+  if (sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) {
+    sc.scrollTop = sc.scrollHeight;
+  }
+}

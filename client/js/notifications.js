@@ -1,0 +1,221 @@
+import { selectThread } from "./sidebar.js";
+import { escapeHtml, getProviderMeta, state } from "./state.js";
+
+export function playSoftNotificationChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.11);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.055, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.23);
+    setTimeout(() => ctx.close().catch(() => {}), 400);
+  } catch (_e) {
+    // ignore audio autoplay restrictions
+  }
+}
+
+export function updateNotificationStatusUi() {
+  const chk = document.getElementById("chkNotifyReplies");
+  const st = document.getElementById("notifyPermStatus");
+  if (chk) chk.checked = Boolean(state.notifyEnabled);
+  if (!st) return;
+  if (!("Notification" in window)) {
+    st.textContent = "Tarayıcı desteklemiyor";
+    return;
+  }
+  const p = Notification.permission;
+  if (p === "granted") st.textContent = "✓ İzin verildi";
+  else if (p === "denied") st.textContent = "⚠ Tarayıcıda engelli (adres çubuğundan izin verin)";
+  else st.textContent = "İlk mesajda izin istenecek";
+}
+
+export async function ensureNotificationPermission() {
+  if (!state.notifyEnabled || !("Notification" in window)) return false;
+  if (Notification.permission === "granted") return true;
+  if (Notification.permission === "denied") {
+    updateNotificationStatusUi();
+    return false;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    updateNotificationStatusUi();
+    return perm === "granted";
+  } catch {
+    return false;
+  }
+}
+
+const _activeOsNotifications = new Map();
+
+export function closeTrackedNotification(key) {
+  const n = _activeOsNotifications.get(key);
+  if (n) {
+    try {
+      n.close();
+    } catch (_e) {}
+    _activeOsNotifications.delete(key);
+  }
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.getRegistration().then((reg) => {
+      if (!reg || !reg.getNotifications) return;
+      reg.getNotifications({ tag: `relay-${key}` }).then((list) => {
+        list.forEach((item) => {
+          try {
+            item.close();
+          } catch (_e) {}
+        });
+      });
+    }).catch(() => {});
+  }
+}
+
+export async function dispatchOsNotification({ title, body, tag, trackKey, threadId, autoCloseMs = 3500 }) {
+  if (!state.notifyEnabled || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+
+  const cleanTag = tag || `relay-${trackKey || Date.now()}`;
+  const opts = {
+    body: String(body || ""),
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
+    tag: cleanTag,
+    renotify: true,
+    data: { thread_id: threadId || null },
+  };
+
+  // Prefer ServiceWorker showNotification so clicking focuses the EXISTING Relay window
+  // instead of spawning a second duplicate window!
+  try {
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.active && typeof reg.showNotification === "function") {
+        await reg.showNotification(title, opts);
+        if (autoCloseMs > 0) {
+          setTimeout(() => {
+            reg.getNotifications({ tag: cleanTag }).then((list) => {
+              list.forEach((item) => {
+                try {
+                  item.close();
+                } catch (_e) {}
+              });
+            }).catch(() => {});
+          }, autoCloseMs);
+        }
+        playSoftNotificationChime();
+        return;
+      }
+    }
+  } catch (_e) {
+    // fallback to window Notification API below
+  }
+
+  try {
+    const n = new Notification(title, opts);
+    if (trackKey) _activeOsNotifications.set(trackKey, n);
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch (_e) {}
+      if (threadId && (!state.activeThread || state.activeThread.id !== threadId)) {
+        selectThread(threadId);
+      }
+      n.close();
+    };
+    if (autoCloseMs > 0) {
+      setTimeout(() => {
+        try {
+          n.close();
+        } catch (_e) {}
+        if (trackKey) _activeOsNotifications.delete(trackKey);
+      }, autoCloseMs);
+    }
+    playSoftNotificationChime();
+  } catch (_e) {}
+}
+
+export function showApprovalNotification(ev) {
+  if (!state.notifyEnabled || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+  // Only show Windows toast when Relay is NOT focused (user is in another window/app)
+  if (!document.hidden && document.hasFocus()) return;
+
+  const provLabel = getProviderMeta(ev.provider || "codex", "chat").label;
+  const title = ev.approval?.title || "İşlem Onayı";
+  const detail = String(ev.approval?.detail || "Devam etmek için onayınız gerekiyor.").slice(0, 120);
+  const key = `approval-${ev.approval?.id || Date.now()}`;
+  dispatchOsNotification({
+    title: `⚠️ Relay • ${provLabel} onay istiyor`,
+    body: `${title}\n${detail}`,
+    tag: `relay-${key}`,
+    trackKey: key,
+    threadId: ev.thread_id || null,
+    autoCloseMs: 3000,
+  });
+}
+
+export function renderPendingApprovals() {
+  const bar = document.getElementById("approvalRequestsBar");
+  if (!bar) return;
+  if (!state.pendingApprovals.length) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.innerHTML = state.pendingApprovals
+    .map((a) => {
+      const provLabel = getProviderMeta(a.provider || "codex", "chat").label;
+      return `
+        <div class="approval-req-card" data-aid="${escapeHtml(a.id)}">
+          <div class="approval-req-info">
+            <div class="approval-req-title">⚠️ ${escapeHtml(provLabel)} izin istiyor: <b>${escapeHtml(a.title || "İşlem")}</b></div>
+            <div class="approval-req-detail">${escapeHtml(a.detail || "")}</div>
+          </div>
+          <div class="approval-req-actions">
+            <button type="button" class="btn btn-sm btn-primary" data-approve-id="${escapeHtml(a.id)}" data-approve-dec="accept">✓ İzin Ver</button>
+            <button type="button" class="btn btn-sm btn-danger" data-approve-id="${escapeHtml(a.id)}" data-approve-dec="decline">✕ Reddet</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+export function showReplyNotification(ev, force = false) {
+  if (!state.notifyEnabled || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+
+  const isBackground = document.hidden || !document.hasFocus();
+  const isOtherThread =
+    !state.activeThread || (ev.thread_id && state.activeThread.id !== ev.thread_id);
+  if (!force && !isBackground && !isOtherThread) return;
+
+  const provId = ev.message?.provider || ev.thread?.active_provider || "gemini";
+  const provLabel = getProviderMeta(provId, ev.thread?.mode || "chat").label;
+  const threadTitle = ev.thread?.title || "Relay Sohbeti";
+  const rawBody = String(ev.message?.content || "Yanıt hazır.")
+    .replace(/```[\s\S]*?```/g, "[kod]")
+    .replace(/[#*_`>$]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const preview = rawBody.length > 115 ? rawBody.slice(0, 115) + "…" : rawBody;
+
+  dispatchOsNotification({
+    title: `Relay • ${provLabel} yanıtladı`,
+    body: `${threadTitle}\n${preview}`,
+    tag: ev.thread_id ? `relay-reply-${ev.thread_id}` : "relay-reply",
+    threadId: ev.thread_id || null,
+    autoCloseMs: 3500,
+  });
+}

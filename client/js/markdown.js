@@ -1,0 +1,501 @@
+import { escapeHtml, state } from "./state.js";
+
+export function renderLatexExpr(expr, displayMode) {
+  const clean = String(expr || "").trim();
+  if (!clean) return "";
+  if (typeof window !== "undefined" && window.katex && typeof window.katex.renderToString === "function") {
+    try {
+      const html = window.katex.renderToString(clean, {
+        displayMode: Boolean(displayMode),
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+      return displayMode ? `<div class="math-display-wrap">${html}</div>` : html;
+    } catch {
+      // Fallback below
+    }
+  }
+  const safe = escapeHtml(clean);
+  return displayMode
+    ? `<div class="math-display-wrap"><code>${safe}</code></div>`
+    : `<code class="inline-code">${safe}</code>`;
+}
+
+export function _buildLocalFileChipHtml(label, rawPath) {
+  const cleanPath = String(rawPath || "")
+    .replace(/^&lt;|&gt;$/g, "")
+    .replace(/^<|>$/g, "")
+    .trim();
+  return (
+    `<span class="local-file-wrap">` +
+    `<a href="#" class="local-file-link" data-revealpath="${cleanPath}" title="Tıklayınca Windows Gezgini'nde dosya konumu açılır">📄 ${label}</a>` +
+    `<button class="local-file-open-btn" data-openpath="${cleanPath}" title="Dosyayı doğrudan aç">↗ Aç</button>` +
+    `</span>`
+  );
+}
+
+export function renderInlineFormatting(escapedText) {
+  let s = escapedText;
+  // 1) Local file links with optional angle brackets (<...>):
+  //    [label](file:///C:/...), [label](<C:/Users/...>), [label](C:/Users/...), [label](C:\Users\...)
+  s = s.replace(
+    /\[([^\]]+)\]\((?:&lt;)?((?:file:\/\/\/|[A-Za-z]:[\\/])[^)\n<>]+?)(?:&gt;)?\)/gi,
+    (_m, label, filePath) => _buildLocalFileChipHtml(label, filePath)
+  );
+  // 2) Standard web links (with optional angle brackets)
+  s = s.replace(
+    /\[([^\]]+)\]\((?:&lt;)?(https?:\/\/[^\s)<>]+?)(?:&gt;)?\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+  );
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  s = s.replace(/(^|[^\w\\])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
+  return s;
+}
+
+export function isTableSeparatorRow(line) {
+  const t = line.trim();
+  if (!t.includes("|")) return false;
+  const cells = t.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+export function splitTableRow(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+}
+
+export const SVG_ATTR_MAP = {
+  strokeWidth: "stroke-width",
+  strokeLinecap: "stroke-linecap",
+  strokeLinejoin: "stroke-linejoin",
+  strokeDasharray: "stroke-dasharray",
+  strokeDashoffset: "stroke-dashoffset",
+  strokeOpacity: "stroke-opacity",
+  strokeMiterlimit: "stroke-miterlimit",
+  fillOpacity: "fill-opacity",
+  fillRule: "fill-rule",
+  clipRule: "clip-rule",
+  clipPath: "clip-path",
+  fontSize: "font-size",
+  fontWeight: "font-weight",
+  fontFamily: "font-family",
+  fontStyle: "font-style",
+  textAnchor: "text-anchor",
+  dominantBaseline: "dominant-baseline",
+  alignmentBaseline: "alignment-baseline",
+  letterSpacing: "letter-spacing",
+  markerEnd: "marker-end",
+  markerStart: "marker-start",
+  markerMid: "marker-mid",
+  stopColor: "stop-color",
+  stopOpacity: "stop-opacity",
+  className: "class",
+};
+
+export function _evalSafeSvgExpr(expr, scope) {
+  const clean = String(expr || "").trim();
+  if (!clean || /\b(window|document|globalThis|Function|eval|fetch|XMLHttpRequest|constructor|__proto__|prototype|import)\b/.test(clean)) {
+    return "";
+  }
+  try {
+    const keys = Object.keys(scope);
+    const vals = keys.map((k) => scope[k]);
+    const fn = new Function(...keys, `"use strict"; return (${clean});`);
+    const out = fn(...vals);
+    return out === undefined || out === null ? "" : out;
+  } catch {
+    return "";
+  }
+}
+
+export function _expandSvgSvelteEach(svgMarkup) {
+  let out = svgMarkup;
+  let guard = 0;
+  while (/\{#each\s+/.test(out) && guard++ < 12) {
+    out = out.replace(
+      /\{#each\s+([\s\S]*?)\s+as\s+([a-zA-Z_$][\w$]*)(?:\s*,\s*([a-zA-Z_$][\w$]*))?\s*\}([\s\S]*?)\{\/each\}/g,
+      (_m, arrExpr, itemVar, idxVar, body) => {
+        const arr = _evalSafeSvgExpr(arrExpr, {});
+        if (!Array.isArray(arr) || arr.length > 200) return "";
+        return arr
+          .map((item, idx) => {
+            const scope = { [itemVar]: item };
+            if (idxVar) scope[idxVar] = idx;
+            let chunk = body;
+            // Attribute expressions: attr={expr}
+            chunk = chunk.replace(
+              /([a-zA-Z_:][\w:.-]*)=\{([^{}]+)\}/g,
+              (_am, attr, ex) => {
+                const val = _evalSafeSvgExpr(ex, scope);
+                return `${attr}="${escapeHtml(String(val))}"`;
+              }
+            );
+            // Text node expressions: {expr}
+            chunk = chunk.replace(/\{([^{}]+)\}/g, (_tm, ex) => {
+              const val = _evalSafeSvgExpr(ex, scope);
+              return escapeHtml(String(val));
+            });
+            return chunk;
+          })
+          .join("\n");
+      }
+    );
+  }
+  return out;
+}
+
+export function sanitizeAndNormalizeSvg(rawSvg) {
+  let svg = _expandSvgSvelteEach(String(rawSvg || ""));
+  // Strip any unsafe tags or handlers
+  svg = svg
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript\s*:/gi, "");
+  // Convert JSX camelCase SVG attributes to standard kebab-case
+  for (const [jsxKey, svgKey] of Object.entries(SVG_ATTR_MAP)) {
+    svg = svg.replace(new RegExp(`\\b${jsxKey}=`, "g"), `${svgKey}=`);
+  }
+  // Convert simple numeric/string JSX braces attr={12} or attr={"x"} -> attr="12"
+  svg = svg.replace(/([a-zA-Z_:][\w:.-]*)=\{\s*("([^"]*)"|'([^']*)'|([+-]?\d+(?:\.\d+)?))\s*\}/g, (_m, a, _all, dq, sq, num) => {
+    const v = dq ?? sq ?? num ?? "";
+    return `${a}="${escapeHtml(String(v))}"`;
+  });
+  return svg.trim();
+}
+
+export function renderInlineSvgWidget(rawBlock) {
+  const svgs = [];
+  const withoutSvgs = String(rawBlock || "").replace(/<svg\b[\s\S]*?<\/svg>/gi, (m) => {
+    svgs.push(sanitizeAndNormalizeSvg(m));
+    return "";
+  });
+  if (!svgs.length) return null;
+
+  // Extract optional <text ...>...</text> captions that lived outside <svg> inside <box>
+  const captions = [];
+  withoutSvgs.replace(/<text\b[^>]*>([\s\S]*?)<\/text>/gi, (_m, inner) => {
+    const clean = inner.replace(/<[^>]+>/g, "").trim();
+    if (clean) captions.push(clean);
+    return "";
+  });
+
+  const capHtml = captions.length
+    ? `<div class="svg-diagram-caption">${captions.map((c) => escapeHtml(c)).join(" • ")}</div>`
+    : "";
+  return `<div class="svg-diagram-wrap">${capHtml}${svgs.join("")}</div>`;
+}
+
+export function replaceOuterTagBlocks(input, tagName, replacer) {
+  const openRe = new RegExp(`<${tagName}\\b[^>]*>`, "gi");
+  const closeTag = `</${tagName}>`;
+  const closeLen = closeTag.length;
+  let result = "";
+  let cursor = 0;
+
+  while (cursor < input.length) {
+    openRe.lastIndex = cursor;
+    const m = openRe.exec(input);
+    if (!m) {
+      result += input.slice(cursor);
+      break;
+    }
+    const start = m.index;
+    result += input.slice(cursor, start);
+
+    // Find matching closing tag accounting for nesting
+    let depth = 1;
+    let scan = start + m[0].length;
+    const tagRe = new RegExp(`<(\/?)${tagName}\\b[^>]*>`, "gi");
+    tagRe.lastIndex = scan;
+    let endIdx = -1;
+    while (depth > 0) {
+      const tm = tagRe.exec(input);
+      if (!tm) break;
+      if (tm[1] === "/") {
+        depth--;
+        if (depth === 0) {
+          endIdx = tm.index + tm[0].length;
+        }
+      } else if (!tm[0].endsWith("/>")) {
+        depth++;
+      }
+    }
+    if (endIdx === -1) {
+      // Unclosed tag: leave untouched
+      result += input.slice(start, start + m[0].length);
+      cursor = start + m[0].length;
+    } else {
+      const fullBlock = input.slice(start, endIdx);
+      const replaced = replacer(fullBlock);
+      result += replaced !== null ? replaced : fullBlock;
+      cursor = endIdx;
+    }
+  }
+  return result;
+}
+
+export function replaceDisplayMathBlocks(input, holdFn) {
+  // Self-healing $$...$$ scanner: if a single stray/unclosed $$ appears anywhere
+  // (e.g., from a model typo or mid-stream retry), skip ONLY that opening $$
+  // without consuming the next real opening $$, preventing inverted math across
+  // the rest of the entire message.
+  let result = "";
+  let cursor = 0;
+  const len = input.length;
+
+  while (cursor < len) {
+    const start = input.indexOf("$$", cursor);
+    if (start === -1) {
+      result += input.slice(cursor);
+      break;
+    }
+    const end = input.indexOf("$$", start + 2);
+    if (end === -1) {
+      result += input.slice(cursor);
+      break;
+    }
+
+    const expr = input.slice(start + 2, end);
+    const trimmed = expr.trim();
+    const hasMarkdownBoundary =
+      /\n[ \t]*#{1,4}\s/.test(expr) ||
+      /\n[ \t]*---+[ \t]*(\n|$)/.test(expr) ||
+      /\n[ \t]*\|[-:| ]+\|/.test(expr) ||
+      /\n[ \t]*\n/.test(trimmed);
+    const looksLikePlainProseOnly =
+      trimmed.length > 0 &&
+      !/[\\=^_{}<>/*|[\]()0-9+\-]/.test(trimmed) &&
+      /[a-zA-ZçğıöşüÇĞİÖŞÜ]{3,}/.test(trimmed);
+
+    if (!trimmed || hasMarkdownBoundary || looksLikePlainProseOnly) {
+      // Stray/unmatched opening $$: keep it literal and advance ONLY past start+2
+      // so the closing delimiter at `end` can properly open the real math block!
+      result += input.slice(cursor, start + 2);
+      cursor = start + 2;
+      continue;
+    }
+
+    result += input.slice(cursor, start) + holdFn(renderLatexExpr(expr, true));
+    cursor = end + 2;
+  }
+  return result;
+}
+
+export function renderMarkdown(raw) {
+  if (!raw) return "";
+  const placeholders = [];
+  const hold = (html) => {
+    const idx = placeholders.length;
+    placeholders.push(html);
+    return `@@HOLD_${idx}@@`;
+  };
+
+  let text = String(raw).replace(/\r\n/g, "\n");
+  // Clean ChatGPT raw web-citation tags like <Cite refs={[...]}/>
+  text = text.replace(/<Cite\b[^>]*\/>/g, "");
+
+  // 1. Protect fenced code blocks first (and Mermaid / SVG diagrams)
+  text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
+    const lowLang = String(lang || "").trim().toLowerCase();
+    if (lowLang === "mermaid") {
+      return hold(`<div class="mermaid-wrap"><div class="mermaid">${escapeHtml(code.trim())}</div></div>`);
+    }
+    if (lowLang === "svg" && /<svg\b/i.test(code)) {
+      const rendered = renderInlineSvgWidget(code);
+      if (rendered) return hold(rendered);
+    }
+    const cleanLang = escapeHtml(lang || "kod");
+    const escapedCode = escapeHtml(code.replace(/\n$/, ""));
+    return hold(
+      `<div class="code-block-wrap">` +
+        `<div class="code-block-header"><span>${cleanLang}</span>` +
+        `<button class="btn btn-sm copy-code-btn" data-code="${encodeURIComponent(code)}">Kopyala</button></div>` +
+        `<pre><code>${escapedCode}</code></pre></div>`
+    );
+  });
+
+  // 1.5. Render ChatGPT inline <box>...<svg>...</svg></box> and standalone <svg>...</svg> diagrams
+  if (/<svg\b/i.test(text)) {
+    if (/<box\b/i.test(text)) {
+      text = replaceOuterTagBlocks(text, "box", (block) => {
+        const rendered = renderInlineSvgWidget(block);
+        return rendered ? `\n${hold(rendered)}\n` : null;
+      });
+    }
+    text = text.replace(/<svg\b[\s\S]*?<\/svg>/gi, (m) => {
+      const rendered = renderInlineSvgWidget(m);
+      return rendered ? `\n${hold(rendered)}\n` : m;
+    });
+  }
+
+  // 2. Protect inline code spans
+  text = text.replace(/`([^`\n]+)`/g, (_m, code) =>
+    hold(`<code class="inline-code">${escapeHtml(code)}</code>`)
+  );
+
+  // 3. Protect Display LaTeX: $$...$$ and \[...\]
+  // Use self-healing scanner so a single unmatched $$ never inverts the rest of the message!
+  text = replaceDisplayMathBlocks(text, hold);
+  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr) => hold(renderLatexExpr(expr, true)));
+
+  // 4. Protect Inline LaTeX: \(...\) and $...$
+  text = text.replace(/\\\((.+?)\\\)/g, (_m, expr) => hold(renderLatexExpr(expr, false)));
+  text = text.replace(/(^|[^\\])\$(?!\s)([^\n$]+?)(?<!\s)\$/g, (_m, prefix, expr) => {
+    // Avoid matching pure currency like "$100" when followed by another currency later unless math-like
+    if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) {
+      return `${prefix}$${expr}$`;
+    }
+    return `${prefix}${hold(renderLatexExpr(expr, false))}`;
+  });
+
+  // 5. Escape remaining HTML safely
+  text = escapeHtml(text);
+
+  // 6. Block-level parsing (headings, tables, blockquotes, lists, hr, paragraphs)
+  const lines = text.split("\n");
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Standalone placeholder block (code block or display math)
+    if (/^@@HOLD_\d+@@$/.test(trimmed)) {
+      out.push(trimmed);
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      out.push('<hr class="md-hr" />');
+      i++;
+      continue;
+    }
+
+    // Headings
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      out.push(`<h${level}>${renderInlineFormatting(hMatch[2])}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    // GFM Table
+    if (trimmed.includes("|") && i + 1 < lines.length && isTableSeparatorRow(lines[i + 1])) {
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        bodyRows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineFormatting(h)}</th>`).join("")}</tr></thead>`;
+      const tbody = `<tbody>${bodyRows
+        .map(
+          (row) =>
+            `<tr>${headers
+              .map((_, idx) => `<td>${renderInlineFormatting(row[idx] || "")}</td>`)
+              .join("")}</tr>`
+        )
+        .join("")}</tbody>`;
+      out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+      continue;
+    }
+
+    // Blockquote (> ...) — Note: '>' was escaped to '&gt;'
+    if (trimmed.startsWith("&gt;")) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith("&gt;")) {
+        quoteLines.push(lines[i].trim().replace(/^&gt;\s?/, ""));
+        i++;
+      }
+      const quoteHtml = quoteLines
+        .map((ql) => {
+          const bm = ql.match(/^[-*]\s+(.+)$/);
+          return bm ? `<p>• ${renderInlineFormatting(bm[1])}</p>` : `<p>${renderInlineFormatting(ql)}</p>`;
+        })
+        .join("");
+      out.push(`<blockquote class="md-quote">${quoteHtml}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        const itemText = lines[i].replace(/^\s*[-*•]\s+/, "");
+        items.push(`<li>${renderInlineFormatting(itemText)}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        const itemText = lines[i].replace(/^\s*\d+[.)]\s+/, "");
+        items.push(`<li>${renderInlineFormatting(itemText)}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    // Normal paragraph (merge consecutive plain lines)
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^@@HOLD_\d+@@$/.test(lines[i].trim()) &&
+      !/^(#{1,4})\s+/.test(lines[i].trim()) &&
+      !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith("&gt;") &&
+      !/^\s*[-*•]\s+/.test(lines[i]) &&
+      !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+      !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparatorRow(lines[i + 1]))
+    ) {
+      paraLines.push(renderInlineFormatting(lines[i].trim()));
+      i++;
+    }
+    if (paraLines.length) {
+      out.push(`<p>${paraLines.join("<br />")}</p>`);
+    }
+  }
+
+  let html = out.join("\n");
+  // Restore placeholders (handle nested/multiple passes safely)
+  for (let pass = 0; pass < 2; pass++) {
+    html = html.replace(/@@HOLD_(\d+)@@/g, (_m, idx) => placeholders[Number(idx)] ?? "");
+  }
+  return html;
+}
+
+export function renderMermaidDiagrams() {
+  if (typeof window === "undefined" || !window.mermaid) return;
+  const nodes = document.querySelectorAll("#messagesInner .mermaid:not([data-processed='true'])");
+  if (!nodes.length) return;
+  try {
+    const isLight = state.theme === "light";
+    window.mermaid.initialize({
+      startOnLoad: false,
+      theme: isLight ? "default" : "dark",
+      securityLevel: "loose",
+    });
+    window.mermaid.run({ nodes: Array.from(nodes) }).catch(() => {});
+  } catch {
+    // ignore mermaid syntax errors
+  }
+}

@@ -1,0 +1,545 @@
+import { apiFetch, syncModelAndEffortForProvider } from "./api.js";
+import { generateAutopilotPlanFromComposer } from "./autopilot.js";
+import {
+  renderComposerState,
+  renderMessages,
+  updateContextTokenCounter,
+  updateRunningUi,
+} from "./messages.js";
+import { closeDiffDrawer, openProjectModal } from "./modals.js";
+import { loadScheduledTasks, renderFeatureBars } from "./multi_schedule.js";
+import { ensureNotificationPermission } from "./notifications.js";
+import {
+  getCurrentDraftKey,
+  getThreadAttachmentsRef,
+  renderQuotas,
+  renderSidebarList,
+  renderTopbar,
+  restoreThreadDraft,
+  saveCurrentThreadDraft,
+  setThreadAttachments,
+  upsertThreadInList,
+} from "./sidebar.js";
+import { escapeHtml, formatBytes, state } from "./state.js";
+
+// ------------------------------------------------------------------
+// Flows: Start New Chat vs Start New Project (Agent)
+// ------------------------------------------------------------------
+export function startNewChatFlow() {
+  saveCurrentThreadDraft();
+  state.activeThread = null;
+  state.messages = [];
+  state.selectedMode = "chat";
+  state.selectedProjectName = null;
+  state.selectedProjectPath = null;
+  closeDiffDrawer();
+  document.getElementById("composerWrap").classList.remove("hidden");
+  restoreThreadDraft("__new__");
+  renderSidebarList();
+  renderTopbar();
+  renderComposerState();
+  renderMessages();
+  updateContextTokenCounter();
+  document.getElementById("promptInput").focus();
+}
+
+export function startNewProjectFlow() {
+  openProjectModal(null);
+}
+
+export async function ensureActiveThread() {
+  if (state.activeThread) return state.activeThread;
+  const data = await apiFetch("/api/threads", {
+    method: "POST",
+    body: {
+      title: "Yeni Sohbet",
+      mode: state.selectedMode,
+      project_path: state.selectedProjectPath,
+      project_name: state.selectedProjectName,
+      active_provider: state.selectedProvider,
+      active_model: state.selectedModel,
+      reasoning_effort: state.selectedEffort,
+      handoff_strategy: state.selectedStrategy,
+    },
+  });
+  state.activeThread = data.thread;
+  upsertThreadInList(data.thread);
+  renderSidebarList();
+  renderTopbar();
+  return data.thread;
+}
+
+export function renderPluginToolbar() {
+  document.querySelectorAll(".plugin-pill").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.plugin === state.activePlugin);
+  });
+  const hint = document.getElementById("pluginStatusHint");
+  if (!hint) return;
+  if (state.activePlugin === "markitdown") {
+    hint.textContent = "PDF/PPTX/DOCX/Excel/ZIP → hızlı .md dönüştürme aktif";
+  } else if (state.activePlugin === "docling") {
+    hint.textContent = "Akademik PDF/tablo/formül → Docling .md dönüştürme aktif";
+  } else {
+    hint.textContent = "";
+  }
+}
+
+export function renderPendingAttachments() {
+  const strip = document.getElementById("attachmentStrip");
+  if (!strip) return;
+  if (!state.pendingAttachments.length) {
+    strip.classList.add("hidden");
+    strip.innerHTML = "";
+    return;
+  }
+  strip.classList.remove("hidden");
+  strip.innerHTML = state.pendingAttachments
+    .map((a) => {
+      if (a._converting) {
+        return `<div class="att-chip converting">⏳ <span>${escapeHtml(a.name)}</span> <span style="color:#93c5fd;font-size:11px;">${escapeHtml(a._converting)} dönüştürüyor...</span></div>`;
+      }
+      if (a.converted && a.md_name) {
+        const tok = a.estimated_tokens ? `~${a.estimated_tokens} tok` : "";
+        return `
+          <div class="att-chip converted" title="Orijinal: ${escapeHtml(a.name)} (${formatBytes(a.size_bytes)}) → Markdown: ${formatBytes(a.md_size_bytes)}">
+            <span>⚡</span>
+            <span><b>${escapeHtml(a.md_name)}</b></span>
+            <span class="att-badge">${escapeHtml(a.converter)} ✓ ${tok}</span>
+            <button class="att-action-btn preview-md-btn" data-uid="${escapeHtml(a.id)}" title="Markdown İçeriğini Gör">👁</button>
+            <button class="att-action-btn remove-att-btn" data-uid="${escapeHtml(a.id)}" title="Kaldır">✕</button>
+          </div>
+        `;
+      }
+      const thumb =
+        a.kind === "image"
+          ? `<img class="att-thumb" src="/api/uploads/${escapeHtml(a.id)}/file" alt="" />`
+          : `<span>📄</span>`;
+      const errNote = a.error
+        ? `<span style="color:#fca5a5;font-size:10.5px;" title="${escapeHtml(a.error)}">⚠</span>`
+        : "";
+      return `
+        <div class="att-chip">
+          ${thumb}
+          <span>${escapeHtml(a.name)}</span>
+          <span style="color:var(--text-muted);font-size:10.5px;">(${formatBytes(a.size_bytes)})</span>
+          ${errNote}
+          <button class="att-action-btn remove-att-btn" data-uid="${escapeHtml(a.id)}" title="Kaldır">✕</button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+export async function uploadSelectedFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+
+  const ownerKey = getCurrentDraftKey();
+  const activePluginAtStart = state.activePlugin;
+
+  // Show temporary uploading placeholders for all files immediately
+  const currentList = [...getThreadAttachmentsRef(ownerKey)];
+  const entries = files.map((f, idx) => {
+    const tid = `tmp-${Date.now()}-${idx}`;
+    currentList.push({
+      id: tid,
+      name: f.name,
+      _converting: activePluginAtStart === "raw" ? "Yükleniyor" : activePluginAtStart,
+    });
+    return { file: f, tempId: tid };
+  });
+  setThreadAttachments(ownerKey, currentList);
+
+  // Upload & convert progressively file-by-file so each chip turns green as soon as THAT file finishes!
+  for (const { file, tempId } of entries) {
+    try {
+      const fd = new FormData();
+      fd.append("converter", activePluginAtStart);
+      fd.append("file", file, file.name);
+      const res = await fetch(`/api/uploads?converter=${encodeURIComponent(activePluginAtStart)}`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Dosya yüklenemedi");
+
+      const list = [...getThreadAttachmentsRef(ownerKey)];
+      const idx = list.findIndex((x) => x.id === tempId);
+      const uploaded = (data.attachments || [])[0];
+      if (uploaded) {
+        if (idx >= 0) list[idx] = uploaded;
+        else list.push(uploaded);
+      } else if (idx >= 0) {
+        list.splice(idx, 1);
+      }
+      setThreadAttachments(ownerKey, list);
+    } catch (err) {
+      const cleaned = getThreadAttachmentsRef(ownerKey).filter((x) => x.id !== tempId);
+      setThreadAttachments(ownerKey, cleaned);
+      alert(`Dosya yükleme hatası (${file.name}): ${err.message}`);
+    }
+  }
+}
+
+export async function applyPluginToPendingAttachments(pluginEngine) {
+  state.activePlugin = pluginEngine;
+  renderPluginToolbar();
+
+  const ownerKey = getCurrentDraftKey();
+  const targets = getThreadAttachmentsRef(ownerKey).filter((a) => !a._converting && a.convertible);
+  if (!targets.length) return;
+
+  for (const item of targets) {
+    if (pluginEngine === "raw" && !item.converted) continue;
+    if (item.converted && item.converter === pluginEngine) continue;
+    item._converting = pluginEngine === "raw" ? "Ham" : pluginEngine;
+  }
+  if (getCurrentDraftKey() === ownerKey) renderPendingAttachments();
+
+  for (const item of targets) {
+    try {
+      const data = await apiFetch(`/api/uploads/${item.id}/convert`, {
+        method: "POST",
+        body: { engine: pluginEngine },
+      });
+      const list = [...getThreadAttachmentsRef(ownerKey)];
+      const idx = list.findIndex((x) => x.id === item.id);
+      if (idx >= 0) list[idx] = data.attachment;
+      setThreadAttachments(ownerKey, list);
+    } catch (err) {
+      item._converting = null;
+      item.error = err.message;
+      if (getCurrentDraftKey() === ownerKey) renderPendingAttachments();
+    }
+  }
+}
+
+export async function openMarkdownPreview(uploadId) {
+  try {
+    const data = await apiFetch(`/api/uploads/${uploadId}/markdown`);
+    document.getElementById("mdPreviewBody").textContent = data.markdown || "";
+    document.getElementById("mdPreviewModal").classList.remove("hidden");
+  } catch (err) {
+    alert(`Önizleme açılamadı: ${err.message}`);
+  }
+}
+
+export async function runCompact(focusNote = "", useAi = true) {
+  if (!state.activeThread || !state.messages.length) {
+    alert("Sıkıştırılacak bir sohbet mesajı bulunmuyor.");
+    return;
+  }
+  const btn = document.getElementById("btnCompactThread");
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "🗜️ Sıkıştırılıyor...";
+  }
+  try {
+    const data = await apiFetch(`/api/threads/${state.activeThread.id}/compact`, {
+      method: "POST",
+      body: {
+        use_ai: useAi,
+        provider: state.selectedProvider === "gemini" ? "gemini" : "gemini",
+        focus_note: focusNote || null,
+      },
+    });
+    if (data.thread) {
+      state.activeThread = data.thread;
+      upsertThreadInList(data.thread);
+    }
+    if (data.system_message && !state.messages.find((m) => m.id === data.system_message.id)) {
+      state.messages.push(data.system_message);
+    }
+    renderMessages(true);
+    renderTopbar();
+    renderSidebarList();
+  } catch (err) {
+    alert(`/compact hatası: ${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "🗜️ /compact";
+    }
+  }
+}
+
+export async function sendMessage(overrideText = null, overrideProvider = null) {
+  const hasOverride = typeof overrideText === "string";
+  const input = document.getElementById("promptInput");
+  let text = hasOverride ? overrideText.trim() : input.value.trim();
+  const readyAtts = hasOverride ? [] : state.pendingAttachments.filter((a) => !a._converting);
+  if (!text && !readyAtts.length) return;
+  ensureNotificationPermission();
+
+  // Hide slash menu if open
+  const slashMenu = document.getElementById("slashMenu");
+  if (slashMenu) slashMenu.classList.add("hidden");
+
+  // Slash command: /compact [optional focus note] or /compact local
+  if (/^\/compact(\s|$)/i.test(text) && !readyAtts.length) {
+    const arg = text.replace(/^\/compact\s*/i, "").trim();
+    const isLocal = /^local$/i.test(arg);
+    if (!hasOverride) {
+      input.value = "";
+      input.style.height = "auto";
+    }
+    await runCompact(isLocal ? "" : arg, !isLocal);
+    return;
+  }
+
+  // Personal /slash prompt templates expansion
+  if (text.startsWith("/") && state.templates.length) {
+    const firstWord = text.split(/\s+/)[0].toLowerCase();
+    const matched = state.templates.find((t) => t.cmd.toLowerCase() === firstWord);
+    if (matched) {
+      const rest = text.slice(firstWord.length).trim();
+      text = rest ? `${matched.prompt}\n\n${rest}` : matched.prompt;
+    }
+  }
+
+  if (state.pendingAttachments.some((a) => a._converting) && !hasOverride) {
+    alert("Dosya dönüştürme işlemi henüz devam ediyor, lütfen 1-2 saniye bekleyin.");
+    return;
+  }
+
+  // Schedule Mode: save message/agent task to fire automatically at chosen time
+  if (state.scheduleMode && !hasOverride) {
+    const dtInput = document.getElementById("scheduleDateTimeInput");
+    const rawDt = dtInput ? dtInput.value : "";
+    const targetMs = rawDt ? new Date(rawDt).getTime() : 0;
+    if (!targetMs || Number.isNaN(targetMs) || targetMs <= Date.now() + 5000) {
+      alert("Lütfen şu andan ileri bir tarih ve saat seçin.");
+      return;
+    }
+    const attIds = readyAtts.map((a) => a.id);
+    const draftKeyBeforeSend = getCurrentDraftKey();
+    input.value = "";
+    input.style.height = "auto";
+    state.pendingAttachments = [];
+    delete state.draftsByThread[draftKeyBeforeSend];
+    renderPendingAttachments();
+    try {
+      const thread = await ensureActiveThread();
+      const useMulti = state.multiSendMode && state.multiSendProviders.length >= 2;
+      const multiModels = {};
+      const multiEfforts = {};
+      if (useMulti) {
+        for (const p of state.multiSendProviders) {
+          const pref = state.providerPrefs[p] || {};
+          const cat = state.catalogs[p] || {};
+          multiModels[p] = pref.model || cat.default_model || null;
+          multiEfforts[p] = pref.effort || cat.default_effort || null;
+        }
+      }
+      await apiFetch(`/api/threads/${thread.id}/schedules`, {
+        method: "POST",
+        body: {
+          content: text,
+          provider: state.selectedProvider,
+          model: state.selectedModel,
+          reasoning_effort: state.selectedEffort,
+          mode: state.selectedMode,
+          project_path: state.selectedProjectPath,
+          handoff_strategy: state.selectedStrategy,
+          attachment_ids: attIds,
+          approval_policy: state.approvalPolicy || "auto",
+          scheduled_for: targetMs,
+          multi_providers: useMulti ? state.multiSendProviders : [],
+          multi_models: multiModels,
+          multi_efforts: multiEfforts,
+        },
+      });
+      state.scheduleMode = false;
+      renderFeatureBars();
+      await loadScheduledTasks(thread.id);
+    } catch (err) {
+      alert(`Zamanlama hatası: ${err.message}`);
+      input.value = text;
+      state.pendingAttachments = readyAtts;
+      renderPendingAttachments();
+    }
+    return;
+  }
+
+  // Multi-Send Mode: send same message to 2-3 selected AIs in parallel!
+  if (state.multiSendMode && !hasOverride && state.multiSendProviders.length >= 2) {
+    const attIds = readyAtts.map((a) => a.id);
+    const draftKeyBeforeSend = getCurrentDraftKey();
+    input.value = "";
+    input.style.height = "auto";
+    state.pendingAttachments = [];
+    delete state.draftsByThread[draftKeyBeforeSend];
+    renderPendingAttachments();
+
+    // Optimistic UI for Multi-Send too
+    const optMultiBase = `optm-${Date.now()}`;
+    state.messages.push({
+      id: `${optMultiBase}-u`,
+      role: "user",
+      content: text || "Ekli dosyaları incele ve değerlendir.",
+      attachments: readyAtts,
+      created_at: Date.now(),
+      _optimistic: true,
+    });
+    for (const p of state.multiSendProviders) {
+      state.messages.push({
+        id: `${optMultiBase}-${p}`,
+        role: "assistant",
+        content: "",
+        provider: p,
+        created_at: Date.now(),
+        _optimistic: true,
+      });
+    }
+    const prevMultiTid = state.activeThread?.id || "__optimistic__";
+    state.activeThreadIds.add(prevMultiTid);
+    renderMessages(true);
+    updateRunningUi();
+
+    try {
+      const thread = await ensureActiveThread();
+      state.activeThreadIds.delete("__optimistic__");
+      state.activeThreadIds.add(thread.id);
+      const modelsMap = {};
+      const effortsMap = {};
+      for (const p of state.multiSendProviders) {
+        const pref = state.providerPrefs[p] || {};
+        const cat = state.catalogs[p] || {};
+        modelsMap[p] = pref.model || cat.default_model || null;
+        effortsMap[p] = pref.effort || cat.default_effort || null;
+      }
+      await apiFetch(`/api/threads/${thread.id}/messages/multi`, {
+        method: "POST",
+        body: {
+          content: text,
+          providers: state.multiSendProviders,
+          models: modelsMap,
+          efforts: effortsMap,
+          mode: state.selectedMode,
+          project_path: state.selectedProjectPath,
+          handoff_strategy: state.selectedStrategy,
+          attachment_ids: attIds,
+          approval_policy: state.approvalPolicy || "auto",
+        },
+      });
+    } catch (err) {
+      state.messages = state.messages.filter((m) => !m._optimistic);
+      state.activeThreadIds.delete(prevMultiTid);
+      state.activeThreadIds.delete("__optimistic__");
+      renderMessages(false);
+      updateRunningUi();
+      alert(`Çoklu gönderim hatası: ${err.message}`);
+      input.value = text;
+      state.pendingAttachments = readyAtts;
+      renderPendingAttachments();
+    }
+    return;
+  }
+
+  // Autopilot Mode: generate 3-5 phase plan first (never executes until user approves!)
+  if (state.autopilotMode && !hasOverride) {
+    const draftKeyBeforePlan = getCurrentDraftKey();
+    input.value = "";
+    input.style.height = "auto";
+    state.pendingAttachments = [];
+    delete state.draftsByThread[draftKeyBeforePlan];
+    renderPendingAttachments();
+    const ok = await generateAutopilotPlanFromComposer(text, readyAtts);
+    if (!ok) {
+      input.value = text;
+      state.pendingAttachments = readyAtts;
+      renderPendingAttachments();
+    }
+    return;
+  }
+
+  const targetProv = overrideProvider || state.selectedProvider;
+  if (overrideProvider && overrideProvider !== state.selectedProvider) {
+    state.selectedProvider = overrideProvider;
+    syncModelAndEffortForProvider(overrideProvider);
+    renderComposerState();
+    renderQuotas();
+  }
+
+  const attIds = readyAtts.map((a) => a.id);
+  const draftKeyBeforeSend = getCurrentDraftKey();
+  if (!hasOverride) {
+    input.value = "";
+    input.style.height = "auto";
+    state.pendingAttachments = [];
+    delete state.draftsByThread[draftKeyBeforeSend];
+    renderPendingAttachments();
+  }
+
+  // Optimistic UI: render user message + AI thinking bubble IMMEDIATELY (0ms latency)
+  // so the prompt never "disappears into thin air" while the request starts!
+  const optIdBase = `opt-${Date.now()}`;
+  const optUserMsg = {
+    id: `${optIdBase}-u`,
+    role: "user",
+    content: text || "Ekli dosyaları incele ve değerlendir.",
+    attachments: readyAtts,
+    created_at: Date.now(),
+    _optimistic: true,
+  };
+  const optAsstMsg = {
+    id: `${optIdBase}-a`,
+    role: "assistant",
+    content: "",
+    provider: targetProv,
+    model: state.selectedModel,
+    reasoning_effort: state.selectedEffort,
+    created_at: Date.now(),
+    _optimistic: true,
+  };
+  state.messages.push(optUserMsg, optAsstMsg);
+  const prevActiveTid = state.activeThread?.id || "__optimistic__";
+  state.activeThreadIds.add(prevActiveTid);
+  renderMessages(true);
+  updateRunningUi();
+
+  try {
+    const thread = await ensureActiveThread();
+    state.activeThreadIds.delete("__optimistic__");
+    state.activeThreadIds.add(thread.id);
+    const resp = await apiFetch(`/api/threads/${thread.id}/messages`, {
+      method: "POST",
+      body: {
+        content: text,
+        provider: targetProv,
+        model: state.selectedModel,
+        reasoning_effort: state.selectedEffort,
+        mode: state.selectedMode,
+        project_path: state.selectedProjectPath,
+        handoff_strategy: state.selectedStrategy,
+        attachment_ids: attIds,
+        approval_policy: state.approvalPolicy || "auto",
+      },
+    });
+    // Also reconcile from HTTP response in case WebSocket turn_started was delayed/missed
+    if (resp && resp.user_message && resp.assistant_message && state.activeThread?.id === thread.id) {
+      state.messages = state.messages.filter((m) => !m._optimistic);
+      if (!state.messages.find((m) => m.id === resp.user_message.id)) {
+        state.messages.push(resp.user_message);
+      }
+      if (!state.messages.find((m) => m.id === resp.assistant_message.id)) {
+        state.messages.push(resp.assistant_message);
+      }
+      renderMessages(true);
+      updateRunningUi();
+    }
+  } catch (err) {
+    state.messages = state.messages.filter((m) => !m._optimistic);
+    state.activeThreadIds.delete(prevActiveTid);
+    state.activeThreadIds.delete("__optimistic__");
+    renderMessages(false);
+    updateRunningUi();
+    alert(`Mesaj gönderilemedi: ${err.message}`);
+    if (!hasOverride) {
+      input.value = text;
+      state.pendingAttachments = readyAtts;
+      renderPendingAttachments();
+    }
+  }
+}
