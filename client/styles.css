@@ -566,30 +566,36 @@ html, body {
 }
 
 .topbar {
-  min-height: 54px;
-  padding: 8px 18px;
+  min-height: 52px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-sidebar);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: nowrap;
+  gap: 8px 12px;
+  flex-wrap: wrap;
 }
 
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 160px;
+}
+
+.topbar-left > .btn {
+  flex-shrink: 0;
 }
 
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .active-thread-title {
@@ -677,8 +683,19 @@ html, body {
   overflow: clip;
 }
 
+.messages-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  overflow: clip;
+}
+
 .messages-scroll {
   flex: 1;
+  min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   padding: 18px 28px 24px;
@@ -1171,17 +1188,91 @@ html, body {
   text-overflow: ellipsis;
 }
 
-@media (max-width: 1180px) {
+.quota-compact-summary {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.quota-collapse-btn {
+  display: none;
+}
+
+@media (max-width: 1260px) {
+  .sidebar {
+    width: 224px;
+    min-width: 224px;
+  }
+  .sidebar.collapsed {
+    margin-left: -224px;
+  }
+  .sidebar-header {
+    padding: 10px 10px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .topbar {
+    padding: 6px 12px;
+    min-height: 44px;
+  }
+  .topbar-right .btn,
+  .topbar-right .folder-chip {
+    padding: 4px 7px;
+    font-size: 11.5px;
+  }
+  .folder-chip {
+    max-width: 165px;
+  }
+  .messages-scroll {
+    padding: 14px 16px 18px 28px;
+  }
+  .composer-wrap {
+    padding: 8px 12px 10px;
+  }
   .composer-layout {
     flex-direction: column;
+    gap: 8px;
   }
   .composer-inner {
+    flex: 0 0 auto;
+    width: 100%;
     max-width: 100%;
+    gap: 5px;
+  }
+  .provider-btn {
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+  .handoff-select,
+  .plugin-pill,
+  .autopilot-toggle-pill,
+  .feature-toggle-pill {
+    font-size: 11.5px;
+    padding: 3px 8px;
   }
   .quota-panel {
     width: 100%;
-    flex: none;
+    flex: 0 0 auto;
     margin-left: 0;
+    padding: 6px 10px;
+  }
+  .quota-collapse-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .quota-panel:not(.expanded) .quota-rows {
+    display: none;
+  }
+  .quota-panel:not(.expanded) .quota-compact-summary {
+    display: inline-flex;
+  }
+  .quota-panel:not(.expanded) .quota-panel-header > span:first-child {
+    display: none;
   }
 }
 
@@ -3095,7 +3186,7 @@ html, body {
   gap: 5px;
   padding: 8px 4px;
   border-radius: 999px;
-  max-height: 62vh;
+  max-height: 78%;
   overflow-y: auto;
   scrollbar-width: none;
   user-select: none;

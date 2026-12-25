@@ -1,6 +1,6 @@
 {
-  "version": "1.5.4",
+  "version": "1.5.5",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Sol nokta çubuğundan (minimap) mesaja atlarken tüm ekranın yatay kayması düzeltildi (sadece sohbet alanı dikey kaydırılır, dış katmanlar overflow: clip ile kilitlendi)"
+  "notes": "Yarım ekran düzeni düzeltildi: 640px composer boşluğu giderildi, kota paneli dar ekranda açılır-kapanır tek satıra sığdırıldı, üst çubuk çakışması ve minimap taşması düzeltildi"
 }

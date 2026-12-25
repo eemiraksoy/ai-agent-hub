@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261225d" />
+  <link rel="stylesheet" href="/styles.css?v=20261225e" />
 </head>
 <body>
   <div class="app-shell">
@@ -130,13 +130,15 @@
       <!-- WORKSPACE BODY -->
       <div class="workspace-body">
         <section class="chat-column">
-          <!-- Antigravity-style Vertical Turn Navigator Minimap -->
-          <div id="chatMinimapRail" class="chat-minimap-rail hidden" aria-label="Sohbet mesaj gezinme şeridi"></div>
-          <div id="chatMinimapTooltip" class="chat-minimap-tooltip hidden"></div>
+          <div class="messages-stage">
+            <!-- Antigravity-style Vertical Turn Navigator Minimap -->
+            <div id="chatMinimapRail" class="chat-minimap-rail hidden" aria-label="Sohbet mesaj gezinme şeridi"></div>
+            <div id="chatMinimapTooltip" class="chat-minimap-tooltip hidden"></div>
 
-          <div id="messagesScroll" class="messages-scroll">
-            <div id="autopilotLiveChatHost" class="autopilot-live-chat-host hidden"></div>
-            <div id="messagesInner" class="messages-inner"></div>
+            <div id="messagesScroll" class="messages-scroll">
+              <div id="autopilotLiveChatHost" class="autopilot-live-chat-host hidden"></div>
+              <div id="messagesInner" class="messages-inner"></div>
+            </div>
           </div>
 
           <!-- COMPOSER + QUOTA PANEL -->
@@ -323,7 +325,11 @@
               <aside id="quotaPanel" class="quota-panel" title="5 Saatlik ve Haftalık Kalan Kullanım Kotaları">
                 <div class="quota-panel-header">
                   <span>📊 Kalan Kullanım Kotaları</span>
-                  <button id="btnRefreshQuotas" class="quota-refresh-btn" title="Kotaları Şimdi Yenile">↻</button>
+                  <div id="quotaCompactSummary" class="quota-compact-summary"></div>
+                  <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                    <button id="btnToggleQuotaCompact" type="button" class="quota-refresh-btn quota-collapse-btn" title="Kota detaylarını aç/kapat">▾</button>
+                    <button id="btnRefreshQuotas" class="quota-refresh-btn" title="Kotaları Şimdi Yenile">↻</button>
+                  </div>
                 </div>
                 <div id="quotaRows" class="quota-rows">
                   <div style="font-size:11.5px;color:var(--text-muted);padding:6px 2px;">Kotalar yükleniyor...</div>
@@ -643,6 +649,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261225d"></script>
+  <script type="module" src="/app.js?v=20261225e"></script>
 </body>
 </html>

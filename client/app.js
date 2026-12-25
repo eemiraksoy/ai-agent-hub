@@ -1318,10 +1318,27 @@ function renderQuotas() {
   if (!provMap) return;
 
   const order = [
-    { id: "gemini", label: "✦ Gemini" },
-    { id: "claude", label: "◈ Claude" },
-    { id: "codex", label: "◉ ChatGPT" },
+    { id: "gemini", label: "✦ Gemini", short: "✦" },
+    { id: "claude", label: "◈ Claude", short: "◈" },
+    { id: "codex", label: "◉ ChatGPT", short: "◉" },
   ];
+
+  // Populate single-line compact quota summary for half-screen / narrow windows
+  const compactSumEl = document.getElementById("quotaCompactSummary");
+  if (compactSumEl) {
+    compactSumEl.innerHTML = order
+      .map(({ id, short }) => {
+        const q = provMap[id];
+        const h = q?.hourly;
+        const w = q?.weekly;
+        const hStr = h?.disabled ? "Kapalı" : h?.remaining_percent != null ? `%${h.remaining_percent}` : "—";
+        const wStr = w?.remaining_percent != null ? `%${w.remaining_percent}` : "—";
+        const hLvl = h?.disabled ? "low" : pctLevelClass(h?.remaining_percent);
+        const wLvl = pctLevelClass(w?.remaining_percent);
+        return `<span style="display:inline-flex;align-items:center;gap:3px;"><span>${short}</span><span class="quota-pct ${hLvl}">${hStr}</span><span style="opacity:0.45">/</span><span class="quota-pct ${wLvl}">${wStr}</span></span>`;
+      })
+      .join('<span style="opacity:0.35">•</span>');
+  }
 
   container.innerHTML = order
     .map(({ id, label }) => {
@@ -5744,6 +5761,27 @@ function bindAutopilotEvents() {
         renderAutopilotPlanCard();
       }
     });
+  }
+
+  // Quota compact drawer toggle (for half-screen / narrow viewports)
+  const btnToggleQuota = document.getElementById("btnToggleQuotaCompact");
+  const quotaPanelEl = document.getElementById("quotaPanel");
+  if (btnToggleQuota && quotaPanelEl) {
+    btnToggleQuota.onclick = (e) => {
+      e.stopPropagation();
+      const exp = quotaPanelEl.classList.toggle("expanded");
+      btnToggleQuota.textContent = exp ? "▴" : "▾";
+    };
+    const qHeader = quotaPanelEl.querySelector(".quota-panel-header");
+    if (qHeader) {
+      qHeader.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        if (window.innerWidth <= 1260) {
+          const exp = quotaPanelEl.classList.toggle("expanded");
+          btnToggleQuota.textContent = exp ? "▴" : "▾";
+        }
+      });
+    }
   }
 
   renderAutopilotConfigBar();
