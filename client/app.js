@@ -697,6 +697,8 @@ function handleWsEvent(ev) {
     upsertThreadInList(ev.thread);
     if (state.activeThread && state.activeThread.id === ev.thread.id) {
       state.activeThread = ev.thread;
+      // Remove any optimistic placeholder messages before inserting real DB messages
+      state.messages = state.messages.filter((m) => !m._optimistic);
       if (ev.user_message && !state.messages.find((m) => m.id === ev.user_message.id)) {
         state.messages.push(ev.user_message);
       }
@@ -752,6 +754,8 @@ function handleWsEvent(ev) {
     upsertThreadInList(ev.thread);
     if (state.activeThread && state.activeThread.id === ev.thread.id) {
       state.activeThread = ev.thread;
+      // Replace optimistic placeholders cleanly with real persisted messages
+      state.messages = state.messages.filter((m) => !m._optimistic);
       if (!state.messages.find((m) => m.id === ev.user_message.id)) {
         state.messages.push(ev.user_message);
       }
@@ -2691,8 +2695,36 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
     state.pendingAttachments = [];
     delete state.draftsByThread[draftKeyBeforeSend];
     renderPendingAttachments();
+
+    // Optimistic UI for Multi-Send too
+    const optMultiBase = `optm-${Date.now()}`;
+    state.messages.push({
+      id: `${optMultiBase}-u`,
+      role: "user",
+      content: text || "Ekli dosyaları incele ve değerlendir.",
+      attachments: readyAtts,
+      created_at: Date.now(),
+      _optimistic: true,
+    });
+    for (const p of state.multiSendProviders) {
+      state.messages.push({
+        id: `${optMultiBase}-${p}`,
+        role: "assistant",
+        content: "",
+        provider: p,
+        created_at: Date.now(),
+        _optimistic: true,
+      });
+    }
+    const prevMultiTid = state.activeThread?.id || "__optimistic__";
+    state.activeThreadIds.add(prevMultiTid);
+    renderMessages(true);
+    updateRunningUi();
+
     try {
       const thread = await ensureActiveThread();
+      state.activeThreadIds.delete("__optimistic__");
+      state.activeThreadIds.add(thread.id);
       const modelsMap = {};
       const effortsMap = {};
       for (const p of state.multiSendProviders) {
@@ -2716,6 +2748,11 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
         },
       });
     } catch (err) {
+      state.messages = state.messages.filter((m) => !m._optimistic);
+      state.activeThreadIds.delete(prevMultiTid);
+      state.activeThreadIds.delete("__optimistic__");
+      renderMessages(false);
+      updateRunningUi();
       alert(`Çoklu gönderim hatası: ${err.message}`);
       input.value = text;
       state.pendingAttachments = readyAtts;
@@ -2759,9 +2796,38 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
     renderPendingAttachments();
   }
 
+  // Optimistic UI: render user message + AI thinking bubble IMMEDIATELY (0ms latency)
+  // so the prompt never "disappears into thin air" while the request starts!
+  const optIdBase = `opt-${Date.now()}`;
+  const optUserMsg = {
+    id: `${optIdBase}-u`,
+    role: "user",
+    content: text || "Ekli dosyaları incele ve değerlendir.",
+    attachments: readyAtts,
+    created_at: Date.now(),
+    _optimistic: true,
+  };
+  const optAsstMsg = {
+    id: `${optIdBase}-a`,
+    role: "assistant",
+    content: "",
+    provider: targetProv,
+    model: state.selectedModel,
+    reasoning_effort: state.selectedEffort,
+    created_at: Date.now(),
+    _optimistic: true,
+  };
+  state.messages.push(optUserMsg, optAsstMsg);
+  const prevActiveTid = state.activeThread?.id || "__optimistic__";
+  state.activeThreadIds.add(prevActiveTid);
+  renderMessages(true);
+  updateRunningUi();
+
   try {
     const thread = await ensureActiveThread();
-    await apiFetch(`/api/threads/${thread.id}/messages`, {
+    state.activeThreadIds.delete("__optimistic__");
+    state.activeThreadIds.add(thread.id);
+    const resp = await apiFetch(`/api/threads/${thread.id}/messages`, {
       method: "POST",
       body: {
         content: text,
@@ -2775,7 +2841,24 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
         approval_policy: state.approvalPolicy || "auto",
       },
     });
+    // Also reconcile from HTTP response in case WebSocket turn_started was delayed/missed
+    if (resp && resp.user_message && resp.assistant_message && state.activeThread?.id === thread.id) {
+      state.messages = state.messages.filter((m) => !m._optimistic);
+      if (!state.messages.find((m) => m.id === resp.user_message.id)) {
+        state.messages.push(resp.user_message);
+      }
+      if (!state.messages.find((m) => m.id === resp.assistant_message.id)) {
+        state.messages.push(resp.assistant_message);
+      }
+      renderMessages(true);
+      updateRunningUi();
+    }
   } catch (err) {
+    state.messages = state.messages.filter((m) => !m._optimistic);
+    state.activeThreadIds.delete(prevActiveTid);
+    state.activeThreadIds.delete("__optimistic__");
+    renderMessages(false);
+    updateRunningUi();
     alert(`Mesaj gönderilemedi: ${err.message}`);
     if (!hasOverride) {
       input.value = text;

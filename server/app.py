@@ -466,25 +466,9 @@ class OrchestratorHub:
         ):
             self.db.clear_provider_session(thread_id, "codex")
 
-        # Ensure baseline snapshot exists for Agent mode
-        if thread.mode == "agent" and thread.project_path:
-            self.diff_service.capture_baseline(thread.id, thread.project_path)
-
         prior_messages = self.db.list_messages(thread_id)
         prov_session = self.db.get_provider_session(thread_id, provider)
-
-        workspace_changed: list[str] = []
-        if thread.mode == "agent" and thread.project_path:
-            diff_state = self.diff_service.get_workspace_diff(thread.id, thread.project_path)
-            workspace_changed = [f["path"] for f in diff_state.get("files", [])]
-
         attachments = self.attachment_service.get_attachments(attachment_ids or [])
-        att_block, image_paths, extra_dirs = await asyncio.to_thread(
-            build_attachment_prompt_block, attachments
-        )
-        prompt_with_attachments = (
-            f"{att_block}\n\n{user_content}".strip() if att_block else user_content
-        )
 
         proj_obj = (
             self.db.get_project_by_name_or_path(thread.project_name, thread.project_path)
@@ -493,17 +477,8 @@ class OrchestratorHub:
         )
         proj_instructions = proj_obj.custom_instructions if proj_obj else None
 
-        handoff = build_handoff_prompt(
-            thread=thread,
-            prior_messages=prior_messages,
-            current_user_message=prompt_with_attachments,
-            target_provider=provider,
-            provider_session=prov_session,
-            strategy_override=thread.handoff_strategy,
-            workspace_modified_files=workspace_changed,
-            project_instructions=proj_instructions,
-        )
-
+        # Persist user + assistant placeholder messages IMMEDIATELY and broadcast turn_started
+        # BEFORE heavy disk diff / PDF extraction / handoff building so the UI responds in <20ms!
         user_msg = self.db.add_message(
             thread_id=thread_id,
             role="user",
@@ -519,7 +494,7 @@ class OrchestratorHub:
             provider=provider,
             model=chosen_model,
             reasoning_effort=chosen_effort,
-            handoff_meta=handoff.to_meta(),
+            handoff_meta=None,
         )
 
         updated_thread = self.db.get_thread(thread_id)
@@ -550,12 +525,11 @@ class OrchestratorHub:
                 provider=provider,
                 model=chosen_model,
                 reasoning_effort=chosen_effort,
-                user_content=prompt_with_attachments,
+                raw_user_content=user_content,
+                attachments=attachments,
                 prior_messages=prior_messages,
-                workspace_changed=workspace_changed,
-                initial_handoff=handoff,
-                image_paths=image_paths,
-                extra_dirs=extra_dirs,
+                provider_session=prov_session,
+                project_instructions=proj_instructions,
                 approval_policy=clean_policy,
                 done_future=done_future,
             )
@@ -577,12 +551,11 @@ class OrchestratorHub:
         provider: str,
         model: str | None,
         reasoning_effort: str | None,
-        user_content: str,
+        raw_user_content: str,
+        attachments: list[dict[str, Any]],
         prior_messages: list[Any],
-        workspace_changed: list[str],
-        initial_handoff: Any,
-        image_paths: list[str] | None = None,
-        extra_dirs: list[str] | None = None,
+        provider_session: Any,
+        project_instructions: str | None = None,
         approval_policy: str = "auto",
         done_future: asyncio.Future[dict[str, Any]] | None = None,
     ) -> None:
@@ -593,11 +566,6 @@ class OrchestratorHub:
 
         adapter = self.adapters[provider]
         exec_cwd = self.resolve_execution_cwd(thread.mode, thread.project_path)
-        before_snap = (
-            self.diff_service.snapshot_single_turn(thread.project_path)
-            if thread.mode == "agent" and thread.project_path
-            else {}
-        )
 
         accumulated_text: list[str] = []
         accumulated_tools: list[dict[str, Any]] = []
@@ -677,18 +645,49 @@ class OrchestratorHub:
             finally:
                 self.pending_approvals.pop(aid, None)
 
-        handoff_used = initial_handoff
-        effective_prompt = handoff_used.final_prompt
-        if thread.mode == "agent" and approval_policy == "ask":
-            effective_prompt = (
-                "<onay_politikasi>\n"
-                "Kullanıcı 'Onay iste' modunu seçti. Dosyaları değiştirmeden, silmeden, "
-                "terminal komutu çalıştırmadan veya internete çıkmadan önce yapacağın işlemleri "
-                "madde madde planlayıp kullanıcıdan onay iste; onay almadan yazma işlemi yapma.\n"
-                "</onay_politikasi>\n\n"
-                + effective_prompt
-            )
         try:
+            # Heavy workspace diff / attachment extraction / handoff compilation runs OFF the
+            # asyncio event loop so the UI never freezes after clicking Send!
+            def _prepare_turn_context() -> tuple[dict[str, Any], list[str], str, list[str], list[str], Any]:
+                b_snap: dict[str, Any] = {}
+                ws_changed: list[str] = []
+                if thread.mode == "agent" and thread.project_path:
+                    self.diff_service.capture_baseline(thread.id, thread.project_path)
+                    b_snap = self.diff_service.snapshot_single_turn(thread.project_path)
+                    diff_st = self.diff_service.get_workspace_diff(thread.id, thread.project_path)
+                    ws_changed = [f["path"] for f in diff_st.get("files", [])]
+
+                att_block, img_paths, ex_dirs = build_attachment_prompt_block(attachments)
+                prompt_with_att = (
+                    f"{att_block}\n\n{raw_user_content}".strip() if att_block else raw_user_content
+                )
+                hoff = build_handoff_prompt(
+                    thread=thread,
+                    prior_messages=prior_messages,
+                    current_user_message=prompt_with_att,
+                    target_provider=provider,
+                    provider_session=provider_session,
+                    strategy_override=thread.handoff_strategy,
+                    workspace_modified_files=ws_changed,
+                    project_instructions=project_instructions,
+                )
+                return b_snap, ws_changed, prompt_with_att, img_paths, ex_dirs, hoff
+
+            before_snap, workspace_changed, user_content, image_paths, extra_dirs, handoff_used = (
+                await asyncio.to_thread(_prepare_turn_context)
+            )
+
+            effective_prompt = handoff_used.final_prompt
+            if thread.mode == "agent" and approval_policy == "ask":
+                effective_prompt = (
+                    "<onay_politikasi>\n"
+                    "Kullanıcı 'Onay iste' modunu seçti. Dosyaları değiştirmeden, silmeden, "
+                    "terminal komutu çalıştırmadan veya internete çıkmadan önce yapacağın işlemleri "
+                    "madde madde planlayıp kullanıcıdan onay iste; onay almadan yazma işlemi yapma.\n"
+                    "</onay_politikasi>\n\n"
+                    + effective_prompt
+                )
+
             result = await adapter.run_turn(
                 run_id=run_id,
                 prompt=effective_prompt,
@@ -714,7 +713,8 @@ class OrchestratorHub:
                 self.db.clear_provider_session(thread_id, provider)
                 accumulated_text.clear()
                 accumulated_tools.clear()
-                handoff_used = build_handoff_prompt(
+                handoff_used = await asyncio.to_thread(
+                    build_handoff_prompt,
                     thread=thread,
                     prior_messages=prior_messages,
                     current_user_message=user_content,
@@ -722,6 +722,7 @@ class OrchestratorHub:
                     provider_session=None,
                     strategy_override=thread.handoff_strategy,
                     workspace_modified_files=workspace_changed,
+                    project_instructions=project_instructions,
                     force_no_resume=True,
                 )
                 result = await adapter.run_turn(
@@ -739,12 +740,13 @@ class OrchestratorHub:
                     approval_callback=_on_approval_request,
                 )
 
-            after_snap = (
-                self.diff_service.snapshot_single_turn(thread.project_path)
-                if thread.mode == "agent" and thread.project_path
-                else {}
-            )
-            fs_changed = self.diff_service.diff_between_snapshots(before_snap, after_snap)
+            def _compute_fs_changed() -> list[str]:
+                if thread.mode == "agent" and thread.project_path:
+                    after_s = self.diff_service.snapshot_single_turn(thread.project_path)
+                    return self.diff_service.diff_between_snapshots(before_snap, after_s)
+                return []
+
+            fs_changed = await asyncio.to_thread(_compute_fs_changed)
             all_modified = list(dict.fromkeys(result.modified_files + fs_changed))
 
             final_content = result.text.strip() or "".join(accumulated_text).strip()
@@ -930,9 +932,11 @@ class OrchestratorHub:
         prior_messages = self.db.list_messages(thread_id)
         workspace_changed: list[str] = []
         if thread.mode == "agent" and thread.project_path:
-            self.diff_service.capture_baseline(thread.id, thread.project_path)
-            diff_state = self.diff_service.get_workspace_diff(thread.id, thread.project_path)
-            workspace_changed = [f["path"] for f in diff_state.get("files", [])]
+            def _multi_ws_diff() -> list[str]:
+                self.diff_service.capture_baseline(thread.id, thread.project_path)
+                diff_state = self.diff_service.get_workspace_diff(thread.id, thread.project_path)
+                return [f["path"] for f in diff_state.get("files", [])]
+            workspace_changed = await asyncio.to_thread(_multi_ws_diff)
 
         attachments = self.attachment_service.get_attachments(attachment_ids or [])
         att_block, image_paths, extra_dirs = await asyncio.to_thread(

@@ -1,6 +1,6 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Dosya konumunda aç (Explorer) hatası düzeltildi: native Windows Shell32 SHOpenFolderAndSelectItems API ile boşluklu/Türkçe/OneDrive yolları dahil tüm dosya türleri doğru klasörde seçili açılır"
+  "notes": "Mesaj gönderirken anlık görünüm (0ms Optimistic UI) + tüm klasör diff/PDF/handoff hazırlığı arka plan thread'ine alındı; artık prompt kaybolmaz ve arayüz beklemez"
 }
