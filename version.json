@@ -1,6 +1,6 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Çoklu Gönderim (3 AI'a paralel soru + paylaşımlı sohbet hafızası), Zamanlamalı Görevler (Sohbet/Agent mesajını ileri saate kurma), bildirim tıklayınca mevcut pencereyi odaklama ve haftalık %0 kota düzeltmesi"
+  "notes": "Dosya konumunda aç (Explorer) hatası düzeltildi: native Windows Shell32 SHOpenFolderAndSelectItems API ile boşluklu/Türkçe/OneDrive yolları dahil tüm dosya türleri doğru klasörde seçili açılır"
 }

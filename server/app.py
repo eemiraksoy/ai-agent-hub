@@ -2762,38 +2762,105 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         return web.json_response({"path": str(new_dir)})
 
     async def api_fs_open(request: web.Request) -> web.Response:
-        """Yerel dosya/klasör linkine tıklandığında Windows Gezgini'nde gösterir veya dosyayı açar."""
+        """Yerel dosya/klasör linkine tıklandığında Windows Gezgini'nde doğru klasörü açar ve dosyayı seçer."""
+        import html as _html
+        import re as _re
         import subprocess
         import sys
 
         body = await request.json()
-        raw_path = str(body.get("path") or "").strip()
+        raw_path = _html.unescape(str(body.get("path") or "").strip())
         action = str(body.get("action") or "reveal").strip().lower()
+
+        # Strip optional surrounding angle brackets or quotes
+        if (raw_path.startswith("<") and raw_path.endswith(">")) or (
+            raw_path.startswith('"') and raw_path.endswith('"')
+        ):
+            raw_path = raw_path[1:-1].strip()
+
         if raw_path.lower().startswith("file:///"):
             raw_path = unquote(raw_path[8:])
         elif raw_path.lower().startswith("file://"):
             raw_path = unquote(raw_path[7:])
+        else:
+            raw_path = unquote(raw_path)
+
+        # Normalize leading slash before Windows drive letter (e.g. /C:/Users/...)
+        raw_path = _re.sub(r"^/+([A-Za-z]:)", r"\1", raw_path)
+
         # Strip optional #L10-L20 line anchors
         if "#" in raw_path:
             raw_path = raw_path.split("#", 1)[0]
 
         target = Path(raw_path)
+        # Strip optional trailing :line or :line:col (e.g. file.py:42) if path doesn't exist verbatim
         if not target.exists():
-            return web.json_response({"error": f"Dosya veya klasör bulunamadı: {raw_path}"}, status=404)
+            stripped = _re.sub(r":\d+(?::\d+)?$", "", raw_path)
+            if stripped != raw_path and Path(stripped).exists():
+                target = Path(stripped)
 
-        try:
+        if not target.exists():
+            return web.json_response(
+                {"error": f"Dosya veya klasör bulunamadı: {raw_path}"},
+                status=404,
+            )
+
+        resolved_target = target.resolve()
+
+        def _open_or_reveal_sync(t: Path, act: str) -> None:
             if sys.platform == "win32":
-                if action == "open":
-                    os.startfile(str(target))  # type: ignore[attr-defined]
+                win_path = os.path.normpath(str(t))
+                if act == "open":
+                    os.startfile(win_path)  # type: ignore[attr-defined]
+                    return
+                if t.is_file():
+                    # Native Windows Shell32 API: works reliably for ALL file types,
+                    # paths with spaces, Turkish characters, OneDrive folders, etc.
+                    # (Avoids Python's Popen list-quoting bug `"/select,C:\..."` which
+                    # makes explorer.exe fall back to Documents!)
+                    try:
+                        import ctypes
+
+                        ole32 = ctypes.windll.ole32
+                        shell32 = ctypes.windll.shell32
+                        shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+                        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+                        shell32.SHOpenFolderAndSelectItems.argtypes = [
+                            ctypes.c_void_p,
+                            ctypes.c_uint,
+                            ctypes.c_void_p,
+                            ctypes.c_ulong,
+                        ]
+                        shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+                        shell32.ILFree.argtypes = [ctypes.c_void_p]
+
+                        ole32.CoInitialize(None)
+                        try:
+                            pidl = shell32.ILCreateFromPathW(win_path)
+                            if pidl:
+                                try:
+                                    hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+                                    if hr == 0:
+                                        return
+                                finally:
+                                    shell32.ILFree(pidl)
+                        finally:
+                            ole32.CoUninitialize()
+                    except Exception:
+                        pass
+                    # Fallback: pass raw command string so `/select,` stays OUTSIDE quotes
+                    subprocess.Popen(f'explorer.exe /select,"{win_path}"')
                 else:
-                    if target.is_file():
-                        subprocess.Popen(["explorer.exe", f"/select,{str(target)}"])
-                    else:
-                        subprocess.Popen(["explorer.exe", str(target)])
+                    os.startfile(win_path)  # type: ignore[attr-defined]
             else:
                 opener = "open" if sys.platform == "darwin" else "xdg-open"
-                subprocess.Popen([opener, str(target if action == "open" else target.parent)])
-            return web.json_response({"opened": True, "path": str(target), "action": action})
+                subprocess.Popen([opener, str(t if act == "open" else t.parent)])
+
+        try:
+            await asyncio.to_thread(_open_or_reveal_sync, resolved_target, action)
+            return web.json_response(
+                {"opened": True, "path": str(resolved_target), "action": action}
+            )
         except Exception as exc:
             return web.json_response({"error": f"Açılamadı: {exc}"}, status=500)
 
