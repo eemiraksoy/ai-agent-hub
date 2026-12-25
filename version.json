@@ -1,6 +1,6 @@
 {
-  "version": "1.5.2",
+  "version": "1.5.3",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Mesaj gönderirken anlık görünüm (0ms Optimistic UI) + tüm klasör diff/PDF/handoff hazırlığı arka plan thread'ine alındı; artık prompt kaybolmaz ve arayüz beklemez"
+  "notes": "Okunmamış yanıt göstergesi (sabit mavi nokta + kapalı proje klasöründe rozet) eklendi; yanıt gelince sohbete tıklayana kadar mavi nokta kalır"
 }

@@ -3306,6 +3306,22 @@ html, body {
   white-space: nowrap;
 }
 
+.unread-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3b82f6;
+  box-shadow: 0 0 6px rgba(59, 130, 246, 0.75);
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.chat-row-item.unread .chat-row-title {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
 .hidden {
   display: none !important;
 }

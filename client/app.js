@@ -57,6 +57,7 @@ const state = {
   activeThread: null,
   messages: [],
   activeThreadIds: new Set(),
+  unreadThreadIds: new Set(JSON.parse(localStorage.getItem("relay_unread_threads") || "[]")),
   selectedProvider: "gemini",
   selectedModel: null,
   selectedEffort: null,
@@ -112,6 +113,27 @@ const state = {
 // ------------------------------------------------------------------
 // Helpers & Safe Markdown Renderer
 // ------------------------------------------------------------------
+function persistUnreadThreads() {
+  try {
+    localStorage.setItem("relay_unread_threads", JSON.stringify([...state.unreadThreadIds]));
+  } catch (_e) {}
+}
+
+function markThreadUnread(threadId) {
+  if (!threadId) return;
+  if (!state.unreadThreadIds.has(threadId)) {
+    state.unreadThreadIds.add(threadId);
+    persistUnreadThreads();
+  }
+}
+
+function markThreadRead(threadId) {
+  if (!threadId) return;
+  if (state.unreadThreadIds.delete(threadId)) {
+    persistUnreadThreads();
+  }
+}
+
 function escapeHtml(str) {
   return String(str || "")
     .replace(/&/g, "&amp;")
@@ -718,6 +740,14 @@ function handleWsEvent(ev) {
   if (ev.type === "multi_turn_finished") {
     state.activeThreadIds.delete(ev.thread_id);
     if (ev.thread) upsertThreadInList(ev.thread);
+    const isViewingNow =
+      state.activeThread &&
+      state.activeThread.id === ev.thread_id &&
+      !document.hidden &&
+      document.hasFocus();
+    if (!isViewingNow && ev.thread_id) {
+      markThreadUnread(ev.thread_id);
+    }
     if (state.activeThread && state.activeThread.id === ev.thread_id) {
       if (ev.thread) state.activeThread = ev.thread;
       renderMessages(false);
@@ -901,6 +931,14 @@ function handleWsEvent(ev) {
     if (ev.thread) {
       upsertThreadInList(ev.thread);
     }
+    const isViewingCompleted =
+      state.activeThread &&
+      state.activeThread.id === ev.thread_id &&
+      !document.hidden &&
+      document.hasFocus();
+    if (!isViewingCompleted && ev.thread_id && !ev.cancelled) {
+      markThreadUnread(ev.thread_id);
+    }
     if (state.activeThread && state.activeThread.id === ev.thread_id) {
       const sc = document.getElementById("messagesScroll");
       const wasNearBottom =
@@ -961,6 +999,16 @@ function handleWsEvent(ev) {
   }
 
   if (ev.type === "autopilot_completed") {
+    const apTid = ev.plan?.thread_id;
+    const isViewingAp =
+      state.activeThread &&
+      state.activeThread.id === apTid &&
+      !document.hidden &&
+      document.hasFocus();
+    if (!isViewingAp && apTid) {
+      markThreadUnread(apTid);
+      renderSidebarList();
+    }
     if (ev.plan && state.activeThread && ev.plan.thread_id === state.activeThread.id) {
       state.autopilotPlan = ev.plan;
       if (ev.system_message && !state.messages.find((m) => m.id === ev.system_message.id)) {
@@ -1396,6 +1444,7 @@ function setThreadAttachments(ownerKey, list) {
 
 async function selectThread(threadId) {
   saveCurrentThreadDraft();
+  markThreadRead(threadId);
   const data = await apiFetch(`/api/threads/${threadId}`);
   state.activeThread = data.thread;
   state.messages = data.messages || [];
@@ -1456,12 +1505,18 @@ function renderHealthStrip() {
 function renderChatRowHtml(t) {
   const isActive = state.activeThread && state.activeThread.id === t.id;
   const isRunning = state.activeThreadIds.has(t.id);
+  const isUnread = !isRunning && state.unreadThreadIds.has(t.id);
   const pinIcon = t.pinned ? "📌" : "📍";
   const pinTitle = t.pinned ? "Sabitlemeyi Kaldır" : "Üste Sabitle";
+  const statusDot = isRunning
+    ? '<span class="streaming-pulse" title="Yanıt hazırlanıyor..."></span> '
+    : isUnread
+    ? '<span class="unread-dot" title="Yeni okunmamış yanıt"></span> '
+    : "";
 
   return `
-    <div class="chat-row-item ${isActive ? "active" : ""}" data-tid="${escapeHtml(t.id)}" title="${escapeHtml(t.title)}">
-      <div class="chat-row-title">${isRunning ? '<span class="streaming-pulse"></span> ' : ""}${escapeHtml(t.title)}</div>
+    <div class="chat-row-item ${isActive ? "active" : ""} ${isUnread ? "unread" : ""}" data-tid="${escapeHtml(t.id)}" title="${escapeHtml(t.title)}">
+      <div class="chat-row-title">${statusDot}${escapeHtml(t.title)}</div>
       <div class="chat-row-actions">
         <button class="row-icon-btn" data-pin-tid="${escapeHtml(t.id)}" title="${pinTitle}">${pinIcon}</button>
         <button class="row-icon-btn" data-move-tid="${escapeHtml(t.id)}" title="Projeye Ekle / Taşı">📁</button>
@@ -1538,6 +1593,15 @@ function renderSidebarList() {
         const collapsed = !searchActive && !state.expandedProjects.has(key);
         const folderIcon = collapsed ? "📁" : "📂";
         const instrBadge = g.custom_instructions ? ' <span title="Kalıcı talimat aktif" style="font-size:10px;opacity:0.8;">⭐</span>' : "";
+        const hasRunningChild = g.threads.some((t) => state.activeThreadIds.has(t.id));
+        const unreadChildCount = g.threads.filter((t) => !state.activeThreadIds.has(t.id) && state.unreadThreadIds.has(t.id)).length;
+        const folderStatusDot = collapsed
+          ? hasRunningChild
+            ? '<span class="streaming-pulse" title="Bu klasörde yanıt hazırlanıyor"></span> '
+            : unreadChildCount > 0
+            ? `<span class="unread-dot" title="Bu klasörde ${unreadChildCount} okunmamış yanıt var"></span> `
+            : ""
+          : "";
         const childrenHtml = collapsed
           ? ""
           : g.threads.length
@@ -1547,7 +1611,7 @@ function renderSidebarList() {
         html += `
           <div class="project-group">
             <div class="proj-folder-row" data-proj-toggle="${escapeHtml(key)}">
-              <div class="proj-folder-title">${folderIcon} <span>${escapeHtml(g.name)}</span>${instrBadge}</div>
+              <div class="proj-folder-title">${folderStatusDot}${folderIcon} <span>${escapeHtml(g.name)}</span>${instrBadge}</div>
               <div class="proj-folder-actions">
                 <button
                   class="row-icon-btn"
@@ -5883,5 +5947,15 @@ window.addEventListener("load", () => {
     renderMessages(false);
   }
 });
+
+// Clear unread indicator ONLY for the currently open thread when user returns to Relay window
+const _clearActiveUnreadOnReturn = () => {
+  if (!document.hidden && state.activeThread && state.unreadThreadIds.has(state.activeThread.id)) {
+    markThreadRead(state.activeThread.id);
+    renderSidebarList();
+  }
+};
+window.addEventListener("focus", _clearActiveUnreadOnReturn);
+document.addEventListener("visibilitychange", _clearActiveUnreadOnReturn);
 
 init();
