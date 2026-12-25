@@ -890,6 +890,7 @@ class OrchestratorHub:
         handoff_strategy: str | None = None,
         attachment_ids: list[str] | None = None,
         approval_policy: str | None = None,
+        done_future: asyncio.Future[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         thread = self.db.get_thread(thread_id)
         if not thread:
@@ -1038,6 +1039,7 @@ class OrchestratorHub:
                 image_paths=image_paths,
                 extra_dirs=extra_dirs,
                 approval_policy=clean_policy,
+                done_future=done_future,
             )
         )
 
@@ -1054,12 +1056,16 @@ class OrchestratorHub:
         image_paths: list[str] | None,
         extra_dirs: list[str] | None,
         approval_policy: str,
+        done_future: asyncio.Future[dict[str, Any]] | None = None,
     ) -> None:
         thread = self.db.get_thread(thread_id)
         if not thread:
             self.active_runs.pop(thread_id, None)
+            if done_future and not done_future.done():
+                done_future.set_result({"ok": False, "error": "Sohbet bulunamadı.", "cancelled": False})
             return
         exec_cwd = self.resolve_execution_cwd(thread.mode, thread.project_path)
+        outcomes: list[dict[str, Any]] = []
 
         async def _run_one(spec: dict[str, Any]) -> None:
             prov = spec["provider"]
@@ -1142,10 +1148,10 @@ class OrchestratorHub:
             try:
                 result = await adapter.run_turn(
                     run_id=run_id,
-                    prompt=handoff.prompt,
+                    prompt=handoff.final_prompt,
                     cwd=exec_cwd,
                     mode=thread.mode,
-                    resume_session_id=handoff.resume_session_id,
+                    resume_session_id=handoff.used_resume_session_id,
                     on_event=_on_ev,
                     model=spec["model"],
                     reasoning_effort=spec["effort"],
@@ -1153,6 +1159,14 @@ class OrchestratorHub:
                     extra_dirs=extra_dirs,
                     approval_policy=approval_policy,
                     approval_callback=_on_approval,
+                )
+                outcomes.append(
+                    {
+                        "provider": prov,
+                        "ok": (result.exit_code == 0 and not result.error and not result.cancelled),
+                        "error": result.error,
+                        "cancelled": result.cancelled,
+                    }
                 )
                 final_content = result.text.strip() or "".join(accumulated_text).strip()
                 if result.cancelled:
@@ -1198,6 +1212,7 @@ class OrchestratorHub:
                 )
             except Exception as exc:
                 sub["done"] = True
+                outcomes.append({"provider": prov, "ok": False, "error": str(exc), "cancelled": False})
                 err_txt = f"**Beklenmeyen Sunucu Hatası:** {exc}"
                 saved_msg = self.db.update_message(message_id=a_msg.id, content=err_txt)
                 still_running = any(
@@ -1230,6 +1245,17 @@ class OrchestratorHub:
                     "thread": refreshed.to_dict() if refreshed else None,
                 }
             )
+            if done_future and not done_future.done():
+                all_cancelled = bool(outcomes) and all(o.get("cancelled") for o in outcomes)
+                any_ok = any(o.get("ok") for o in outcomes)
+                errors = [f"{o['provider']}: {o['error']}" for o in outcomes if o.get("error")]
+                done_future.set_result(
+                    {
+                        "ok": any_ok and not errors,
+                        "error": "; ".join(errors) if errors else None,
+                        "cancelled": all_cancelled,
+                    }
+                )
 
     # ------------------------------------------------------------------
     # Scheduled Tasks Background Runner (Zamanlamalı Görevler)
@@ -1262,6 +1288,8 @@ class OrchestratorHub:
 
     async def _fire_scheduled_task(self, task: dict[str, Any]) -> None:
         tid = task["thread_id"]
+        loop = asyncio.get_running_loop()
+        done_fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         try:
             multi_provs = task.get("multi_providers") or []
             if len(multi_provs) >= 2:
@@ -1276,6 +1304,7 @@ class OrchestratorHub:
                     handoff_strategy=task.get("handoff_strategy"),
                     attachment_ids=task.get("attachment_ids") or [],
                     approval_policy=task.get("approval_policy"),
+                    done_future=done_fut,
                 )
             else:
                 await self.execute_turn(
@@ -1289,10 +1318,27 @@ class OrchestratorHub:
                     reasoning_effort=task.get("reasoning_effort"),
                     attachment_ids=task.get("attachment_ids") or [],
                     approval_policy=task.get("approval_policy"),
+                    done_future=done_fut,
                 )
-            done = self.db.update_scheduled_task(task["id"], status="completed")
-            if done:
-                await self.broadcast({"type": "scheduled_task_updated", "task": done})
+
+            # Wait for the ACTUAL AI turn to finish instead of marking completed immediately!
+            turn_res = await done_fut
+            if turn_res.get("cancelled"):
+                final_task = self.db.update_scheduled_task(
+                    task["id"], status="cancelled", error="Kullanıcı tarafından durduruldu."
+                )
+            elif turn_res.get("ok"):
+                final_task = self.db.update_scheduled_task(
+                    task["id"], status="completed", error=None
+                )
+            else:
+                final_task = self.db.update_scheduled_task(
+                    task["id"],
+                    status="failed",
+                    error=str(turn_res.get("error") or "AI yanıtı başarısız oldu."),
+                )
+            if final_task:
+                await self.broadcast({"type": "scheduled_task_updated", "task": final_task})
         except Exception as exc:
             failed = self.db.update_scheduled_task(
                 task["id"], status="failed", error=str(exc)
@@ -1961,14 +2007,20 @@ class OrchestratorHub:
                 # 4) Mark phase completed
                 phase["status"] = "completed"
 
-                # 5) Cross-AI Review Verdict & Automatic Rework Loop
+                # 5) Cross-AI Review Verdict & Automatic Rework Loop (4-state: PASS / NEEDS_FIX / UNVERIFIED / FAILED)
                 if phase.get("is_review"):
-                    verdict_obj = extract_json_block(str(turn_res.get("text") or ""))
-                    verdict = str((verdict_obj or {}).get("verdict") or "PASS").upper().strip()
+                    from server.services.autopilot_service import parse_review_verdict
+
+                    verdict, verdict_obj = parse_review_verdict(str(turn_res.get("text") or ""))
                     rework_count = int(plan.get("rework_count") or 0)
+                    phase["review_verdict"] = verdict
+                    missing_list = (verdict_obj or {}).get("missing_items") or []
+                    if isinstance(missing_list, list) and missing_list:
+                        phase["missing_items"] = [str(m) for m in missing_list]
+
                     if verdict == "NEEDS_FIX" and rework_count < 2:
                         target_num = (verdict_obj or {}).get("target_phase_index")
-                        missing = (verdict_obj or {}).get("missing_items") or []
+                        missing = missing_list
                         fix_instr = str((verdict_obj or {}).get("fix_instructions") or "").strip()
 
                         # Find original phase that needs fixing
@@ -2039,6 +2091,33 @@ class OrchestratorHub:
                         await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
                         continue
 
+                    if verdict in ("UNVERIFIED", "FAILED", "NEEDS_FIX"):
+                        # Never silently treat unverified, failed, or unresolved NEEDS_FIX as a clean PASS!
+                        phase["status"] = "failed"
+                        if verdict == "UNVERIFIED":
+                            warn_note = (
+                                "⚠️ Son kontrolcü geçerli bir PASS/NEEDS_FIX karar JSON'u döndürmedi (UNVERIFIED). "
+                                "Çıktıları inceleyip dilerseniz fazı tekrar çalıştırabilir veya atlayabilirsiniz."
+                            )
+                        elif verdict == "NEEDS_FIX":
+                            rem_items = ", ".join(str(x) for x in missing_list[:4]) if missing_list else "Denetim raporuna bakın"
+                            warn_note = (
+                                f"⚠️ 2 düzeltme turu sonrası denetçi hâlâ eksik bildirdi (NEEDS_FIX): {rem_items}. "
+                                "İnceleyip elle müdahale edebilir veya Devam Et diyebilirsiniz."
+                            )
+                        else:
+                            fail_sum = str((verdict_obj or {}).get("summary") or "Denetim başarısız (FAILED).")
+                            warn_note = f"❌ Son denetim başarısız (FAILED): {fail_sum}"
+
+                        plan = self.db.update_autopilot_plan(
+                            plan_id,
+                            status="paused",
+                            phases=phases,
+                            status_note=warn_note,
+                        ) or plan
+                        await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
+                        return
+
                 plan = self.db.update_autopilot_plan(
                     plan_id,
                     phases=phases,
@@ -2062,6 +2141,7 @@ class OrchestratorHub:
 
 HUB_KEY = web.AppKey("hub", OrchestratorHub)
 SCHEDULER_KEY = web.AppKey("scheduler_task", asyncio.Task)
+BACKUP_TASK_KEY = web.AppKey("backup_task", asyncio.Task)
 
 
 @web.middleware
@@ -3173,9 +3253,24 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         app.router.add_static("/", client_dir, show_index=False)
 
     async def _on_startup(a: web.Application) -> None:
+        # Mark any scheduled tasks interrupted by a previous crash/restart as failed
+        for stale in hub.db.list_scheduled_tasks(status="running"):
+            hub.db.update_scheduled_task(
+                stale["id"],
+                status="failed",
+                error="Sunucu yeniden başlatıldığı için yarım kaldı.",
+            )
+        # Take a daily online SQLite backup without blocking startup
+        a[BACKUP_TASK_KEY] = asyncio.create_task(asyncio.to_thread(hub.db.backup_database_if_needed))
         a[SCHEDULER_KEY] = asyncio.create_task(hub.run_scheduler_loop())
 
     async def _on_cleanup(a: web.Application) -> None:
+        bt = a.get(BACKUP_TASK_KEY)
+        if bt:
+            try:
+                await bt
+            except (asyncio.CancelledError, Exception):
+                pass
         t = a.get(SCHEDULER_KEY)
         if t:
             t.cancel()

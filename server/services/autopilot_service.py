@@ -250,6 +250,23 @@ def extract_json_block(text: str) -> dict[str, Any] | None:
     return None
 
 
+VALID_REVIEW_VERDICTS = ("PASS", "NEEDS_FIX", "UNVERIFIED", "FAILED")
+
+
+def parse_review_verdict(text: str) -> tuple[str, dict[str, Any] | None]:
+    """
+    Denetçi AI yanıtından yapısal karar bloğunu okur.
+    Geçerli bir karar JSON'u yoksa ASLA sessizce PASS döndürmez -> `UNVERIFIED` döndürür!
+    """
+    obj = extract_json_block(text)
+    if not isinstance(obj, dict):
+        return "UNVERIFIED", None
+    raw_v = str(obj.get("verdict") or "").upper().strip()
+    if raw_v in VALID_REVIEW_VERDICTS:
+        return raw_v, obj
+    return "UNVERIFIED", obj
+
+
 def apply_cache_friendly_smoothing(
     phases: list[dict[str, Any]], catalogs: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -437,6 +454,10 @@ def build_cross_review_prompt(
         '   ```json\n   {"verdict": "PASS", "summary": "Tüm fazlar ve çıktılar eksiksiz doğrulandı."}\n   ```\n'
         "   - Ciddi bir eksik/hata varsa ve ilgili fazın tekrar yapılması gerekiyorsa:\n"
         '   ```json\n   {"verdict": "NEEDS_FIX", "target_phase_index": 2, "missing_items": ["Eksik 1", "Eksik 2"], "fix_instructions": "Eksikleri gidermek için net talimat"}\n   ```\n'
+        "   - Dosyalara erişemediysen veya doğrulamayı tamamlayamadıysan (asla uydurma PASS verme!):\n"
+        '   ```json\n   {"verdict": "UNVERIFIED", "summary": "Doğrulama yapılamadı çünkü ..."}\n   ```\n'
+        "   - Görev temelden başarısızsa:\n"
+        '   ```json\n   {"verdict": "FAILED", "summary": "Kritik hata nedeni"}\n   ```\n'
     )
 
 

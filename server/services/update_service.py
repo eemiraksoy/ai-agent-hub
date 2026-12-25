@@ -168,43 +168,104 @@ class UpdateService:
             self._check_sync, repo_override, branch_override, token
         )
 
-    def _apply_zip_bytes(self, zip_bytes: bytes) -> dict[str, Any]:
-        """ZIP içeriğini data/ ve .git/ klasörlerine HİÇ dokunmadan güvenli şekilde uygular."""
-        updated_files: list[str] = []
-        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-            members = [m for m in zf.infolist() if not m.is_dir()]
-            if not members:
-                raise RuntimeError("İndirilen güncelleme arşivi boş.")
+    def _create_pre_update_backup(self, keep_count: int = 5) -> Path | None:
+        """Güncelleme öncesi mevcut uygulama kodlarının geri yükleme noktasını (zip) oluşturur."""
+        import time as _time
 
-            # Detect top-level folder prefix from GitHub archive (e.g. "ai-agent-hub-main/")
-            first_parts = [m.filename.split("/", 1)[0] for m in members if "/" in m.filename]
-            top_prefix = (first_parts[0] + "/") if first_parts and all(
-                m.filename.startswith(first_parts[0] + "/") for m in members
-            ) else ""
+        backup_dir = self.base_dir / "data" / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        cur_ver = str(self.get_local_manifest().get("version") or "unknown").replace("/", "_")
+        stamp = int(_time.time())
+        bak_path = backup_dir / f"pre_update_v{cur_ver}_{stamp}.zip"
+        try:
+            with zipfile.ZipFile(bak_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for fname in SAFE_ROOT_FILES:
+                    fp = self.base_dir / fname
+                    if fp.is_file():
+                        zf.write(fp, fname)
+                for dname in SAFE_ROOT_DIRS:
+                    dp = self.base_dir / dname
+                    if not dp.is_dir():
+                        continue
+                    for root, dirs, files in os.walk(dp):
+                        dirs[:] = [d for d in dirs if d != "__pycache__"]
+                        for f in files:
+                            if f.endswith(".pyc"):
+                                continue
+                            full = Path(root) / f
+                            rel = full.relative_to(self.base_dir).as_posix()
+                            zf.write(full, rel)
+            # Prune old pre-update backups
+            old_baks = sorted(
+                backup_dir.glob("pre_update_*.zip"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for ob in old_baks[max(1, keep_count):]:
+                ob.unlink(missing_ok=True)
+            return bak_path
+        except Exception:
+            bak_path.unlink(missing_ok=True)
+            return None
 
-            for info in members:
-                rel = info.filename[len(top_prefix):] if top_prefix else info.filename
-                rel = rel.replace("\\", "/").lstrip("/")
-                if not rel or ".." in rel.split("/"):
+    def _restore_backup_zip(self, bak_path: Path) -> None:
+        with zipfile.ZipFile(bak_path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
                     continue
-                if any(rel.startswith(p) for p in PROTECTED_PREFIXES):
+                rel = info.filename.replace("\\", "/").lstrip("/")
+                if not rel or ".." in rel.split("/") or any(rel.startswith(p) for p in PROTECTED_PREFIXES):
                     continue
-
-                is_safe_file = rel in SAFE_ROOT_FILES
-                is_safe_dir = any(rel.startswith(d + "/") for d in SAFE_ROOT_DIRS)
-                if not (is_safe_file or is_safe_dir):
-                    continue
-                if "__pycache__" in rel.split("/") or rel.endswith(".pyc"):
-                    continue
-
                 target = self.base_dir / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
-                data = zf.read(info.filename)
-                target.write_bytes(data)
-                updated_files.append(rel)
+                target.write_bytes(zf.read(info.filename))
 
-        if not updated_files:
-            raise RuntimeError("Arşivde güncellenecek geçerli uygulama dosyası bulunamadı.")
+    def _apply_zip_bytes(self, zip_bytes: bytes) -> dict[str, Any]:
+        """ZIP içeriğini data/ ve .git/ klasörlerine HİÇ dokunmadan güvenli şekilde uygular; hata halinde geri yükler."""
+        backup_path = self._create_pre_update_backup()
+        updated_files: list[str] = []
+        try:
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                members = [m for m in zf.infolist() if not m.is_dir()]
+                if not members:
+                    raise RuntimeError("İndirilen güncelleme arşivi boş.")
+
+                # Detect top-level folder prefix from GitHub archive (e.g. "ai-agent-hub-main/")
+                first_parts = [m.filename.split("/", 1)[0] for m in members if "/" in m.filename]
+                top_prefix = (first_parts[0] + "/") if first_parts and all(
+                    m.filename.startswith(first_parts[0] + "/") for m in members
+                ) else ""
+
+                for info in members:
+                    rel = info.filename[len(top_prefix):] if top_prefix else info.filename
+                    rel = rel.replace("\\", "/").lstrip("/")
+                    if not rel or ".." in rel.split("/"):
+                        continue
+                    if any(rel.startswith(p) for p in PROTECTED_PREFIXES):
+                        continue
+
+                    is_safe_file = rel in SAFE_ROOT_FILES
+                    is_safe_dir = any(rel.startswith(d + "/") for d in SAFE_ROOT_DIRS)
+                    if not (is_safe_file or is_safe_dir):
+                        continue
+                    if "__pycache__" in rel.split("/") or rel.endswith(".pyc"):
+                        continue
+
+                    target = self.base_dir / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    data = zf.read(info.filename)
+                    target.write_bytes(data)
+                    updated_files.append(rel)
+
+            if not updated_files:
+                raise RuntimeError("Arşivde güncellenecek geçerli uygulama dosyası bulunamadı.")
+        except Exception:
+            if backup_path and backup_path.is_file() and updated_files:
+                try:
+                    self._restore_backup_zip(backup_path)
+                except Exception:
+                    pass
+            raise
 
         new_manifest = self.get_local_manifest()
         return {
@@ -212,6 +273,7 @@ class UpdateService:
             "updated_files_count": len(updated_files),
             "new_version": new_manifest.get("version", "1.0.0"),
             "notes": new_manifest.get("notes", ""),
+            "backup_path": str(backup_path) if backup_path else None,
         }
 
     def _download_and_apply_sync(

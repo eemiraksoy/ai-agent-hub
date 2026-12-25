@@ -222,11 +222,15 @@ def prepare_agy_prompt_and_dirs(
     handoff_file = cache_dir / f"handoff_{safe_id}.md"
     handoff_file.write_text(prompt, encoding="utf-8")
 
-    # Prune old handoff cache files (> 40 files) to keep disk tidy
+    # Prune old handoff cache files (> 24h old or > 15 files) to protect disk & privacy
     try:
+        import time as _time
+
+        cutoff = _time.time() - 24 * 3600
         old_files = sorted(cache_dir.glob("handoff_*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
-        for old_f in old_files[40:]:
-            old_f.unlink(missing_ok=True)
+        for idx, old_f in enumerate(old_files):
+            if idx >= 15 or old_f.stat().st_mtime < cutoff:
+                old_f.unlink(missing_ok=True)
     except Exception:
         pass
 

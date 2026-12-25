@@ -728,7 +728,68 @@ class HubDatabase:
                 "DELETE FROM messages WHERE thread_id = ? AND id = ?",
                 (thread_id, message_id),
             )
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+            if deleted:
+                # Invalidate cached native CLI sessions so --resume models genuinely forget
+                # the deleted message and rebuild clean context from remaining messages!
+                conn.execute(
+                    "DELETE FROM provider_sessions WHERE thread_id = ?",
+                    (thread_id,),
+                )
+            return deleted
+
+    def backup_database_if_needed(self, keep_days: int = 7) -> Path | None:
+        """Günde 1 kez WAL-güvenli online SQLite yedeği alır ve son `keep_days` yedeği saklar."""
+        from datetime import datetime as _dt
+
+        if not self.db_path.exists():
+            return None
+        backup_dir = self.db_path.parent / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = _dt.now().strftime("%Y-%m-%d")
+        dest = backup_dir / f"ai_hub_{stamp}.sqlite"
+        if not dest.exists():
+            tmp_dest = backup_dir / f".tmp_ai_hub_{stamp}_{uuid.uuid4().hex[:6]}.sqlite"
+            src_conn = None
+            dst_conn = None
+            try:
+                src_conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+                dst_conn = sqlite3.connect(str(tmp_dest))
+                src_conn.backup(dst_conn)
+            except Exception:
+                if dst_conn is not None:
+                    try:
+                        dst_conn.close()
+                    except Exception:
+                        pass
+                    dst_conn = None
+                tmp_dest.unlink(missing_ok=True)
+                return None
+            finally:
+                if dst_conn is not None:
+                    try:
+                        dst_conn.close()
+                    except Exception:
+                        pass
+                if src_conn is not None:
+                    try:
+                        src_conn.close()
+                    except Exception:
+                        pass
+            try:
+                tmp_dest.replace(dest)
+            except Exception:
+                tmp_dest.unlink(missing_ok=True)
+                return None
+
+        # Prune older daily backups beyond keep_days
+        try:
+            existing = sorted(backup_dir.glob("ai_hub_*.sqlite"), reverse=True)
+            for old_b in existing[max(1, int(keep_days)):]:
+                old_b.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return dest
 
     # ------------------------------------------------------------------
     # Provider Native Sessions (for same-provider --resume & delta tracking)

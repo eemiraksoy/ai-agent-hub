@@ -705,18 +705,72 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(mdata["assistant_messages"]), 3)
 
                 # Wait briefly for stub adapters to complete
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.3)
                 tr = await client.get(f"/api/threads/{tid}")
                 msgs = (await tr.json())["messages"]
-                # 1 user + 3 assistant replies
+                # 1 user + 3 assistant replies — MUST contain real OK text, NEVER AttributeError/Hata!
                 self.assertEqual(len(msgs), 4)
-                provs = {m["provider"] for m in msgs if m["role"] == "assistant"}
+                asst_msgs = [m for m in msgs if m["role"] == "assistant"]
+                provs = {m["provider"] for m in asst_msgs}
                 self.assertEqual(provs, {"gemini", "claude", "codex"})
+                for m in asst_msgs:
+                    self.assertIn(f"Yanıt ({m['provider']}): OK", m["content"])
+                    self.assertNotIn("Hata", m["content"])
+                    self.assertNotIn("AttributeError", m["content"])
+
                 # Native provider sessions cleared so next AI sees all 3 answers
                 for pid in ("gemini", "claude", "codex"):
                     self.assertIsNone(db.get_provider_session(tid, pid))
 
-                # Schedule a task for future
+                # Deleting a message MUST invalidate cached provider sessions so AI forgets it!
+                db.upsert_provider_session(tid, "codex", "sess-codex-old", 4)
+                self.assertIsNotNone(db.get_provider_session(tid, "codex"))
+                ok_del = db.delete_message(tid, asst_msgs[0]["id"])
+                self.assertTrue(ok_del)
+                self.assertIsNone(db.get_provider_session(tid, "codex"))
+
+                # Review verdict parser MUST return UNVERIFIED when JSON is missing (never silent PASS!)
+                from server.services.autopilot_service import parse_review_verdict
+
+                v_unv, _ = parse_review_verdict("Dosyalara erişemedim, doğrulayamadım.")
+                self.assertEqual(v_unv, "UNVERIFIED")
+                v_pass, _ = parse_review_verdict('Rapor tamam.\n```json\n{"verdict": "PASS"}\n```')
+                self.assertEqual(v_pass, "PASS")
+                v_fail, _ = parse_review_verdict('```json\n{"verdict": "FAILED", "summary": "Bozuk"}\n```')
+                self.assertEqual(v_fail, "FAILED")
+
+                # Scheduled task real completion & failure tracking via done_future
+                past_ms = int((time.time() - 5) * 1000)
+                t_ok = db.create_scheduled_task(
+                    thread_id=tid, content="Zamanlı başarılı görev", provider="gemini", scheduled_for=past_ms
+                )
+                await hub._fire_scheduled_task(t_ok)
+                t_ok_after = db.get_scheduled_task(t_ok["id"])
+                assert t_ok_after is not None
+                self.assertEqual(t_ok_after["status"], "completed")
+
+                # Force adapter failure and verify scheduled task is marked FAILED (not completed!)
+                class _FailingAdapter(_StubAdapter):
+                    async def run_turn(self, run_id, prompt, cwd, mode, resume_session_id, on_event, **kwargs):
+                        return AdapterRunResult(text="", exit_code=1, error="Kota doldu (test)")
+
+                hub.adapters["claude"] = _FailingAdapter("claude")
+                t_fail = db.create_scheduled_task(
+                    thread_id=tid, content="Zamanlı başarısız görev", provider="claude", scheduled_for=past_ms
+                )
+                await hub._fire_scheduled_task(t_fail)
+                t_fail_after = db.get_scheduled_task(t_fail["id"])
+                assert t_fail_after is not None
+                self.assertEqual(t_fail_after["status"], "failed")
+                self.assertIn("Kota doldu", t_fail_after["error"] or "")
+
+                # Daily SQLite online backup test
+                bak = db.backup_database_if_needed(keep_days=7)
+                self.assertIsNotNone(bak)
+                assert bak is not None
+                self.assertTrue(bak.is_file() and bak.stat().st_size > 0)
+
+                # Schedule API CRUD check
                 future_ms = int((time.time() + 3600) * 1000)
                 sr = await client.post(
                     f"/api/threads/{tid}/schedules",
@@ -726,9 +780,8 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 sid = (await sr.json())["task"]["id"]
 
                 lr = await client.get(f"/api/schedules?thread_id={tid}")
-                tasks = (await lr.json())["tasks"]
+                tasks = [x for x in (await lr.json())["tasks"] if x["id"] == sid]
                 self.assertEqual(len(tasks), 1)
-                self.assertEqual(tasks[0]["id"], sid)
 
                 dr = await client.delete(f"/api/schedules/{sid}")
                 self.assertTrue((await dr.json())["deleted"])
