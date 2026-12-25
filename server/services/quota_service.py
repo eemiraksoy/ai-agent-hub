@@ -153,20 +153,34 @@ class QuotaService:
                 if not isinstance(b, dict):
                     continue
                 win = str(b.get("window") or "").lower()
+                is_disabled = bool(b.get("disabled"))
                 frac = b.get("remaining_fraction")
                 pct = round(float(frac) * 100) if isinstance(frac, (int, float)) else None
                 reset_iso = b.get("reset_time")
-                if pct is not None and _iso_is_past(reset_iso):
+                if is_disabled:
+                    pct = 0
+                elif pct is not None and _iso_is_past(reset_iso):
                     pct = 100
                 entry = {
                     "remaining_percent": pct,
                     "reset_at": reset_iso,
                     "window_label": "5s" if win == "5h" else "Haftalık",
+                    "disabled": is_disabled,
                 }
                 if win == "5h":
                     hourly = entry
                 elif win == "weekly":
                     weekly = entry
+
+            # If weekly quota is completely exhausted (0%), 5h bucket is effectively blocked too
+            if (
+                weekly
+                and weekly.get("remaining_percent") == 0
+                and hourly
+                and (hourly.get("disabled") or hourly.get("remaining_percent") == 100)
+            ):
+                hourly["remaining_percent"] = 0
+                hourly["disabled"] = True
 
             parsed[pid] = {
                 "provider": pid,

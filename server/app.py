@@ -837,10 +837,464 @@ class OrchestratorHub:
         info = self.active_runs.get(thread_id)
         if not info:
             return False
+        if info.get("multi"):
+            any_ok = False
+            for sub in (info.get("sub_runs") or {}).values():
+                ad = self.adapters.get(sub.get("provider", ""))
+                if ad and sub.get("run_id"):
+                    any_ok = ad.cancel_run(sub["run_id"]) or any_ok
+            return any_ok
         adapter = self.adapters.get(info["provider"])
         if not adapter:
             return False
         return adapter.cancel_run(info["run_id"])
+
+    def _resolve_model_and_effort(
+        self,
+        provider: str,
+        requested_model: str | None = None,
+        requested_effort: str | None = None,
+    ) -> tuple[str | None, str | None]:
+        catalog = self.adapters[provider].get_model_catalog()
+        models = catalog.get("models", []) or []
+        valid_ids = {m["id"] for m in models if isinstance(m, dict) and m.get("id")}
+        chosen_model = (
+            requested_model if requested_model in valid_ids else catalog.get("default_model")
+        )
+        m_entry = next((m for m in models if m.get("id") == chosen_model), None)
+        allowed = m_entry.get("efforts", []) if m_entry else []
+        if not allowed:
+            chosen_effort = None
+        elif requested_effort in allowed:
+            chosen_effort = requested_effort
+        else:
+            chosen_effort = (
+                m_entry.get("default_effort") if m_entry else catalog.get("default_effort")
+            )
+        return chosen_model, chosen_effort
+
+    # ------------------------------------------------------------------
+    # Multi-Send (Paralel Çoklu AI Gönderimi)
+    # ------------------------------------------------------------------
+    async def execute_multi_turn(
+        self,
+        thread_id: str,
+        user_content: str,
+        providers: list[str],
+        models: dict[str, str] | None = None,
+        efforts: dict[str, str | None] | None = None,
+        mode: str | None = None,
+        project_path: str | None = None,
+        handoff_strategy: str | None = None,
+        attachment_ids: list[str] | None = None,
+        approval_policy: str | None = None,
+    ) -> dict[str, Any]:
+        thread = self.db.get_thread(thread_id)
+        if not thread:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": "Sohbet bulunamadı."}, ensure_ascii=False),
+                content_type="application/json",
+            )
+        if thread_id in self.active_runs:
+            raise web.HTTPConflict(
+                text=json.dumps(
+                    {"error": "Bu sohbette zaten devam eden bir AI yanıtı var."},
+                    ensure_ascii=False,
+                ),
+                content_type="application/json",
+            )
+
+        clean_providers: list[str] = []
+        for p in providers:
+            if p in VALID_PROVIDERS and p not in clean_providers:
+                clean_providers.append(p)
+        if not clean_providers:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "En az bir geçerli AI seçin."}, ensure_ascii=False),
+                content_type="application/json",
+            )
+
+        updates: dict[str, Any] = {}
+        if mode in VALID_MODES:
+            updates["mode"] = mode
+        if project_path is not None:
+            updates["project_path"] = project_path.strip() or None
+        if handoff_strategy in VALID_STRATEGIES:
+            updates["handoff_strategy"] = handoff_strategy
+        if thread.title == "Yeni Sohbet" and user_content.strip():
+            clean_title = " ".join(user_content.strip().split())[:52]
+            updates["title"] = clean_title
+        if updates:
+            thread = self.db.update_thread(thread_id, **updates) or thread
+
+        prior_messages = self.db.list_messages(thread_id)
+        workspace_changed: list[str] = []
+        if thread.mode == "agent" and thread.project_path:
+            self.diff_service.capture_baseline(thread.id, thread.project_path)
+            diff_state = self.diff_service.get_workspace_diff(thread.id, thread.project_path)
+            workspace_changed = [f["path"] for f in diff_state.get("files", [])]
+
+        attachments = self.attachment_service.get_attachments(attachment_ids or [])
+        att_block, image_paths, extra_dirs = await asyncio.to_thread(
+            build_attachment_prompt_block, attachments
+        )
+        prompt_with_attachments = (
+            f"{att_block}\n\n{user_content}".strip() if att_block else user_content
+        )
+
+        proj_obj = (
+            self.db.get_project_by_name_or_path(thread.project_name, thread.project_path)
+            if (thread.project_name or thread.project_path)
+            else None
+        )
+        proj_instructions = proj_obj.custom_instructions if proj_obj else None
+
+        user_msg = self.db.add_message(
+            thread_id=thread_id,
+            role="user",
+            content=user_content,
+            provider=None,
+            attachments=attachments,
+        )
+
+        models_map = models or {}
+        efforts_map = efforts or {}
+        assistant_msgs: list[dict[str, Any]] = []
+        sub_runs: dict[str, dict[str, Any]] = {}
+        tasks_to_spawn: list[dict[str, Any]] = []
+
+        for prov in clean_providers:
+            chosen_m, chosen_e = self._resolve_model_and_effort(
+                prov, models_map.get(prov), efforts_map.get(prov)
+            )
+            prov_session = self.db.get_provider_session(thread_id, prov)
+            handoff = build_handoff_prompt(
+                thread=thread,
+                prior_messages=prior_messages,
+                current_user_message=prompt_with_attachments,
+                target_provider=prov,
+                provider_session=prov_session,
+                strategy_override=thread.handoff_strategy,
+                workspace_modified_files=workspace_changed,
+                project_instructions=proj_instructions,
+            )
+            a_meta = dict(handoff.to_meta() or {})
+            a_meta["multi_send"] = True
+            a_msg = self.db.add_message(
+                thread_id=thread_id,
+                role="assistant",
+                content="",
+                provider=prov,
+                model=chosen_m,
+                reasoning_effort=chosen_e,
+                handoff_meta=a_meta,
+            )
+            rid = str(uuid.uuid4())
+            sub_runs[a_msg.id] = {
+                "run_id": rid,
+                "provider": prov,
+                "assistant_message_id": a_msg.id,
+                "text_parts": [],
+                "tool_events": [],
+                "text_len": 0,
+                "done": False,
+            }
+            assistant_msgs.append(a_msg.to_dict())
+            tasks_to_spawn.append(
+                {
+                    "run_id": rid,
+                    "provider": prov,
+                    "model": chosen_m,
+                    "effort": chosen_e,
+                    "assistant_msg": a_msg,
+                    "handoff": handoff,
+                }
+            )
+
+        updated_thread = self.db.get_thread(thread_id)
+        self.active_runs[thread_id] = {
+            "multi": True,
+            "sub_runs": sub_runs,
+        }
+
+        await self.broadcast(
+            {
+                "type": "multi_turn_started",
+                "thread": updated_thread.to_dict() if updated_thread else thread.to_dict(),
+                "user_message": user_msg.to_dict(),
+                "assistant_messages": assistant_msgs,
+            }
+        )
+
+        clean_policy = approval_policy if approval_policy in ("ask", "auto", "full") else "auto"
+        asyncio.create_task(
+            self._run_multi_coordinator(
+                thread_id=thread_id,
+                tasks_spec=tasks_to_spawn,
+                image_paths=image_paths,
+                extra_dirs=extra_dirs,
+                approval_policy=clean_policy,
+            )
+        )
+
+        return {
+            "thread": updated_thread.to_dict() if updated_thread else thread.to_dict(),
+            "user_message": user_msg.to_dict(),
+            "assistant_messages": assistant_msgs,
+        }
+
+    async def _run_multi_coordinator(
+        self,
+        thread_id: str,
+        tasks_spec: list[dict[str, Any]],
+        image_paths: list[str] | None,
+        extra_dirs: list[str] | None,
+        approval_policy: str,
+    ) -> None:
+        thread = self.db.get_thread(thread_id)
+        if not thread:
+            self.active_runs.pop(thread_id, None)
+            return
+        exec_cwd = self.resolve_execution_cwd(thread.mode, thread.project_path)
+
+        async def _run_one(spec: dict[str, Any]) -> None:
+            prov = spec["provider"]
+            run_id = spec["run_id"]
+            a_msg = spec["assistant_msg"]
+            handoff = spec["handoff"]
+            adapter = self.adapters[prov]
+            turn_started_ms = int(time.time() * 1000)
+
+            run_box = self.active_runs.get(thread_id, {})
+            sub = (run_box.get("sub_runs") or {}).get(a_msg.id, {})
+            accumulated_text: list[str] = sub.get("text_parts", [])
+            accumulated_tools: list[dict[str, Any]] = sub.get("tool_events", [])
+
+            async def _on_ev(ev: dict[str, Any]) -> None:
+                etype = ev.get("type")
+                if etype == "text_delta":
+                    delta = str(ev.get("delta") or "")
+                    if delta:
+                        offset = int(sub.get("text_len", 0))
+                        accumulated_text.append(delta)
+                        sub["text_len"] = offset + len(delta)
+                        await self.broadcast(
+                            {
+                                "type": "message_delta",
+                                "thread_id": thread_id,
+                                "message_id": a_msg.id,
+                                "provider": prov,
+                                "delta": delta,
+                                "offset": offset,
+                            }
+                        )
+                elif etype == "text_reset":
+                    accumulated_text.clear()
+                    sub["text_len"] = 0
+                    await self.broadcast(
+                        {
+                            "type": "message_reset",
+                            "thread_id": thread_id,
+                            "message_id": a_msg.id,
+                            "provider": prov,
+                        }
+                    )
+                elif etype == "tool_event":
+                    tool = ev.get("tool")
+                    if tool:
+                        accumulated_tools.append(tool)
+                        await self.broadcast(
+                            {
+                                "type": "tool_event",
+                                "thread_id": thread_id,
+                                "message_id": a_msg.id,
+                                "provider": prov,
+                                "tool": tool,
+                            }
+                        )
+
+            async def _on_approval(req: dict[str, Any]) -> str:
+                aid = str(req.get("id") or uuid.uuid4())
+                req["id"] = aid
+                loop = asyncio.get_running_loop()
+                fut: asyncio.Future[str] = loop.create_future()
+                self.pending_approvals[aid] = fut
+                await self.broadcast(
+                    {
+                        "type": "approval_request",
+                        "thread_id": thread_id,
+                        "thread_title": thread.title,
+                        "provider": prov,
+                        "approval": req,
+                    }
+                )
+                try:
+                    return await asyncio.wait_for(fut, timeout=300.0)
+                except Exception:
+                    return "decline"
+                finally:
+                    self.pending_approvals.pop(aid, None)
+
+            try:
+                result = await adapter.run_turn(
+                    run_id=run_id,
+                    prompt=handoff.prompt,
+                    cwd=exec_cwd,
+                    mode=thread.mode,
+                    resume_session_id=handoff.resume_session_id,
+                    on_event=_on_ev,
+                    model=spec["model"],
+                    reasoning_effort=spec["effort"],
+                    image_paths=image_paths,
+                    extra_dirs=extra_dirs,
+                    approval_policy=approval_policy,
+                    approval_callback=_on_approval,
+                )
+                final_content = result.text.strip() or "".join(accumulated_text).strip()
+                if result.cancelled:
+                    final_content = (
+                        (final_content + "\n\n*(Durduruldu)*").strip()
+                        if final_content
+                        else "*(Yanıt kullanıcı tarafından durduruldu.)*"
+                    )
+                elif not final_content and result.error:
+                    final_content = f"**Hata ({adapter.label}):** {result.error}"
+
+                completed_at_ms = int(time.time() * 1000)
+                final_meta = dict(handoff.to_meta() or {})
+                final_meta["multi_send"] = True
+                final_meta["duration_ms"] = max(0, completed_at_ms - turn_started_ms)
+                final_meta["started_at_ms"] = turn_started_ms
+                final_meta["completed_at_ms"] = completed_at_ms
+
+                saved_msg = self.db.update_message(
+                    message_id=a_msg.id,
+                    content=final_content or "*(Boş yanıt)*",
+                    tool_events=result.tool_events or accumulated_tools,
+                    modified_files=result.modified_files,
+                    handoff_meta=final_meta,
+                    created_at=completed_at_ms,
+                )
+                sub["done"] = True
+                refreshed = self.db.get_thread(thread_id)
+                still_running = any(
+                    not s.get("done")
+                    for s in (self.active_runs.get(thread_id, {}).get("sub_runs") or {}).values()
+                )
+                await self.broadcast(
+                    {
+                        "type": "turn_completed",
+                        "thread_id": thread_id,
+                        "thread": refreshed.to_dict() if refreshed else None,
+                        "message": saved_msg.to_dict() if saved_msg else None,
+                        "error": result.error,
+                        "cancelled": result.cancelled,
+                        "multi_still_running": still_running,
+                    }
+                )
+            except Exception as exc:
+                sub["done"] = True
+                err_txt = f"**Beklenmeyen Sunucu Hatası:** {exc}"
+                saved_msg = self.db.update_message(message_id=a_msg.id, content=err_txt)
+                still_running = any(
+                    not s.get("done")
+                    for s in (self.active_runs.get(thread_id, {}).get("sub_runs") or {}).values()
+                )
+                await self.broadcast(
+                    {
+                        "type": "turn_completed",
+                        "thread_id": thread_id,
+                        "message": saved_msg.to_dict() if saved_msg else None,
+                        "error": str(exc),
+                        "cancelled": False,
+                        "multi_still_running": still_running,
+                    }
+                )
+
+        try:
+            await asyncio.gather(*[_run_one(s) for s in tasks_spec])
+        finally:
+            # Clear native provider sessions after multi-send so whichever AI the user
+            # continues with next automatically receives ALL other AIs' replies in context!
+            self.db.clear_all_provider_sessions(thread_id)
+            self.active_runs.pop(thread_id, None)
+            refreshed = self.db.get_thread(thread_id)
+            await self.broadcast(
+                {
+                    "type": "multi_turn_finished",
+                    "thread_id": thread_id,
+                    "thread": refreshed.to_dict() if refreshed else None,
+                }
+            )
+
+    # ------------------------------------------------------------------
+    # Scheduled Tasks Background Runner (Zamanlamalı Görevler)
+    # ------------------------------------------------------------------
+    async def run_scheduler_loop(self) -> None:
+        while True:
+            try:
+                now_ms = int(time.time() * 1000)
+                pending = self.db.list_scheduled_tasks(status="pending")
+                for task in pending:
+                    if task["scheduled_for"] <= now_ms:
+                        tid = task["thread_id"]
+                        if tid in self.active_runs:
+                            continue
+                        updated = self.db.update_scheduled_task(
+                            task["id"],
+                            status="running",
+                            executed_at=now_ms,
+                        )
+                        if updated:
+                            await self.broadcast(
+                                {"type": "scheduled_task_updated", "task": updated}
+                            )
+                        asyncio.create_task(self._fire_scheduled_task(task))
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                pass
+            await asyncio.sleep(4.0)
+
+    async def _fire_scheduled_task(self, task: dict[str, Any]) -> None:
+        tid = task["thread_id"]
+        try:
+            multi_provs = task.get("multi_providers") or []
+            if len(multi_provs) >= 2:
+                await self.execute_multi_turn(
+                    thread_id=tid,
+                    user_content=task["content"],
+                    providers=multi_provs,
+                    models=task.get("multi_models") or {},
+                    efforts=task.get("multi_efforts") or {},
+                    mode=task.get("mode"),
+                    project_path=task.get("project_path"),
+                    handoff_strategy=task.get("handoff_strategy"),
+                    attachment_ids=task.get("attachment_ids") or [],
+                    approval_policy=task.get("approval_policy"),
+                )
+            else:
+                await self.execute_turn(
+                    thread_id=tid,
+                    user_content=task["content"],
+                    provider=task["provider"],
+                    mode=task.get("mode"),
+                    project_path=task.get("project_path"),
+                    handoff_strategy=task.get("handoff_strategy"),
+                    model=task.get("model"),
+                    reasoning_effort=task.get("reasoning_effort"),
+                    attachment_ids=task.get("attachment_ids") or [],
+                    approval_policy=task.get("approval_policy"),
+                )
+            done = self.db.update_scheduled_task(task["id"], status="completed")
+            if done:
+                await self.broadcast({"type": "scheduled_task_updated", "task": done})
+        except Exception as exc:
+            failed = self.db.update_scheduled_task(
+                task["id"], status="failed", error=str(exc)
+            )
+            if failed:
+                await self.broadcast({"type": "scheduled_task_updated", "task": failed})
 
     # ------------------------------------------------------------------
     # Autopilot Engine (Planla ve Faz Faz Yürüt)
@@ -1603,6 +2057,7 @@ class OrchestratorHub:
 
 
 HUB_KEY = web.AppKey("hub", OrchestratorHub)
+SCHEDULER_KEY = web.AppKey("scheduler_task", asyncio.Task)
 
 
 @web.middleware
@@ -1767,16 +2222,28 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         messages = [m.to_dict() for m in hub.db.list_messages(tid)]
         run_info = hub.active_runs.get(tid)
         if run_info:
-            amid = run_info.get("assistant_message_id")
-            live_text = "".join(run_info.get("text_parts") or [])
-            live_tools = list(run_info.get("tool_events") or [])
-            for m in messages:
-                if m.get("id") == amid:
-                    if live_text and not m.get("content"):
-                        m["content"] = live_text
-                    if live_tools and not m.get("tool_events"):
-                        m["tool_events"] = live_tools
-                    break
+            if run_info.get("multi"):
+                sub_runs = run_info.get("sub_runs") or {}
+                for m in messages:
+                    sub = sub_runs.get(m.get("id"))
+                    if sub:
+                        lt = "".join(sub.get("text_parts") or [])
+                        ltools = list(sub.get("tool_events") or [])
+                        if lt and not m.get("content"):
+                            m["content"] = lt
+                        if ltools and not m.get("tool_events"):
+                            m["tool_events"] = ltools
+            else:
+                amid = run_info.get("assistant_message_id")
+                live_text = "".join(run_info.get("text_parts") or [])
+                live_tools = list(run_info.get("tool_events") or [])
+                for m in messages:
+                    if m.get("id") == amid:
+                        if live_text and not m.get("content"):
+                            m["content"] = live_text
+                        if live_tools and not m.get("tool_events"):
+                            m["tool_events"] = live_tools
+                        break
         return web.json_response(
             {
                 "thread": thread.to_dict(),
@@ -1930,6 +2397,92 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
             approval_policy=body.get("approval_policy"),
         )
         return web.json_response(res)
+
+    async def api_send_multi_message(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        body = await request.json()
+        content = str(body.get("content") or "").strip()
+        attachment_ids = body.get("attachment_ids") or []
+        providers = body.get("providers") or []
+        if not content and not attachment_ids:
+            return web.json_response({"error": "Mesaj veya dosya gerekli."}, status=400)
+        if not content and attachment_ids:
+            content = "Ekli dosyaları incele ve değerlendir."
+        if not isinstance(providers, list) or not providers:
+            return web.json_response({"error": "En az bir yapay zeka seçin."}, status=400)
+
+        res = await hub.execute_multi_turn(
+            thread_id=tid,
+            user_content=content,
+            providers=[str(p) for p in providers],
+            models=body.get("models") if isinstance(body.get("models"), dict) else None,
+            efforts=body.get("efforts") if isinstance(body.get("efforts"), dict) else None,
+            mode=body.get("mode"),
+            project_path=body.get("project_path"),
+            handoff_strategy=body.get("handoff_strategy"),
+            attachment_ids=attachment_ids,
+            approval_policy=body.get("approval_policy"),
+        )
+        return web.json_response(res)
+
+    # ------------------------------------------------------------------
+    # Scheduled Tasks API (Zamanlamalı Görevler)
+    # ------------------------------------------------------------------
+    async def api_list_schedules(request: web.Request) -> web.Response:
+        tid = request.query.get("thread_id") or None
+        status = request.query.get("status") or None
+        items = hub.db.list_scheduled_tasks(thread_id=tid, status=status)
+        return web.json_response({"tasks": items})
+
+    async def api_create_schedule(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        thread = hub.db.get_thread(tid)
+        if not thread:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+        body = await request.json()
+        content = str(body.get("content") or "").strip()
+        attachment_ids = body.get("attachment_ids") or []
+        if not content and not attachment_ids:
+            return web.json_response({"error": "Zamanlamak için mesaj veya dosya gerekli."}, status=400)
+        if not content and attachment_ids:
+            content = "Ekli dosyaları incele ve değerlendir."
+
+        scheduled_for = int(body.get("scheduled_for") or 0)
+        if scheduled_for <= 0:
+            return web.json_response({"error": "Geçerli bir tarih/saat seçin."}, status=400)
+
+        provider = str(body.get("provider") or thread.active_provider or "gemini")
+        if provider not in VALID_PROVIDERS:
+            provider = "gemini"
+        mode = str(body.get("mode") or thread.mode or "chat")
+        if mode not in VALID_MODES:
+            mode = "chat"
+
+        task = hub.db.create_scheduled_task(
+            thread_id=tid,
+            content=content,
+            provider=provider,
+            scheduled_for=scheduled_for,
+            model=body.get("model"),
+            reasoning_effort=body.get("reasoning_effort"),
+            mode=mode,
+            project_path=body.get("project_path") if "project_path" in body else thread.project_path,
+            handoff_strategy=str(body.get("handoff_strategy") or thread.handoff_strategy or "auto"),
+            attachment_ids=attachment_ids if isinstance(attachment_ids, list) else [],
+            approval_policy=str(body.get("approval_policy") or "auto"),
+            multi_providers=body.get("multi_providers") if isinstance(body.get("multi_providers"), list) else [],
+            multi_models=body.get("multi_models") if isinstance(body.get("multi_models"), dict) else {},
+            multi_efforts=body.get("multi_efforts") if isinstance(body.get("multi_efforts"), dict) else {},
+        )
+        await hub.broadcast({"type": "scheduled_task_updated", "task": task})
+        return web.json_response({"task": task}, status=201)
+
+    async def api_delete_schedule(request: web.Request) -> web.Response:
+        sid = request.match_info["schedule_id"]
+        ok = hub.db.delete_scheduled_task(sid)
+        if ok:
+            await hub.broadcast({"type": "scheduled_task_deleted", "schedule_id": sid})
+        return web.json_response({"deleted": ok})
 
     # ------------------------------------------------------------------
     # Auto-Update (GitHub Public & Private Token Support)
@@ -2514,6 +3067,10 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     app.router.add_delete("/api/threads/{id}", api_delete_thread)
     app.router.add_delete("/api/threads/{id}/messages/{msg_id}", api_delete_message)
     app.router.add_post("/api/threads/{id}/messages", api_send_message)
+    app.router.add_post("/api/threads/{id}/messages/multi", api_send_multi_message)
+    app.router.add_get("/api/schedules", api_list_schedules)
+    app.router.add_post("/api/threads/{id}/schedules", api_create_schedule)
+    app.router.add_delete("/api/schedules/{schedule_id}", api_delete_schedule)
     app.router.add_post("/api/approvals/{approval_id}", api_resolve_approval)
     app.router.add_post("/api/threads/{id}/cancel", api_cancel_run)
     app.router.add_post("/api/threads/{id}/summarize", api_build_summary)
@@ -2543,5 +3100,20 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     app.router.add_get("/", serve_index)
     if client_dir.exists():
         app.router.add_static("/", client_dir, show_index=False)
+
+    async def _on_startup(a: web.Application) -> None:
+        a[SCHEDULER_KEY] = asyncio.create_task(hub.run_scheduler_loop())
+
+    async def _on_cleanup(a: web.Application) -> None:
+        t = a.get(SCHEDULER_KEY)
+        if t:
+            t.cancel()
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    app.on_startup.append(_on_startup)
+    app.on_cleanup.append(_on_cleanup)
 
     return app

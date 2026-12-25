@@ -654,5 +654,85 @@ class TestAutopilotEngine(unittest.TestCase):
             self.assertEqual(plan_att["attachments"][0]["filename"], "odev.pdf")
 
 
+class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
+    async def test_multi_send_and_scheduled_tasks_api(self) -> None:
+        import asyncio
+        import time
+        from aiohttp.test_utils import TestClient, TestServer
+        from server.app import HUB_KEY, create_app
+        from server.providers.base import AdapterRunResult, BaseCLIAdapter
+
+        class _StubAdapter(BaseCLIAdapter):
+            def __init__(self, pid: str) -> None:
+                super().__init__()
+                self.provider = pid
+                self.label = pid.upper()
+
+            def resolve_binary(self) -> str | None:
+                return f"fake-{self.provider}"
+
+            async def check_health(self):
+                return {"provider": self.provider, "label": self.label, "installed": True}
+
+            def get_model_catalog(self):
+                return {"default_model": f"{self.provider}-m1", "default_effort": None, "models": [{"id": f"{self.provider}-m1", "label": self.label, "efforts": []}]}
+
+            async def run_turn(self, run_id, prompt, cwd, mode, resume_session_id, on_event, **kwargs):
+                txt = f"Yanıt ({self.provider}): OK"
+                await on_event({"type": "text_delta", "delta": txt})
+                return AdapterRunResult(text=txt, native_session_id=f"sess-{self.provider}", exit_code=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = HubDatabase(Path(tmp) / "ms.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            for pid in ("gemini", "claude", "codex"):
+                hub.adapters[pid] = _StubAdapter(pid)
+
+            async with TestClient(TestServer(app)) as client:
+                # Create thread
+                r = await client.post("/api/threads", json={"title": "Test Multi", "mode": "chat", "active_provider": "gemini"})
+                self.assertEqual(r.status, 201)
+                tid = (await r.json())["thread"]["id"]
+
+                # Multi-send to all 3 AIs in parallel
+                mr = await client.post(
+                    f"/api/threads/{tid}/messages/multi",
+                    json={"content": "Bode diyagramı nedir?", "providers": ["gemini", "claude", "codex"]},
+                )
+                self.assertEqual(mr.status, 200)
+                mdata = await mr.json()
+                self.assertEqual(len(mdata["assistant_messages"]), 3)
+
+                # Wait briefly for stub adapters to complete
+                await asyncio.sleep(0.25)
+                tr = await client.get(f"/api/threads/{tid}")
+                msgs = (await tr.json())["messages"]
+                # 1 user + 3 assistant replies
+                self.assertEqual(len(msgs), 4)
+                provs = {m["provider"] for m in msgs if m["role"] == "assistant"}
+                self.assertEqual(provs, {"gemini", "claude", "codex"})
+                # Native provider sessions cleared so next AI sees all 3 answers
+                for pid in ("gemini", "claude", "codex"):
+                    self.assertIsNone(db.get_provider_session(tid, pid))
+
+                # Schedule a task for future
+                future_ms = int((time.time() + 3600) * 1000)
+                sr = await client.post(
+                    f"/api/threads/{tid}/schedules",
+                    json={"content": "Saat 1'de raporu hazırla", "provider": "codex", "mode": "agent", "scheduled_for": future_ms},
+                )
+                self.assertEqual(sr.status, 201)
+                sid = (await sr.json())["task"]["id"]
+
+                lr = await client.get(f"/api/schedules?thread_id={tid}")
+                tasks = (await lr.json())["tasks"]
+                self.assertEqual(len(tasks), 1)
+                self.assertEqual(tasks[0]["id"], sid)
+
+                dr = await client.delete(f"/api/schedules/{sid}")
+                self.assertTrue((await dr.json())["deleted"])
+
+
 if __name__ == "__main__":
     unittest.main()

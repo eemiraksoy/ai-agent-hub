@@ -143,6 +143,31 @@ class HubDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_autopilot_plans_thread
                     ON autopilot_plans(thread_id, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                    id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                    content TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT,
+                    reasoning_effort TEXT,
+                    mode TEXT NOT NULL DEFAULT 'chat',
+                    project_path TEXT,
+                    handoff_strategy TEXT NOT NULL DEFAULT 'auto',
+                    attachment_ids_json TEXT,
+                    approval_policy TEXT NOT NULL DEFAULT 'auto',
+                    multi_providers_json TEXT,
+                    multi_models_json TEXT,
+                    multi_efforts_json TEXT,
+                    scheduled_for INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    error TEXT,
+                    created_at INTEGER NOT NULL,
+                    executed_at INTEGER
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
+                    ON scheduled_tasks(status, scheduled_for);
                 """
             )
             cols = {
@@ -911,4 +936,150 @@ class HubDatabase:
     def delete_autopilot_plan(self, plan_id: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM autopilot_plans WHERE id = ?", (plan_id,))
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Scheduled Tasks (Zamanlamalı Görevler — persistent across restarts)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_scheduled_task(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "thread_id": row["thread_id"],
+            "content": row["content"],
+            "provider": row["provider"],
+            "model": row["model"],
+            "reasoning_effort": row["reasoning_effort"],
+            "mode": row["mode"] or "chat",
+            "project_path": row["project_path"],
+            "handoff_strategy": row["handoff_strategy"] or "auto",
+            "attachment_ids": json.loads(row["attachment_ids_json"])
+            if row["attachment_ids_json"]
+            else [],
+            "approval_policy": row["approval_policy"] or "auto",
+            "multi_providers": json.loads(row["multi_providers_json"])
+            if row["multi_providers_json"]
+            else [],
+            "multi_models": json.loads(row["multi_models_json"])
+            if row["multi_models_json"]
+            else {},
+            "multi_efforts": json.loads(row["multi_efforts_json"])
+            if row["multi_efforts_json"]
+            else {},
+            "scheduled_for": int(row["scheduled_for"]),
+            "status": row["status"] or "pending",
+            "error": row["error"],
+            "created_at": int(row["created_at"]),
+            "executed_at": int(row["executed_at"]) if row["executed_at"] else None,
+        }
+
+    def create_scheduled_task(
+        self,
+        thread_id: str,
+        content: str,
+        provider: str,
+        scheduled_for: int,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        mode: str = "chat",
+        project_path: str | None = None,
+        handoff_strategy: str = "auto",
+        attachment_ids: list[str] | None = None,
+        approval_policy: str = "auto",
+        multi_providers: list[str] | None = None,
+        multi_models: dict[str, str] | None = None,
+        multi_efforts: dict[str, str | None] | None = None,
+    ) -> dict[str, Any]:
+        task_id = str(uuid.uuid4())
+        now = _now_ms()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO scheduled_tasks (
+                    id, thread_id, content, provider, model, reasoning_effort,
+                    mode, project_path, handoff_strategy, attachment_ids_json,
+                    approval_policy, multi_providers_json, multi_models_json,
+                    multi_efforts_json, scheduled_for, status, error, created_at, executed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)
+                """,
+                (
+                    task_id,
+                    thread_id,
+                    content,
+                    provider,
+                    model,
+                    reasoning_effort,
+                    mode,
+                    project_path,
+                    handoff_strategy,
+                    json.dumps(attachment_ids, ensure_ascii=False) if attachment_ids else None,
+                    approval_policy,
+                    json.dumps(multi_providers, ensure_ascii=False) if multi_providers else None,
+                    json.dumps(multi_models, ensure_ascii=False) if multi_models else None,
+                    json.dumps(multi_efforts, ensure_ascii=False) if multi_efforts else None,
+                    int(scheduled_for),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            assert row is not None
+            return self._row_to_scheduled_task(row)
+
+    def list_scheduled_tasks(
+        self,
+        thread_id: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if thread_id:
+            clauses.append("thread_id = ?")
+            params.append(thread_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM scheduled_tasks {where} ORDER BY scheduled_for ASC",
+                tuple(params),
+            ).fetchall()
+            return [self._row_to_scheduled_task(r) for r in rows]
+
+    def get_scheduled_task(self, task_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            return self._row_to_scheduled_task(row) if row else None
+
+    def update_scheduled_task(
+        self, task_id: str, **fields: Any
+    ) -> dict[str, Any] | None:
+        allowed = {"status", "error", "executed_at", "scheduled_for", "content"}
+        cols: list[str] = []
+        vals: list[Any] = []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            cols.append(f"{k} = ?")
+            vals.append(v)
+        if not cols:
+            return self.get_scheduled_task(task_id)
+        vals.append(task_id)
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE scheduled_tasks SET {', '.join(cols)} WHERE id = ?",
+                tuple(vals),
+            )
+            row = conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            return self._row_to_scheduled_task(row) if row else None
+
+    def delete_scheduled_task(self, task_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (task_id,))
             return cur.rowcount > 0

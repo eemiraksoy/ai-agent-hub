@@ -4,6 +4,9 @@
   "description": "Gemini, Claude ve ChatGPT (Codex) yerel CLI aboneliklerini tek sohbet hafızasında birleştiren çoklu-AI çalışma platformu.",
   "start_url": "/",
   "display": "standalone",
+  "launch_handler": {
+    "client_mode": "focus-existing"
+  },
   "background_color": "#171717",
   "theme_color": "#171717",
   "icons": [

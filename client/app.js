@@ -102,6 +102,10 @@ const state = {
   _autopilotTickTimer: null,
   autopilotCollapsed: false,
   autopilotPlanning: false,
+  multiSendMode: false,
+  multiSendProviders: ["gemini", "claude", "codex"],
+  scheduleMode: false,
+  scheduledTasks: [],
   ws: null,
 };
 
@@ -688,6 +692,61 @@ function handleWsEvent(ev) {
     return;
   }
 
+  if (ev.type === "multi_turn_started") {
+    state.activeThreadIds.add(ev.thread.id);
+    upsertThreadInList(ev.thread);
+    if (state.activeThread && state.activeThread.id === ev.thread.id) {
+      state.activeThread = ev.thread;
+      if (ev.user_message && !state.messages.find((m) => m.id === ev.user_message.id)) {
+        state.messages.push(ev.user_message);
+      }
+      for (const am of ev.assistant_messages || []) {
+        if (am && !state.messages.find((m) => m.id === am.id)) {
+          state.messages.push(am);
+        }
+      }
+      renderMessages(true);
+      renderTopbar();
+    }
+    renderSidebarList();
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "multi_turn_finished") {
+    state.activeThreadIds.delete(ev.thread_id);
+    if (ev.thread) upsertThreadInList(ev.thread);
+    if (state.activeThread && state.activeThread.id === ev.thread_id) {
+      if (ev.thread) state.activeThread = ev.thread;
+      renderMessages(false);
+      renderTopbar();
+      loadQuotas(true);
+    }
+    renderSidebarList();
+    updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "scheduled_task_updated") {
+    if (ev.task) {
+      const idx = state.scheduledTasks.findIndex((t) => t.id === ev.task.id);
+      if (ev.task.status === "pending" || ev.task.status === "running") {
+        if (idx >= 0) state.scheduledTasks[idx] = ev.task;
+        else state.scheduledTasks.push(ev.task);
+      } else if (idx >= 0) {
+        state.scheduledTasks.splice(idx, 1);
+      }
+      renderScheduledTasksHost();
+    }
+    return;
+  }
+
+  if (ev.type === "scheduled_task_deleted") {
+    state.scheduledTasks = state.scheduledTasks.filter((t) => t.id !== ev.schedule_id);
+    renderScheduledTasksHost();
+    return;
+  }
+
   if (ev.type === "turn_started") {
     state.activeThreadIds.add(ev.thread.id);
     upsertThreadInList(ev.thread);
@@ -832,7 +891,9 @@ function handleWsEvent(ev) {
       state._streamRenderTimer = null;
       state._streamPendingMsg = null;
     }
-    state.activeThreadIds.delete(ev.thread_id);
+    if (!ev.multi_still_running) {
+      state.activeThreadIds.delete(ev.thread_id);
+    }
     if (ev.thread) {
       upsertThreadInList(ev.thread);
     }
@@ -978,6 +1039,82 @@ function closeTrackedNotification(key) {
     } catch (_e) {}
     _activeOsNotifications.delete(key);
   }
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.getRegistration().then((reg) => {
+      if (!reg || !reg.getNotifications) return;
+      reg.getNotifications({ tag: `relay-${key}` }).then((list) => {
+        list.forEach((item) => {
+          try {
+            item.close();
+          } catch (_e) {}
+        });
+      });
+    }).catch(() => {});
+  }
+}
+
+async function dispatchOsNotification({ title, body, tag, trackKey, threadId, autoCloseMs = 3500 }) {
+  if (!state.notifyEnabled || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+
+  const cleanTag = tag || `relay-${trackKey || Date.now()}`;
+  const opts = {
+    body: String(body || ""),
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
+    tag: cleanTag,
+    renotify: true,
+    data: { thread_id: threadId || null },
+  };
+
+  // Prefer ServiceWorker showNotification so clicking focuses the EXISTING Relay window
+  // instead of spawning a second duplicate window!
+  try {
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.active && typeof reg.showNotification === "function") {
+        await reg.showNotification(title, opts);
+        if (autoCloseMs > 0) {
+          setTimeout(() => {
+            reg.getNotifications({ tag: cleanTag }).then((list) => {
+              list.forEach((item) => {
+                try {
+                  item.close();
+                } catch (_e) {}
+              });
+            }).catch(() => {});
+          }, autoCloseMs);
+        }
+        playSoftNotificationChime();
+        return;
+      }
+    }
+  } catch (_e) {
+    // fallback to window Notification API below
+  }
+
+  try {
+    const n = new Notification(title, opts);
+    if (trackKey) _activeOsNotifications.set(trackKey, n);
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch (_e) {}
+      if (threadId && (!state.activeThread || state.activeThread.id !== threadId)) {
+        selectThread(threadId);
+      }
+      n.close();
+    };
+    if (autoCloseMs > 0) {
+      setTimeout(() => {
+        try {
+          n.close();
+        } catch (_e) {}
+        if (trackKey) _activeOsNotifications.delete(trackKey);
+      }, autoCloseMs);
+    }
+    playSoftNotificationChime();
+  } catch (_e) {}
 }
 
 function showApprovalNotification(ev) {
@@ -990,25 +1127,14 @@ function showApprovalNotification(ev) {
   const title = ev.approval?.title || "İşlem Onayı";
   const detail = String(ev.approval?.detail || "Devam etmek için onayınız gerekiyor.").slice(0, 120);
   const key = `approval-${ev.approval?.id || Date.now()}`;
-  try {
-    const n = new Notification(`⚠️ Relay • ${provLabel} onay istiyor`, {
-      body: `${title}\n${detail}`,
-      icon: "/icon-192.png",
-      tag: `relay-${key}`,
-    });
-    _activeOsNotifications.set(key, n);
-    n.onclick = () => {
-      try {
-        window.focus();
-      } catch (_e) {}
-      if (ev.thread_id && (!state.activeThread || state.activeThread.id !== ev.thread_id)) {
-        selectThread(ev.thread_id);
-      }
-      closeTrackedNotification(key);
-    };
-    setTimeout(() => closeTrackedNotification(key), 3000);
-    playSoftNotificationChime();
-  } catch (_e) {}
+  dispatchOsNotification({
+    title: `⚠️ Relay • ${provLabel} onay istiyor`,
+    body: `${title}\n${detail}`,
+    tag: `relay-${key}`,
+    trackKey: key,
+    threadId: ev.thread_id || null,
+    autoCloseMs: 3000,
+  });
 }
 
 function renderPendingApprovals() {
@@ -1058,32 +1184,13 @@ function showReplyNotification(ev, force = false) {
     .trim();
   const preview = rawBody.length > 115 ? rawBody.slice(0, 115) + "…" : rawBody;
 
-  try {
-    const n = new Notification(`Relay • ${provLabel} yanıtladı`, {
-      body: `${threadTitle}\n${preview}`,
-      icon: "/icon-192.png",
-      badge: "/icon-192.png",
-      tag: ev.thread_id ? `relay-reply-${ev.thread_id}` : "relay-reply",
-      renotify: true,
-    });
-    n.onclick = () => {
-      try {
-        window.focus();
-      } catch (_e) {}
-      if (ev.thread_id && (!state.activeThread || state.activeThread.id !== ev.thread_id)) {
-        selectThread(ev.thread_id);
-      }
-      n.close();
-    };
-    setTimeout(() => {
-      try {
-        n.close();
-      } catch (_e) {}
-    }, 3500);
-    playSoftNotificationChime();
-  } catch (_e) {
-    // ignore OS notification error
-  }
+  dispatchOsNotification({
+    title: `Relay • ${provLabel} yanıtladı`,
+    body: `${threadTitle}\n${preview}`,
+    tag: ev.thread_id ? `relay-reply-${ev.thread_id}` : "relay-reply",
+    threadId: ev.thread_id || null,
+    autoCloseMs: 3500,
+  });
 }
 
 function upsertThreadInList(thread) {
@@ -1175,19 +1282,20 @@ function renderQuotas() {
         if (!bucket || bucket.remaining_percent == null) {
           return `<div class="quota-metric"><div class="quota-metric-top"><span style="color:var(--text-muted)">${fallbackTitle}</span><span>—</span></div><div class="quota-bar-track"></div><div class="quota-reset">Veri yok</div></div>`;
         }
-        const pct = Math.max(0, Math.min(100, bucket.remaining_percent));
-        const lvl = pctLevelClass(pct);
-        const resetTxt = formatResetTime(bucket.reset_at, isWeekly);
+        const isDisabled = Boolean(bucket.disabled);
+        const pct = isDisabled ? 0 : Math.max(0, Math.min(100, bucket.remaining_percent));
+        const lvl = isDisabled ? "low" : pctLevelClass(pct);
+        const resetTxt = isDisabled ? "Haftalık dolu" : formatResetTime(bucket.reset_at, isWeekly);
         return `
-          <div class="quota-metric" title="${fallbackTitle} Kalan: %${pct} • Yenilenme: ${escapeHtml(resetTxt)}">
+          <div class="quota-metric" title="${fallbackTitle} Kalan: %${pct} • ${escapeHtml(resetTxt)}">
             <div class="quota-metric-top">
               <span style="color:var(--text-secondary)">${escapeHtml(bucket.window_label || fallbackTitle)}</span>
-              <span class="quota-pct ${lvl}">%${pct}</span>
+              <span class="quota-pct ${lvl}">${isDisabled ? "Kapalı" : `%${pct}`}</span>
             </div>
             <div class="quota-bar-track">
               <div class="quota-bar-fill ${lvl}" style="width:${pct}%"></div>
             </div>
-            <div class="quota-reset">↻ ${escapeHtml(resetTxt)}</div>
+            <div class="quota-reset">${isDisabled ? "⛔" : "↻"} ${escapeHtml(resetTxt)}</div>
           </div>
         `;
       };
@@ -1324,6 +1432,7 @@ async function selectThread(threadId) {
     closeDiffDrawer();
   }
   loadThreadAutopilotPlan(threadId);
+  loadScheduledTasks(threadId);
 }
 
 // ------------------------------------------------------------------
@@ -2511,6 +2620,107 @@ async function sendMessage(overrideText = null, overrideProvider = null) {
 
   if (state.pendingAttachments.some((a) => a._converting) && !hasOverride) {
     alert("Dosya dönüştürme işlemi henüz devam ediyor, lütfen 1-2 saniye bekleyin.");
+    return;
+  }
+
+  // Schedule Mode: save message/agent task to fire automatically at chosen time
+  if (state.scheduleMode && !hasOverride) {
+    const dtInput = document.getElementById("scheduleDateTimeInput");
+    const rawDt = dtInput ? dtInput.value : "";
+    const targetMs = rawDt ? new Date(rawDt).getTime() : 0;
+    if (!targetMs || Number.isNaN(targetMs) || targetMs <= Date.now() + 5000) {
+      alert("Lütfen şu andan ileri bir tarih ve saat seçin.");
+      return;
+    }
+    const attIds = readyAtts.map((a) => a.id);
+    const draftKeyBeforeSend = getCurrentDraftKey();
+    input.value = "";
+    input.style.height = "auto";
+    state.pendingAttachments = [];
+    delete state.draftsByThread[draftKeyBeforeSend];
+    renderPendingAttachments();
+    try {
+      const thread = await ensureActiveThread();
+      const useMulti = state.multiSendMode && state.multiSendProviders.length >= 2;
+      const multiModels = {};
+      const multiEfforts = {};
+      if (useMulti) {
+        for (const p of state.multiSendProviders) {
+          const pref = state.providerPrefs[p] || {};
+          const cat = state.catalogs[p] || {};
+          multiModels[p] = pref.model || cat.default_model || null;
+          multiEfforts[p] = pref.effort || cat.default_effort || null;
+        }
+      }
+      await apiFetch(`/api/threads/${thread.id}/schedules`, {
+        method: "POST",
+        body: {
+          content: text,
+          provider: state.selectedProvider,
+          model: state.selectedModel,
+          reasoning_effort: state.selectedEffort,
+          mode: state.selectedMode,
+          project_path: state.selectedProjectPath,
+          handoff_strategy: state.selectedStrategy,
+          attachment_ids: attIds,
+          approval_policy: state.approvalPolicy || "auto",
+          scheduled_for: targetMs,
+          multi_providers: useMulti ? state.multiSendProviders : [],
+          multi_models: multiModels,
+          multi_efforts: multiEfforts,
+        },
+      });
+      state.scheduleMode = false;
+      renderFeatureBars();
+      await loadScheduledTasks(thread.id);
+    } catch (err) {
+      alert(`Zamanlama hatası: ${err.message}`);
+      input.value = text;
+      state.pendingAttachments = readyAtts;
+      renderPendingAttachments();
+    }
+    return;
+  }
+
+  // Multi-Send Mode: send same message to 2-3 selected AIs in parallel!
+  if (state.multiSendMode && !hasOverride && state.multiSendProviders.length >= 2) {
+    const attIds = readyAtts.map((a) => a.id);
+    const draftKeyBeforeSend = getCurrentDraftKey();
+    input.value = "";
+    input.style.height = "auto";
+    state.pendingAttachments = [];
+    delete state.draftsByThread[draftKeyBeforeSend];
+    renderPendingAttachments();
+    try {
+      const thread = await ensureActiveThread();
+      const modelsMap = {};
+      const effortsMap = {};
+      for (const p of state.multiSendProviders) {
+        const pref = state.providerPrefs[p] || {};
+        const cat = state.catalogs[p] || {};
+        modelsMap[p] = pref.model || cat.default_model || null;
+        effortsMap[p] = pref.effort || cat.default_effort || null;
+      }
+      await apiFetch(`/api/threads/${thread.id}/messages/multi`, {
+        method: "POST",
+        body: {
+          content: text,
+          providers: state.multiSendProviders,
+          models: modelsMap,
+          efforts: effortsMap,
+          mode: state.selectedMode,
+          project_path: state.selectedProjectPath,
+          handoff_strategy: state.selectedStrategy,
+          attachment_ids: attIds,
+          approval_policy: state.approvalPolicy || "auto",
+        },
+      });
+    } catch (err) {
+      alert(`Çoklu gönderim hatası: ${err.message}`);
+      input.value = text;
+      state.pendingAttachments = readyAtts;
+      renderPendingAttachments();
+    }
     return;
   }
 
@@ -4512,28 +4722,13 @@ function showAutopilotNotification(title, body, threadId) {
   if (!state.notifyEnabled || !("Notification" in window)) return;
   if (Notification.permission !== "granted") return;
   if (!document.hidden && document.hasFocus()) return;
-  try {
-    const n = new Notification(title, {
-      body: String(body || "").slice(0, 140),
-      icon: "/icon-192.png",
-      tag: `relay-autopilot-${threadId || "global"}`,
-    });
-    n.onclick = () => {
-      try {
-        window.focus();
-      } catch (_e) {}
-      if (threadId && (!state.activeThread || state.activeThread.id !== threadId)) {
-        selectThread(threadId);
-      }
-      n.close();
-    };
-    setTimeout(() => {
-      try {
-        n.close();
-      } catch (_e) {}
-    }, 3500);
-    playSoftNotificationChime();
-  } catch (_e) {}
+  dispatchOsNotification({
+    title,
+    body: String(body || "").slice(0, 140),
+    tag: `relay-autopilot-${threadId || "global"}`,
+    threadId: threadId || null,
+    autoCloseMs: 3500,
+  });
 }
 
 function pickClientModelForLoad(provider, load, isReview = false) {
@@ -5385,6 +5580,189 @@ function bindAutopilotEvents() {
   }
 
   renderAutopilotConfigBar();
+  bindMultiAndScheduleEvents();
+}
+
+// ------------------------------------------------------------------
+// Multi-Send (Çoklu Gönder) & Scheduled Tasks (Zamanlamalı Görev)
+// ------------------------------------------------------------------
+function toLocalDatetimeInputValue(dateObj) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}T${pad(
+    dateObj.getHours()
+  )}:${pad(dateObj.getMinutes())}`;
+}
+
+function renderFeatureBars() {
+  const btnMulti = document.getElementById("btnToggleMultiSend");
+  const multiBar = document.getElementById("multiSendBar");
+  const btnSched = document.getElementById("btnToggleSchedule");
+  const schedBar = document.getElementById("scheduleConfigBar");
+  const sendBtn = document.getElementById("btnSend");
+
+  if (btnMulti) btnMulti.classList.toggle("active", Boolean(state.multiSendMode));
+  if (multiBar) multiBar.classList.toggle("hidden", !state.multiSendMode);
+  if (btnSched) btnSched.classList.toggle("active", Boolean(state.scheduleMode));
+  if (schedBar) schedBar.classList.toggle("hidden", !state.scheduleMode);
+
+  if (sendBtn && !state.autopilotMode) {
+    if (state.scheduleMode) {
+      const dtVal = document.getElementById("scheduleDateTimeInput")?.value || "";
+      const hhmm = dtVal.includes("T") ? dtVal.split("T")[1].slice(0, 5) : "";
+      sendBtn.textContent = hhmm ? `⏰ Zamanla (${hhmm})` : "⏰ Zamanla";
+    } else if (state.multiSendMode && state.multiSendProviders.length >= 2) {
+      sendBtn.textContent = `🔀 ${state.multiSendProviders.length} AI'a Gönder ↵`;
+    } else {
+      sendBtn.textContent = "Gönder ↵";
+    }
+  }
+}
+
+async function loadScheduledTasks(threadId = null) {
+  try {
+    const tid = threadId || state.activeThread?.id;
+    const url = tid ? `/api/schedules?thread_id=${encodeURIComponent(tid)}` : "/api/schedules";
+    const data = await apiFetch(url);
+    state.scheduledTasks = (data.tasks || []).filter(
+      (t) => t.status === "pending" || t.status === "running"
+    );
+  } catch (_e) {
+    state.scheduledTasks = [];
+  }
+  renderScheduledTasksHost();
+}
+
+function renderScheduledTasksHost() {
+  const host = document.getElementById("scheduledTasksHost");
+  if (!host) return;
+  const tid = state.activeThread?.id;
+  const list = state.scheduledTasks.filter(
+    (t) => (!tid || t.thread_id === tid) && (t.status === "pending" || t.status === "running")
+  );
+  if (!list.length) {
+    host.classList.add("hidden");
+    host.innerHTML = "";
+    return;
+  }
+  host.classList.remove("hidden");
+  host.innerHTML = list
+    .map((t) => {
+      const dt = new Date(t.scheduled_for);
+      const timeLbl = dt.toLocaleString("tr-TR", {
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      const diffMins = Math.max(0, Math.round((t.scheduled_for - Date.now()) / 60000));
+      const relLbl =
+        t.status === "running"
+          ? "Çalışıyor..."
+          : diffMins >= 60
+          ? `${Math.floor(diffMins / 60)}s ${diffMins % 60}dk kaldı`
+          : `${diffMins} dk kaldı`;
+      const provs =
+        t.multi_providers && t.multi_providers.length >= 2
+          ? t.multi_providers.map((p) => getProviderMeta(p, t.mode || "chat").label).join(" + ")
+          : getProviderMeta(t.provider, t.mode || "chat").label;
+      return `
+        <div class="scheduled-task-card">
+          <div class="scheduled-task-meta">
+            <span class="mode-tag" style="background:rgba(59,130,246,0.22);color:#93c5fd;">⏰ ${escapeHtml(timeLbl)} (${escapeHtml(relLbl)})</span>
+            <span class="mode-tag">${escapeHtml(provs)}</span>
+            <span class="scheduled-task-preview" title="${escapeHtml(t.content)}">${escapeHtml(t.content)}</span>
+          </div>
+          <button type="button" class="btn btn-sm btn-danger" data-del-sched="${escapeHtml(t.id)}" title="Zamanlanmış görevi iptal et">✕</button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function bindMultiAndScheduleEvents() {
+  const btnMulti = document.getElementById("btnToggleMultiSend");
+  if (btnMulti) {
+    btnMulti.onclick = () => {
+      state.multiSendMode = !state.multiSendMode;
+      if (state.multiSendMode && state.autopilotMode) {
+        state.autopilotMode = false;
+        renderAutopilotConfigBar();
+      }
+      renderFeatureBars();
+    };
+  }
+
+  const multiBar = document.getElementById("multiSendBar");
+  if (multiBar) {
+    multiBar.onchange = () => {
+      const checked = Array.from(multiBar.querySelectorAll('input[type="checkbox"]:checked')).map(
+        (el) => el.value
+      );
+      state.multiSendProviders = checked;
+      renderFeatureBars();
+    };
+  }
+
+  const btnSched = document.getElementById("btnToggleSchedule");
+  const dtInput = document.getElementById("scheduleDateTimeInput");
+  if (btnSched) {
+    btnSched.onclick = () => {
+      state.scheduleMode = !state.scheduleMode;
+      if (state.scheduleMode) {
+        if (state.autopilotMode) {
+          state.autopilotMode = false;
+          renderAutopilotConfigBar();
+        }
+        if (dtInput && !dtInput.value) {
+          const def = new Date(Date.now() + 60 * 60 * 1000);
+          def.setSeconds(0, 0);
+          dtInput.value = toLocalDatetimeInputValue(def);
+        }
+      }
+      renderFeatureBars();
+    };
+  }
+
+  if (dtInput) {
+    dtInput.onchange = () => renderFeatureBars();
+  }
+
+  const schedBar = document.getElementById("scheduleConfigBar");
+  if (schedBar) {
+    schedBar.onclick = (e) => {
+      const btn = e.target.closest(".sched-quick-btn");
+      if (!btn || !dtInput) return;
+      const mins = Number(btn.dataset.schedMins || 0);
+      let target;
+      if (btn.dataset.schedPreset === "tomorrow9") {
+        target = new Date();
+        target.setDate(target.getDate() + 1);
+        target.setHours(9, 0, 0, 0);
+      } else {
+        target = new Date(Date.now() + mins * 60 * 1000);
+        target.setSeconds(0, 0);
+      }
+      dtInput.value = toLocalDatetimeInputValue(target);
+      renderFeatureBars();
+    };
+  }
+
+  const schedHost = document.getElementById("scheduledTasksHost");
+  if (schedHost) {
+    schedHost.onclick = async (e) => {
+      const delBtn = e.target.closest("[data-del-sched]");
+      if (!delBtn) return;
+      const sid = delBtn.dataset.delSched;
+      await apiFetch(`/api/schedules/${encodeURIComponent(sid)}`, { method: "DELETE" });
+      state.scheduledTasks = state.scheduledTasks.filter((t) => t.id !== sid);
+      renderScheduledTasksHost();
+    };
+  }
+
+  // Refresh countdown text every 30s
+  setInterval(() => {
+    if (state.scheduledTasks.length) renderScheduledTasksHost();
+  }, 30000);
 }
 
 // ------------------------------------------------------------------
@@ -5393,6 +5771,14 @@ function bindAutopilotEvents() {
 async function init() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      const d = event.data || {};
+      if (d.type === "relay_focus_thread" && d.thread_id) {
+        if (!state.activeThread || state.activeThread.id !== d.thread_id) {
+          selectThread(d.thread_id);
+        }
+      }
+    });
   }
   applyAppearance(state.theme, state.fontSize);
   bindEvents();

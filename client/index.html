@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#171717" />
   <title>Relay — Gemini • Claude • ChatGPT</title>
-  <link rel="manifest" href="/manifest.json?v=20261221e" />
+  <link rel="manifest" href="/manifest.json?v=20261225a" />
   <link rel="icon" href="/favicon.ico?v=20261221e" sizes="any" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=20261221e" />
   <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png?v=20261221e" />
@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261224a" />
+  <link rel="stylesheet" href="/styles.css?v=20261225a" />
 </head>
 <body>
   <div class="app-shell">
@@ -212,6 +212,12 @@
                   <button id="btnToggleAutopilot" type="button" class="autopilot-toggle-pill" title="Önce 3–5 fazlı plan oluştur, onayınla adım adım yürüt, %10 kota koruması ve farklı AI ile son kontrol">
                     🗺️ Planla ve Yürüt
                   </button>
+                  <button id="btnToggleMultiSend" type="button" class="feature-toggle-pill" title="Aynı mesajı seçtiğin 2 veya 3 yapay zekaya aynı anda gönder; hepsi paralel cevap versin, sonra istediğinle devam et">
+                    🔀 Çoklu Gönder
+                  </button>
+                  <button id="btnToggleSchedule" type="button" class="feature-toggle-pill" title="Sohbet veya Agent mesajını seçtiğin tarih ve saatte otomatik gönder">
+                    ⏰ Zamanla
+                  </button>
                   <span id="pluginStatusHint" class="plugin-hint"></span>
                   <span id="contextTokenBadge" class="context-token-badge" title="Mevcut sohbetin tahmini aktif bağlam boyutu">~0 token</span>
                 </div>
@@ -222,6 +228,31 @@
                 </div>
 
                 <div id="switchNotice" class="switch-notice hidden"></div>
+
+                <!-- Multi-Send Bar (parallel replies from selected AIs) -->
+                <div id="multiSendBar" class="feature-config-bar hidden">
+                  <span class="autopilot-cfg-label">🔀 Aynı anda gönder:</span>
+                  <label class="multi-ai-check" data-mp="gemini"><input type="checkbox" value="gemini" checked /> ✦ Gemini</label>
+                  <label class="multi-ai-check" data-mp="claude"><input type="checkbox" value="claude" checked /> ◈ Claude</label>
+                  <label class="multi-ai-check" data-mp="codex"><input type="checkbox" value="codex" checked /> ◉ ChatGPT</label>
+                  <span style="font-size:11px;color:var(--text-muted);margin-left:auto;">Hepsi paralel cevaplar; sonraki mesajda seçtiğin AI diğer ikisinin yanıtını görür.</span>
+                </div>
+
+                <!-- Schedule Config Bar (delayed message / agent execution) -->
+                <div id="scheduleConfigBar" class="feature-config-bar hidden">
+                  <span class="autopilot-cfg-label">⏰ Gönderim Zamanı:</span>
+                  <input id="scheduleDateTimeInput" type="datetime-local" class="schedule-dt-input" />
+                  <div class="schedule-quick-pills">
+                    <button type="button" class="btn btn-sm sched-quick-btn" data-sched-mins="15">+15 dk</button>
+                    <button type="button" class="btn btn-sm sched-quick-btn" data-sched-mins="30">+30 dk</button>
+                    <button type="button" class="btn btn-sm sched-quick-btn" data-sched-mins="60">+1 saat</button>
+                    <button type="button" class="btn btn-sm sched-quick-btn" data-sched-mins="120">+2 saat</button>
+                    <button type="button" class="btn btn-sm sched-quick-btn" data-sched-preset="tomorrow9">Yarın 09:00</button>
+                  </div>
+                </div>
+
+                <!-- Pending Scheduled Tasks for Current Thread -->
+                <div id="scheduledTasksHost" class="scheduled-tasks-host hidden"></div>
 
                 <!-- Autopilot Config Bar (shown when Planla ve Yürüt mode is active) -->
                 <div id="autopilotConfigBar" class="autopilot-config-bar hidden">
@@ -612,6 +643,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261224a"></script>
+  <script type="module" src="/app.js?v=20261225a"></script>
 </body>
 </html>

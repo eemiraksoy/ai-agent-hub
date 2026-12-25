@@ -1,6 +1,6 @@
 {
-  "version": "1.4.7",
+  "version": "1.5.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Kendi kendini onaran LaTeX $$ ayrıştırıcısı ve Codex willRetry temizleme: tek bir kapanmamış $$ veya ağ yeniden denemesi artık geri kalan tüm formülleri tersine çevirmiyor"
+  "notes": "Çoklu Gönderim (3 AI'a paralel soru + paylaşımlı sohbet hafızası), Zamanlamalı Görevler (Sohbet/Agent mesajını ileri saate kurma), bildirim tıklayınca mevcut pencereyi odaklama ve haftalık %0 kota düzeltmesi"
 }
