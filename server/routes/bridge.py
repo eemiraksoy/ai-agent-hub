@@ -18,6 +18,11 @@ def register_bridge_routes(app: web.Application, hub: OrchestratorHub) -> None:
         return web.json_response(hub.bridge_service.get_status(include_token=include_tok))
 
     async def api_bridge_rotate_token(request: web.Request) -> web.Response:
+        if not hub.bridge_service.is_cloud_mode() and not RemoteAuthService.is_direct_local_request(request):
+            return web.json_response(
+                {"error": "Köprü anahtarı yalnızca ana bilgisayardan sıfırlanabilir."},
+                status=403,
+            )
         new_tok = hub.bridge_service.rotate_token()
         if hub.bridge_service._worker_ws and not hub.bridge_service._worker_ws.closed:
             await hub.bridge_service._worker_ws.close(code=4001, message=b"token rotated")

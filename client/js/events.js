@@ -170,7 +170,11 @@ export function bindEvents() {
     }
     statusEl.textContent = `${fileInp.files.length} dosya ayrıştırılıyor ve projeler gruplanıyor...`;
     try {
-      const res = await fetch("/api/import-archive", { method: "POST", body: fd });
+      const res = await fetch("/api/import-archive", {
+        method: "POST",
+        headers: { "X-Relay-Client": "1" },
+        body: fd,
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Yükleme başarısız");
       const st = data.stats || {};
@@ -188,8 +192,11 @@ export function bindEvents() {
     }
   };
 
+  let _searchDebounceTimer = null;
   document.getElementById("searchInput").oninput = (e) => {
-    loadThreads(e.target.value);
+    const val = e.target.value;
+    if (_searchDebounceTimer) clearTimeout(_searchDebounceTimer);
+    _searchDebounceTimer = setTimeout(() => loadThreads(val), 200);
   };
 
   document.getElementById("threadList").onclick = async (e) => {

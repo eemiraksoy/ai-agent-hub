@@ -21,7 +21,10 @@ from server.providers.base import hidden_subprocess_kwargs, kill_process_tree
 COOKIE_NAME = "relay_remote_auth"
 COOKIE_TTL_SECONDS = 30 * 24 * 3600  # 30 days
 MAX_FAILED_ATTEMPTS = 6
+GLOBAL_MAX_FAILED_ATTEMPTS = 12
 LOCKOUT_SECONDS = 300  # 5 minutes
+GLOBAL_LOCKOUT_SECONDS = 60
+MAX_TRACKED_IPS = 1024
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +328,7 @@ class RemoteAuthService:
     def __init__(self, db: HubDatabase) -> None:
         self.db = db
         self._failed_attempts: dict[str, list[float]] = {}  # ip -> timestamps
+        self._global_failed: list[float] = []  # all failed timestamps across all IPs
 
     def _get_cookie_secret(self) -> bytes:
         raw = self.db.get_setting("remote_cookie_secret")
@@ -364,10 +368,20 @@ class RemoteAuthService:
         self.rotate_sessions()
 
     def is_rate_limited(self, client_ip: str) -> int:
-        """Returns remaining lockout seconds (0 if allowed)."""
+        """Returns remaining lockout seconds (0 if allowed). Enforces both per-IP and global lockout."""
         now = time.time()
+        # Global lockout prevents spoofed-IP brute-force attacks
+        self._global_failed = [t for t in self._global_failed if now - t < LOCKOUT_SECONDS]
+        if len(self._global_failed) >= GLOBAL_MAX_FAILED_ATTEMPTS:
+            elapsed = now - self._global_failed[-1]
+            if elapsed < GLOBAL_LOCKOUT_SECONDS:
+                return max(1, int(GLOBAL_LOCKOUT_SECONDS - elapsed))
+
         hist = [t for t in self._failed_attempts.get(client_ip, []) if now - t < LOCKOUT_SECONDS]
-        self._failed_attempts[client_ip] = hist
+        if hist:
+            self._failed_attempts[client_ip] = hist
+        else:
+            self._failed_attempts.pop(client_ip, None)
         if len(hist) >= MAX_FAILED_ATTEMPTS:
             return max(1, int(LOCKOUT_SECONDS - (now - hist[0])))
         return 0
@@ -388,8 +402,15 @@ class RemoteAuthService:
             ok = False
         if ok:
             self._failed_attempts.pop(client_ip, None)
+            self._global_failed.clear()
             return True, None
-        self._failed_attempts.setdefault(client_ip, []).append(time.time())
+        now = time.time()
+        if len(self._failed_attempts) >= MAX_TRACKED_IPS and client_ip not in self._failed_attempts:
+            # Evict oldest tracked IP to bound memory under header-spoofing floods
+            oldest_key = next(iter(self._failed_attempts))
+            self._failed_attempts.pop(oldest_key, None)
+        self._failed_attempts.setdefault(client_ip, []).append(now)
+        self._global_failed.append(now)
         return False, "Hatalı PIN."
 
     def issue_cookie_token(self) -> str:
@@ -430,9 +451,16 @@ class RemoteAuthService:
             "X-Real-IP",
             "Forwarded",
             "X-Forwarded-Host",
+            "X-Forwarded-Proto",
+            "X-Forwarded-Port",
+            "X-Forwarded-Server",
+            "Via",
+            "CDN-Loop",
+            "True-Client-IP",
             "CF-Connecting-IP",
             "CF-Ray",
             "Tailscale-User-Login",
+            "Tailscale-Funnel-Request",
         ):
             if headers.get(h):
                 return False
@@ -658,7 +686,7 @@ def render_pin_login_html(error_msg: str = "") -> str:
       try {{
         const r = await fetch("/api/remote/login", {{
           method: "POST",
-          headers: {{ "Content-Type": "application/json" }},
+          headers: {{ "Content-Type": "application/json", "X-Relay-Client": "1" }},
           body: JSON.stringify({{ pin: inp.value }}),
         }});
         const d = await r.json().catch(() => ({{}}));

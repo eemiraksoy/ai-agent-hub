@@ -1,11 +1,32 @@
 import { escapeHtml } from "./state.js";
 
 const UNSAFE_EXPR_RE =
-  /\b(window|document|globalThis|self|top|parent|frames|Function|eval|fetch|XMLHttpRequest|WebSocket|localStorage|sessionStorage|cookie|constructor|__proto__|prototype|import|require|process)\b/;
+  /\b(window|document|globalThis|self|top|parent|frames|Function|eval|fetch|XMLHttpRequest|WebSocket|localStorage|sessionStorage|cookie|constructor|__proto__|prototype|import|require|process|Reflect|Proxy|getPrototypeOf|defineProperty|setPrototypeOf|this)\b/;
+
+/**
+ * Prevents computed bracket property-access sandbox escapes such as
+ * `""["con"+"structor"]` or `obj[keyExpr]` while allowing normal array literals
+ * (`[["a","b"]]`) and simple numeric/index lookups (`t[0]`, `mixdone[i]`).
+ */
+export function isSafeDilExpr(expr) {
+  const clean = String(expr || "").trim();
+  if (!clean || clean.length > 4000 || UNSAFE_EXPR_RE.test(clean)) return false;
+  // Block any bracket property access after an expression/identifier/closing token
+  // unless the index inside `[...]` is strictly a plain integer or single short identifier.
+  const bracketAccessRe = /([\w$)\]"'`])\s*\[([^\[\]]*)\]/g;
+  let m;
+  while ((m = bracketAccessRe.exec(clean)) !== null) {
+    const inner = m[2].trim();
+    if (!/^(?:\d+|[a-zA-Z_$][\w$]{0,18})$/.test(inner)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function evalSafeDilExpr(expr, scope = {}) {
   const clean = String(expr || "").trim();
-  if (!clean || UNSAFE_EXPR_RE.test(clean)) return undefined;
+  if (!isSafeDilExpr(clean)) return undefined;
   try {
     const safeScope = {
       ...scope,
@@ -458,11 +479,43 @@ export function renderDilWidgetBlock(rawBlock, scope, helpers) {
   s = s.replace(/<(?:badge|tag|pill)\b[^>]*>/gi, '<span class="dil-badge">');
   s = s.replace(/<\/(?:badge|tag|pill)>/gi, "</span>");
 
-  // Strip any remaining unknown custom tags safely while keeping inner text
+  // Strictly sanitize ALL remaining HTML tags & attributes (never pass raw untrusted attributes!)
   const ALLOWED_TAGS = new Set(["div", "span", "label", "input", "hr", "table", "tr", "td", "th", "strong", "em", "code", "br", "a"]);
-  s = s.replace(/<(\/?)([a-zA-Z][\w-]*)\b[^>]*>/g, (full, slash, tag) => {
-    if (ALLOWED_TAGS.has(tag.toLowerCase())) return full;
-    return "";
+  const VOID_TAGS = new Set(["input", "hr", "br"]);
+  s = s.replace(/<(\/?)([a-zA-Z][\w-]*)\b([^>]*)>/g, (_full, slash, rawTag, attrStr) => {
+    const tag = rawTag.toLowerCase();
+    if (!ALLOWED_TAGS.has(tag)) return "";
+    if (slash === "/") return VOID_TAGS.has(tag) ? "" : `</${tag}>`;
+
+    const attrs = _parseAttrs(attrStr);
+    const outAttrs = [];
+    if (attrs.class) {
+      const safeCls = String(attrs.class).replace(/[^a-zA-Z0-9_\- ]/g, "").trim();
+      if (safeCls) outAttrs.push(`class="${safeCls}"`);
+    }
+    if (tag === "div" && attrs.style) {
+      // Only allow safe width/height/background CSS properties generated for bar charts
+      const safeParts = String(attrs.style)
+        .split(";")
+        .map((p) => p.trim())
+        .filter((p) => /^(?:width|height|background)\s*:\s*[#a-zA-Z0-9.,()% \-_]+$/i.test(p) && !/url\s*\(|expression\s*\(|javascript:/i.test(p));
+      if (safeParts.length) outAttrs.push(`style="${safeParts.join(";")}"`);
+    }
+    if (tag === "input") {
+      if (attrs.type !== "checkbox") return "";
+      outAttrs.push('type="checkbox"');
+      if ("checked" in attrs && attrs.checked !== "false") outAttrs.push("checked");
+    }
+    if (tag === "a") {
+      const href = String(attrs.href || "").trim();
+      if (/^https?:\/\//i.test(href)) {
+        outAttrs.push(`href="${escapeHtml(href)}"`);
+        outAttrs.push('target="_blank"');
+        outAttrs.push('rel="noopener noreferrer"');
+      }
+    }
+    const attrOut = outAttrs.length ? " " + outAttrs.join(" ") : "";
+    return VOID_TAGS.has(tag) ? `<${tag}${attrOut} />` : `<${tag}${attrOut}>`;
   });
 
   // Format inline markdown (**bold**, *italic*) safely on text nodes only

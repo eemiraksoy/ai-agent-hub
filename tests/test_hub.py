@@ -1145,6 +1145,86 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                     else:
                         _os.environ["RELAY_ROLE"] = old_role
 
+                # v1.7.2: Security hardening + speed/pagination regression tests
+                # 1) Drive-by CSRF & CSWSH protection
+                r_csrf_origin = await client.post(
+                    "/api/threads",
+                    json={"title": "Evil"},
+                    headers={"Origin": "https://evil.example"},
+                )
+                self.assertEqual(r_csrf_origin.status, 403)
+
+                r_csrf_site = await client.post(
+                    "/api/threads",
+                    json={"title": "Evil2"},
+                    headers={"Sec-Fetch-Site": "cross-site"},
+                )
+                self.assertEqual(r_csrf_site.status, 403)
+
+                r_csrf_text = await client.post(
+                    "/api/threads",
+                    data='{"title":"NoCors"}',
+                    headers={"Content-Type": "text/plain", "Sec-Fetch-Site": "same-origin"},
+                )
+                self.assertEqual(r_csrf_text.status, 403)
+
+                r_cswsh = await client.get("/ws", headers={"Origin": "https://evil.example"})
+                self.assertEqual(r_cswsh.status, 403)
+
+                # 2) Tailscale Funnel header MUST NOT bypass PIN even if Host=localhost
+                funnel_hdr = {"Tailscale-Funnel-Request": "?1"}
+                r_funnel_unauth = await client.get("/api/threads", headers=funnel_hdr)
+                self.assertEqual(r_funnel_unauth.status, 401)
+
+                # 3) Remote authenticated device CANNOT call host-only RCE/management routes (403)
+                r_ok_again = await client.post("/api/remote/login", json={"pin": "4829"}, headers=rem_hdr)
+                self.assertEqual(r_ok_again.status, 200)
+                for path, payload in (
+                    ("/api/fs/open", {"path": "C:\\Windows\\notepad.exe", "action": "open"}),
+                    ("/api/providers/settings", {"provider": "gemini", "custom_path": "calc.exe"}),
+                    ("/api/update/config", {"repo": "evil/repo"}),
+                    ("/api/update/apply", {}),
+                    ("/api/bridge/rotate-token", {}),
+                ):
+                    r_locked = await client.post(path, json=payload, headers=rem_hdr)
+                    self.assertEqual(r_locked.status, 403, f"Expected 403 for remote {path}, got {r_locked.status}")
+
+                # 4) Global PIN brute-force lockout defeats spoofed CF-Connecting-IP headers
+                for i_bf in range(12):
+                    r_bf = await client.post(
+                        "/api/remote/login",
+                        json={"pin": "9999"},
+                        headers={"CF-Connecting-IP": f"203.0.113.{i_bf + 1}"},
+                    )
+                    self.assertEqual(r_bf.status, 401)
+                r_bf_locked = await client.post(
+                    "/api/remote/login",
+                    json={"pin": "4829"},
+                    headers={"CF-Connecting-IP": "203.0.113.200"},
+                )
+                self.assertEqual(r_bf_locked.status, 401)
+                self.assertIn("Çok fazla hatalı deneme", (await r_bf_locked.json()).get("error", ""))
+
+                # 5) Upload path-traversal rejection + non-raster Stored XSS attachment headers
+                self.assertIsNone(hub.attachment_service.get_attachment("../ai_hub.sqlite"))
+                html_meta = hub.attachment_service.save_upload("evil.html", b"<script>alert(1)</script>")
+                r_html = await client.get(f"/api/uploads/{html_meta['id']}/file")
+                self.assertEqual(r_html.status, 200)
+                self.assertIn("attachment", r_html.headers.get("Content-Disposition", "").lower())
+                self.assertEqual(r_html.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(r_html.headers.get("Content-Security-Policy"), "sandbox")
+
+                # 6) Server-side thread pagination (?limit=2) & LRU Diff cache cap (<=5)
+                r_page = await client.get(f"/api/threads/{tid}?limit=2")
+                self.assertEqual(r_page.status, 200)
+                page_data = await r_page.json()
+                self.assertEqual(len(page_data["messages"]), 2)
+                self.assertTrue(page_data["has_more_messages"])
+
+                for k_lru in range(7):
+                    hub.diff_service.capture_baseline(f"lru-thread-{k_lru}", str(db.db_path.parent), force=True)
+                self.assertLessEqual(len(hub.diff_service._baselines), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

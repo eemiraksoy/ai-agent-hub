@@ -1,5 +1,6 @@
 import {
   extractDilBodyDeclarations,
+  isSafeDilExpr,
   renderDilWidgetBlock,
 } from "./dil_renderer.js";
 import { escapeHtml, state } from "./state.js";
@@ -99,7 +100,7 @@ export const SVG_ATTR_MAP = {
 
 export function _evalSafeSvgExpr(expr, scope) {
   const clean = String(expr || "").trim();
-  if (!clean || /\b(window|document|globalThis|Function|eval|fetch|XMLHttpRequest|constructor|__proto__|prototype|import)\b/.test(clean)) {
+  if (!isSafeDilExpr(clean)) {
     return "";
   }
   try {
@@ -151,12 +152,14 @@ export function _expandSvgSvelteEach(svgMarkup) {
 
 export function sanitizeAndNormalizeSvg(rawSvg) {
   let svg = _expandSvgSvelteEach(String(rawSvg || ""));
-  // Strip any unsafe tags or handlers
+  // Strip any unsafe tags, animations, external embeds, or event handlers
   svg = svg
     .replace(/<script[\s\S]*?<\/script>/gi, "")
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
+    .replace(/<iframe[\s\S]*?(?:<\/iframe>|\/?>)/gi, "")
+    .replace(/<(?:object|embed|animate|animateTransform|animateMotion|set|use)\b[\s\S]*?(?:<\/(?:object|embed|animate|animateTransform|animateMotion|set|use)>|\/>)/gi, "")
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\b(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|data|vbscript):[^"]*"|'\s*(?:javascript|data|vbscript):[^']*')/gi, "")
     .replace(/javascript\s*:/gi, "");
   // Convert JSX camelCase SVG attributes to standard kebab-case
   for (const [jsxKey, svgKey] of Object.entries(SVG_ATTR_MAP)) {
@@ -523,7 +526,7 @@ export function renderMermaidDiagrams() {
     window.mermaid.initialize({
       startOnLoad: false,
       theme: isLight ? "default" : "dark",
-      securityLevel: "loose",
+      securityLevel: "strict",
     });
     window.mermaid.run({ nodes: Array.from(nodes) }).catch(() => {});
   } catch {

@@ -2,8 +2,9 @@ import { state } from "./state.js";
 
 export async function apiFetch(url, options = {}) {
   const opts = { ...options };
+  opts.headers = { "X-Relay-Client": "1", ...(opts.headers || {}) };
   if (opts.body && typeof opts.body === "object") {
-    opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    opts.headers = { "Content-Type": "application/json", ...opts.headers };
     opts.body = JSON.stringify(opts.body);
   }
   const res = await fetch(url, opts);

@@ -8,6 +8,7 @@ from urllib.parse import unquote
 
 from aiohttp import web
 
+from server.services.remote_service import RemoteAuthService
 from server.types import VALID_PROVIDERS
 
 if TYPE_CHECKING:
@@ -73,6 +74,11 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
 
     async def api_fs_open(request: web.Request) -> web.Response:
         """Yerel dosya/klasör linkine tıklandığında Windows Gezgini'nde doğru klasörü açar ve dosyayı seçer."""
+        if not RemoteAuthService.is_direct_local_request(request):
+            return web.json_response(
+                {"error": "Yerel dosya/program açma işlemi yalnızca ana bilgisayardan yapılabilir."},
+                status=403,
+            )
         import html as _html
         import re as _re
         import subprocess

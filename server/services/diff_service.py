@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 import difflib
 import os
 import shutil
@@ -50,6 +51,7 @@ BINARY_EXTENSIONS = {
 
 MAX_FILE_BYTES = 384 * 1024  # 384 KB per file for fast snapshot
 MAX_TRACKED_FILES = 1200
+MAX_CACHED_BASELINES = 5
 
 
 class WorkspaceDiffService:
@@ -60,7 +62,7 @@ class WorkspaceDiffService:
     """
 
     def __init__(self) -> None:
-        self._baselines: dict[str, dict[str, str]] = {}
+        self._baselines: OrderedDict[str, dict[str, str]] = OrderedDict()
 
     def capture_baseline(self, thread_id: str, project_path: str | None, force: bool = False) -> None:
         if not project_path:
@@ -69,8 +71,15 @@ class WorkspaceDiffService:
         if not root.is_dir():
             return
         if thread_id in self._baselines and not force:
+            self._baselines.move_to_end(thread_id)
             return
         self._baselines[thread_id] = self._read_workspace_snapshot(root)
+        self._baselines.move_to_end(thread_id)
+        while len(self._baselines) > MAX_CACHED_BASELINES:
+            self._baselines.popitem(last=False)
+
+    def drop_baseline(self, thread_id: str) -> None:
+        self._baselines.pop(thread_id, None)
 
     def reset_baseline(self, thread_id: str, project_path: str | None) -> None:
         self.capture_baseline(thread_id, project_path, force=True)

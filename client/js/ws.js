@@ -30,6 +30,31 @@ import { getProviderMeta, markThreadUnread, state } from "./state.js";
 // ------------------------------------------------------------------
 // WebSocket Real-time Connection
 // ------------------------------------------------------------------
+let _wsHasConnectedOnce = false;
+let _wsNeedsResync = false;
+
+async function _resyncActiveThreadAfterWake() {
+  const tid = state.activeThread?.id;
+  if (!tid) return;
+  try {
+    const data = await apiFetch(`/api/threads/${tid}`);
+    if (state.activeThread?.id !== tid) return;
+    if (data.thread) {
+      state.activeThread = data.thread;
+      upsertThreadInList(data.thread);
+    }
+    if (Array.isArray(data.messages)) {
+      state.messages = data.messages;
+    }
+    if (data.is_running) state.activeThreadIds.add(tid);
+    else state.activeThreadIds.delete(tid);
+    renderMessages(false);
+    renderTopbar();
+    renderSidebarList();
+    updateRunningUi();
+  } catch (_e) {}
+}
+
 export function connectWebSocket() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${location.host}/ws`);
@@ -45,15 +70,34 @@ export function connectWebSocket() {
   };
 
   ws.onclose = () => {
+    if (_wsHasConnectedOnce) _wsNeedsResync = true;
     setTimeout(connectWebSocket, 2000);
   };
 }
 
+// Re-sync active thread when mobile/PWA wakes up from lock screen or background tab
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.activeThread) {
+      if (_wsNeedsResync || state.activeThreadIds.has(state.activeThread.id)) {
+        _wsNeedsResync = false;
+        _resyncActiveThreadAfterWake();
+      }
+    }
+  });
+}
+
 export function handleWsEvent(ev) {
   if (ev.type === "connected") {
+    const wasReconnecting = _wsHasConnectedOnce && _wsNeedsResync;
+    _wsHasConnectedOnce = true;
+    _wsNeedsResync = false;
     state.activeThreadIds = new Set(ev.active_thread_ids || []);
     if (ev.bridge) updatePcBridgeUi(ev.bridge);
     updateRunningUi();
+    if (wasReconnecting && state.activeThread) {
+      _resyncActiveThreadAfterWake();
+    }
     return;
   }
 

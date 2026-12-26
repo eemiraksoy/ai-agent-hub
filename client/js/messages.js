@@ -193,6 +193,14 @@ export function renderMessages(scrollToBottom = false) {
   const isThreadRunning =
     state.activeThread && state.activeThreadIds.has(state.activeThread.id);
   const lastId = state.messages[state.messages.length - 1]?.id;
+  // Find index of the last user message so Multi-Send shows streaming state on ALL concurrent assistant replies
+  let lastUserIdx = -1;
+  for (let idx = state.messages.length - 1; idx >= 0; idx--) {
+    if (state.messages[idx].role === "user") {
+      lastUserIdx = idx;
+      break;
+    }
+  }
 
   const limit = Math.max(15, state.visibleMessageCount || 15);
   const startIdx = Math.max(0, state.messages.length - limit);
@@ -202,7 +210,9 @@ export function renderMessages(scrollToBottom = false) {
     .map((msg, localIdx) => {
       const globalIdx = startIdx + localIdx;
       const isStreamingThis =
-        isThreadRunning && msg.id === lastId && msg.role === "assistant";
+        isThreadRunning &&
+        msg.role === "assistant" &&
+        (msg.id === lastId || (lastUserIdx >= 0 && globalIdx > lastUserIdx));
       const multiGroup =
         !isStreamingThis && !isThreadRunning
           ? findMultiReplyGroupEndingAt(state.messages, globalIdx)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -468,19 +469,30 @@ class HubDatabase:
     # ------------------------------------------------------------------
     # Threads
     # ------------------------------------------------------------------
-    def _row_to_thread(self, conn: sqlite3.Connection, row: sqlite3.Row) -> Thread:
+    def _row_to_thread(
+        self,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        *,
+        precomputed_stats: dict[str, tuple[int, list[str]]] | None = None,
+    ) -> Thread:
         tid = row["id"]
-        p_rows = conn.execute(
-            """
-            SELECT DISTINCT provider FROM messages
-            WHERE thread_id = ? AND provider IS NOT NULL
-            ORDER BY seq ASC
-            """,
-            (tid,),
-        ).fetchall()
-        cnt_row = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ?", (tid,)
-        ).fetchone()
+        if precomputed_stats is not None:
+            cnt, provs = precomputed_stats.get(tid, (0, []))
+        else:
+            p_rows = conn.execute(
+                """
+                SELECT DISTINCT provider FROM messages
+                WHERE thread_id = ? AND provider IS NOT NULL
+                ORDER BY seq ASC
+                """,
+                (tid,),
+            ).fetchall()
+            cnt_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ?", (tid,)
+            ).fetchone()
+            cnt = int(cnt_row["cnt"]) if cnt_row else 0
+            provs = [r["provider"] for r in p_rows if r["provider"]]
         proj_path = row["project_path"]
         proj_name = row["project_name"] if "project_name" in row.keys() else None
         if not proj_name and proj_path and "\\documents\\codex\\" not in proj_path.lower().replace("/", "\\"):
@@ -503,8 +515,8 @@ class HubDatabase:
             source_external_id=row["source_external_id"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
-            providers_used=[r["provider"] for r in p_rows if r["provider"]],
-            message_count=int(cnt_row["cnt"]) if cnt_row else 0,
+            providers_used=provs,
+            message_count=cnt,
         )
 
     def create_thread(
@@ -575,21 +587,59 @@ class HubDatabase:
     def list_threads(self, search: str | None = None) -> list[Thread]:
         with self._connect() as conn:
             if search and search.strip():
-                q = f"%{search.strip()}%"
-                rows = conn.execute(
-                    """
-                    SELECT DISTINCT t.* FROM threads t
-                    LEFT JOIN messages m ON m.thread_id = t.id
-                    WHERE t.title LIKE ? OR m.content LIKE ?
-                    ORDER BY t.updated_at DESC
-                    """,
-                    (q, q),
-                ).fetchall()
+                raw_q = search.strip()
+                like_q = f"%{raw_q}%"
+                rows = None
+                # Prefer indexed FTS5 search over full-table LIKE scan
+                tokens = [t for t in re.findall(r"[\wçğıöşüÇĞİÖŞÜ]+", raw_q) if len(t) >= 2]
+                if tokens:
+                    fts_expr = " AND ".join(f'"{t}"*' for t in tokens[:6])
+                    try:
+                        rows = conn.execute(
+                            """
+                            SELECT t.* FROM threads t
+                            WHERE t.title LIKE ?
+                               OR t.project_name LIKE ?
+                               OR t.id IN (
+                                   SELECT DISTINCT thread_id FROM messages_fts
+                                   WHERE messages_fts MATCH ?
+                               )
+                            ORDER BY t.updated_at DESC
+                            """,
+                            (like_q, like_q, fts_expr),
+                        ).fetchall()
+                    except Exception:
+                        rows = None
+                if rows is None:
+                    rows = conn.execute(
+                        """
+                        SELECT DISTINCT t.* FROM threads t
+                        LEFT JOIN messages m ON m.thread_id = t.id
+                        WHERE t.title LIKE ? OR t.project_name LIKE ? OR m.content LIKE ?
+                        ORDER BY t.updated_at DESC
+                        """,
+                        (like_q, like_q, like_q),
+                    ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT * FROM threads ORDER BY updated_at DESC"
                 ).fetchall()
-            return [self._row_to_thread(conn, r) for r in rows]
+
+            # Single aggregated stats query eliminates 2N+1 per-thread SQL queries
+            stats_rows = conn.execute(
+                """
+                SELECT thread_id, COUNT(*) AS cnt, GROUP_CONCAT(DISTINCT provider) AS provs
+                FROM messages
+                GROUP BY thread_id
+                """
+            ).fetchall()
+            precomputed: dict[str, tuple[int, list[str]]] = {}
+            for sr in stats_rows:
+                raw_provs = sr["provs"] or ""
+                provs = [p for p in raw_provs.split(",") if p]
+                precomputed[sr["thread_id"]] = (int(sr["cnt"] or 0), provs)
+
+            return [self._row_to_thread(conn, r, precomputed_stats=precomputed) for r in rows]
 
     def update_thread(self, thread_id: str, **fields: Any) -> Thread | None:
         allowed = {

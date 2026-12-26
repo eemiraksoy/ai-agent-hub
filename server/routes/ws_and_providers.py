@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import WSMsgType, web
 
+from server.services.remote_service import RemoteAuthService
 from server.types import VALID_PROVIDERS
 
 if TYPE_CHECKING:
@@ -51,6 +52,11 @@ def register_ws_and_provider_routes(app: web.Application, hub: OrchestratorHub) 
         return web.json_response(data)
 
     async def api_providers_settings(request: web.Request) -> web.Response:
+        if not RemoteAuthService.is_direct_local_request(request):
+            return web.json_response(
+                {"error": "CLI yol ayarları güvenlik gereği yalnızca ana bilgisayardan değiştirilebilir."},
+                status=403,
+            )
         body = await request.json()
         provider = body.get("provider")
         custom_path = str(body.get("custom_path") or "").strip()
@@ -76,6 +82,11 @@ def register_ws_and_provider_routes(app: web.Application, hub: OrchestratorHub) 
         )
 
     async def api_update_config(request: web.Request) -> web.Response:
+        if not RemoteAuthService.is_direct_local_request(request):
+            return web.json_response(
+                {"error": "Güncelleme kaynağı yalnızca ana bilgisayardan değiştirilebilir."},
+                status=403,
+            )
         body = await request.json()
         if "repo" in body:
             hub.db.set_setting("update_repo", str(body.get("repo") or "").strip())
@@ -95,7 +106,12 @@ def register_ws_and_provider_routes(app: web.Application, hub: OrchestratorHub) 
         )
         return web.json_response(res)
 
-    async def api_update_apply(_request: web.Request) -> web.Response:
+    async def api_update_apply(request: web.Request) -> web.Response:
+        if not RemoteAuthService.is_direct_local_request(request):
+            return web.json_response(
+                {"error": "Uygulama güncellemesi yalnızca ana bilgisayardan tetiklenebilir."},
+                status=403,
+            )
         repo = hub.db.get_setting("update_repo")
         branch = hub.db.get_setting("update_branch")
         token = hub.db.get_setting("update_token")

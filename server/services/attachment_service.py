@@ -142,7 +142,15 @@ class AttachmentService:
         return meta
 
     def get_attachment(self, upload_id: str) -> dict[str, Any] | None:
-        item_dir = self.uploads_root / upload_id
+        uid = str(upload_id or "").strip()
+        if not uid or "/" in uid or "\\" in uid or ".." in uid or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", uid):
+            return None
+        root_resolved = self.uploads_root.resolve()
+        item_dir = (self.uploads_root / uid).resolve()
+        try:
+            item_dir.relative_to(root_resolved)
+        except ValueError:
+            return None
         meta_path = item_dir / "_meta.json"
         if not meta_path.is_file():
             return None

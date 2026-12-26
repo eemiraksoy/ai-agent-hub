@@ -1,6 +1,6 @@
 {
-  "version": "1.7.1",
+  "version": "1.7.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "ChatGPT DIL etkileşimli widget oluşturucu (kontrol listeleri, yatay çubuk grafikler, tablolar, kartlar, SVG diyagramları) ve ham web alıntı kodlarının (cite...) otomatik temizlenmesi"
+  "notes": "Güvenlik & Hız Paketi: Drive-by CSRF/CSWSH koruması, global PIN brute-force kilidi, Tailscale Funnel proxy sertleştirmesi, uzaktan yönetim uç noktası kilidi, upload XSS/path-traversal koruması, DIL/SVG/Mermaid XSS sertleştirmesi, tek sorgulu sol bar + FTS5 arama, LRU Diff bellek sınırı ve mobil uyku dönüşü WS eşitleme"
 }

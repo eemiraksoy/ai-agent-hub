@@ -493,7 +493,11 @@ export async function toggleVoiceInput() {
             const fd = new FormData();
             fd.append("audio", blob, "dictation.webm");
             fd.append("language", "tr");
-            const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
+            const res = await fetch("/api/voice/transcribe", {
+              method: "POST",
+              headers: { "X-Relay-Client": "1" },
+              body: fd,
+            });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || "Ses çözümlenemedi");
             appendDictatedText(data.text || "");

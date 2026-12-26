@@ -117,12 +117,15 @@ def register_remote_routes(app: web.Application, hub: OrchestratorHub) -> None:
                 )
         body = await request.json()
         pin = str(body.get("pin") or "")
-        client_ip = str(
-            request.headers.get("CF-Connecting-IP")
-            or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            or request.remote
-            or "unknown"
-        )
+        peer = str(request.remote or "unknown")
+        if peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            client_ip = str(
+                request.headers.get("CF-Connecting-IP")
+                or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+                or peer
+            )
+        else:
+            client_ip = peer
         ok, err = hub.remote_auth.verify_pin(pin, client_ip=client_ip)
         if not ok:
             return web.json_response({"ok": False, "error": err or "Hatalı PIN."}, status=401)

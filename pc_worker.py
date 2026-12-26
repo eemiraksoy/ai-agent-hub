@@ -126,7 +126,7 @@ class RelayPCWorker:
                 )
                 return await asyncio.wait_for(fut, timeout=300.0)
             except Exception:
-                return "deny"
+                return "decline"
             finally:
                 self._pending_approvals.pop(req_id, None)
 
@@ -218,7 +218,7 @@ class RelayPCWorker:
                                     req_id = str(payload.get("req_id") or "")
                                     fut = self._pending_approvals.get(req_id)
                                     if fut and not fut.done():
-                                        fut.set_result(str(payload.get("decision") or "deny"))
+                                        fut.set_result(str(payload.get("decision") or "decline"))
                                 elif mtype == "fs_list":
                                     req_id = str(payload.get("req_id") or "")
                                     data = await asyncio.to_thread(

@@ -67,7 +67,15 @@ def register_upload_routes(app: web.Application, hub: OrchestratorHub) -> None:
         meta = hub.attachment_service.get_attachment(uid)
         if not meta or not Path(meta["path"]).is_file():
             return web.json_response({"error": "Dosya bulunamadı."}, status=404)
-        return web.FileResponse(Path(meta["path"]))
+        file_path = Path(meta["path"])
+        mime = str(meta.get("mime") or "").lower()
+        safe_inline_mimes = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
+        headers: dict[str, str] = {"X-Content-Type-Options": "nosniff"}
+        if mime not in safe_inline_mimes:
+            safe_name = str(meta.get("name") or file_path.name).replace('"', "").replace("\r", "").replace("\n", "")
+            headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+            headers["Content-Security-Policy"] = "sandbox"
+        return web.FileResponse(file_path, headers=headers)
 
     app.router.add_get("/api/plugins/status", api_plugins_status)
     app.router.add_post("/api/uploads", api_upload_files)

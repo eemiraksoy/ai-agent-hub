@@ -164,12 +164,12 @@ class PCBridgeService:
         if msg_type == "approval_request":
             req_id = str(payload.get("req_id") or "")
             approval_cb = entry.get("approval_callback")
-            decision = "deny"
+            decision = "decline"
             if approval_cb:
                 try:
                     decision = await approval_cb(payload.get("request") or {})
                 except Exception:
-                    decision = "deny"
+                    decision = "decline"
             if self._worker_ws and not self._worker_ws.closed:
                 await self._worker_ws.send_str(
                     json.dumps(

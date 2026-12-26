@@ -164,6 +164,7 @@ export async function uploadSelectedFiles(fileList) {
       fd.append("file", file, file.name);
       const res = await fetch(`/api/uploads?converter=${encodeURIComponent(activePluginAtStart)}`, {
         method: "POST",
+        headers: { "X-Relay-Client": "1" },
         body: fd,
       });
       const data = await res.json();
@@ -246,7 +247,7 @@ export async function runCompact(focusNote = "", useAi = true) {
       method: "POST",
       body: {
         use_ai: useAi,
-        provider: state.selectedProvider === "gemini" ? "gemini" : "gemini",
+        provider: state.selectedProvider || "gemini",
         focus_note: focusNote || null,
       },
     });

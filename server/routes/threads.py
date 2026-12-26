@@ -142,7 +142,20 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         thread = hub.db.get_thread(tid)
         if not thread:
             return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
-        messages = [m.to_dict() for m in hub.db.list_messages(tid)]
+        all_msgs = [m.to_dict() for m in hub.db.list_messages(tid)]
+        total_messages = len(all_msgs)
+        raw_limit = request.query.get("limit", "").strip()
+        raw_before = request.query.get("before_seq", "").strip()
+        has_more = False
+        messages = all_msgs
+        if raw_before.isdigit():
+            bseq = int(raw_before)
+            messages = [m for m in messages if int(m.get("seq") or 0) < bseq]
+        if raw_limit.isdigit():
+            lim = max(1, min(500, int(raw_limit)))
+            if len(messages) > lim:
+                has_more = True
+                messages = messages[-lim:]
         run_info = hub.active_runs.get(tid)
         if run_info:
             if run_info.get("multi"):
@@ -171,6 +184,8 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
             {
                 "thread": thread.to_dict(),
                 "messages": messages,
+                "total_messages": total_messages,
+                "has_more_messages": has_more,
                 "is_running": tid in hub.active_runs,
             }
         )
@@ -210,6 +225,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
     async def api_delete_thread(request: web.Request) -> web.Response:
         tid = request.match_info["id"]
         hub.cancel_thread_run(tid)
+        hub.diff_service.drop_baseline(tid)
         deleted = hub.db.delete_thread(tid)
         return web.json_response({"deleted": deleted})
 

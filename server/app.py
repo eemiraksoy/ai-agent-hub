@@ -4,6 +4,7 @@ import asyncio
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from aiohttp import web
 
@@ -30,6 +31,57 @@ _PUBLIC_REMOTE_PATHS = {
     "/icon-512.png",
     "/manifest.json",
 }
+
+
+@web.middleware
+async def csrf_origin_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    """
+    Blocks cross-site request forgery (Drive-by CSRF via text/plain no-cors POST)
+    and Cross-Site WebSocket Hijacking (CSWSH) on both localhost and remote HTTPS.
+    """
+    path = request.path
+    if path == "/ws/pc-bridge":
+        return await handler(request)
+
+    origin = str(request.headers.get("Origin") or "").strip()
+    sec_fetch_site = str(request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    req_host = str(request.headers.get("Host") or request.host or "").strip().lower()
+
+    if origin and origin.lower() != "null":
+        try:
+            origin_host = (urlparse(origin).netloc or "").strip().lower()
+        except Exception:
+            origin_host = ""
+        if origin_host and req_host and origin_host != req_host:
+            return web.json_response(
+                {"error": "Cross-origin istek güvenlik gereği engellendi."},
+                status=403,
+            )
+    elif origin.lower() == "null":
+        return web.json_response(
+            {"error": "Geçersiz Origin başlığı engellendi."},
+            status=403,
+        )
+
+    is_state_changing = request.method in ("POST", "PUT", "PATCH", "DELETE")
+    if path == "/ws" or is_state_changing:
+        if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+            return web.json_response(
+                {"error": "Cross-site istek güvenlik gereği engellendi."},
+                status=403,
+            )
+
+    if is_state_changing and path.startswith("/api/") and (origin or sec_fetch_site):
+        has_client_hdr = request.headers.get("X-Relay-Client") == "1"
+        ctype = (request.content_type or "").lower()
+        is_allowed_ctype = ctype == "application/json" or ctype.startswith("multipart/form-data")
+        if not has_client_hdr and not is_allowed_ctype:
+            return web.json_response(
+                {"error": "Geçersiz istek başlığı (CSRF koruması)."},
+                status=403,
+            )
+
+    return await handler(request)
 
 
 @web.middleware
@@ -80,7 +132,7 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     hub = OrchestratorHub(db=db)
     app = web.Application(
         client_max_size=128 * 1024 * 1024,
-        middlewares=[remote_auth_middleware, no_cache_middleware],
+        middlewares=[csrf_origin_middleware, remote_auth_middleware, no_cache_middleware],
     )
     app[HUB_KEY] = hub
 
