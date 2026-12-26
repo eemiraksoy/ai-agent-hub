@@ -323,3 +323,36 @@
     padding-top: max(12px, env(safe-area-inset-top));
   }
 }
+
+/* Desktop PWA Window Controls Overlay ("Hide title bar" mode in Chrome / Edge):
+   Reserve exact space on top-right for OS window buttons (min/max/close/menu)
+   and allow dragging the window from empty topbar / sidebar-header areas! */
+@media (display-mode: window-controls-overlay) {
+  .sidebar-header {
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+  .sidebar-header button {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+  .topbar {
+    -webkit-app-region: drag;
+    app-region: drag;
+    min-height: max(48px, env(titlebar-area-height, 48px));
+    padding-right: max(
+      18px,
+      calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px)
+    ) !important;
+  }
+  .topbar button,
+  .topbar a,
+  .topbar input,
+  .topbar select,
+  .topbar .active-thread-title,
+  .topbar .topbar-popover-wrap,
+  .topbar .pc-bridge-pill {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+}
