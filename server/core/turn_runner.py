@@ -381,7 +381,10 @@ class TurnRunnerMixin:
                     + effective_prompt
                 )
 
-            use_pc_bridge = self.bridge_service.is_cloud_mode() and thread.mode == "agent"
+            local_cli_missing = self.bridge_service.is_cloud_mode() and (adapter.resolve_binary() is None)
+            use_pc_bridge = self.bridge_service.is_cloud_mode() and (
+                thread.mode == "agent" or local_cli_missing
+            )
             if use_pc_bridge:
                 result = await self.bridge_service.execute_remote_turn(
                     run_id=run_id,
