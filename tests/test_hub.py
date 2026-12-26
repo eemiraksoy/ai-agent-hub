@@ -933,6 +933,13 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 r_after_rot = await client.get("/api/threads", headers=rem_hdr)
                 self.assertEqual(r_after_rot.status, 401)
 
+                # v1.6.2: Cloudflare Tunnel headers (CF-Connecting-IP / CF-Ray) MUST require PIN
+                cf_hdr = {"CF-Connecting-IP": "198.51.100.77", "CF-Ray": "abc123-IST", "X-Forwarded-Proto": "https"}
+                r_cf_unauth = await client.get("/api/threads", headers=cf_hdr)
+                self.assertEqual(r_cf_unauth.status, 401)
+                r_cf_start = await client.post("/api/remote/tunnel/start", headers=cf_hdr)
+                self.assertEqual(r_cf_start.status, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

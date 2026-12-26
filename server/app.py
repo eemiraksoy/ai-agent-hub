@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
@@ -106,8 +107,16 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
         # Take a daily online SQLite backup without blocking startup
         a[BACKUP_TASK_KEY] = asyncio.create_task(asyncio.to_thread(hub.db.backup_database_if_needed))
         a[SCHEDULER_KEY] = asyncio.create_task(hub.run_scheduler_loop())
+        if (
+            hub.db.get_setting("remote_tunnel_autostart", False)
+            and hub.remote_auth.is_enabled()
+            and hub.remote_auth.has_pin()
+        ):
+            port = int(os.environ.get("AI_HUB_PORT", "3090"))
+            asyncio.create_task(hub.tunnel_manager.start(port=port))
 
     async def _on_cleanup(a: web.Application) -> None:
+        await hub.tunnel_manager.stop()
         bt = a.get(BACKUP_TASK_KEY)
         if bt:
             try:

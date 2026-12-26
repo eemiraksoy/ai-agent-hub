@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import ipaddress
 import os
+import re
 import secrets
+import shutil
 import socket
 import time
+import urllib.request
+from pathlib import Path
 from typing import Any
 
 from server.db import HubDatabase
+from server.providers.base import hidden_subprocess_kwargs, kill_process_tree
 
 COOKIE_NAME = "relay_remote_auth"
 COOKIE_TTL_SECONDS = 30 * 24 * 3600  # 30 days
@@ -413,16 +419,181 @@ class RemoteAuthService:
     def is_direct_local_request(request: Any) -> bool:
         """
         True ONLY when the connection originates directly from the host PC (127.0.0.1 / ::1)
-        without any reverse-proxy forwarding headers (such as Tailscale Serve).
+        without any reverse-proxy / Cloudflare Tunnel / Tailscale forwarding headers.
         """
         remote = str(getattr(request, "remote", "") or "").strip()
         if remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
             return False
         headers = getattr(request, "headers", {}) or {}
-        for h in ("X-Forwarded-For", "X-Real-IP", "Forwarded", "Tailscale-User-Login"):
+        for h in (
+            "X-Forwarded-For",
+            "X-Real-IP",
+            "Forwarded",
+            "X-Forwarded-Host",
+            "CF-Connecting-IP",
+            "CF-Ray",
+            "Tailscale-User-Login",
+        ):
             if headers.get(h):
                 return False
+        host_hdr = str(headers.get("Host") or "").strip().lower()
+        if host_hdr:
+            host_only = host_hdr.split(":")[0] if not host_hdr.startswith("[") else host_hdr.split("]")[0] + "]"
+            if host_only not in ("127.0.0.1", "localhost", "[::1]"):
+                return False
         return True
+
+
+# ---------------------------------------------------------------------------
+# Cloudflare Quick Tunnel Manager (Zero phone app, real HTTPS!)
+# ---------------------------------------------------------------------------
+_TRYCF_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
+_CLOUDFLARED_WIN_URL = (
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+)
+
+
+class CloudflareTunnelManager:
+    def __init__(self, bin_dir: Path) -> None:
+        self.bin_dir = Path(bin_dir)
+        self._proc: asyncio.subprocess.Process | None = None
+        self._drain_task: asyncio.Task[Any] | None = None
+        self.url: str | None = None
+        self.starting: bool = False
+        self.error: str | None = None
+
+    def find_binary(self) -> Path | None:
+        in_path = shutil.which("cloudflared")
+        if in_path:
+            return Path(in_path)
+        local = self.bin_dir / ("cloudflared.exe" if os.name == "nt" else "cloudflared")
+        if local.is_file() and local.stat().st_size > 100_000:
+            return local
+        return None
+
+    def _download_binary_sync(self) -> Path:
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.bin_dir / "cloudflared.exe"
+        tmp = self.bin_dir / f".tmp_cf_{secrets.token_hex(4)}.exe"
+        req = urllib.request.Request(_CLOUDFLARED_WIN_URL, headers={"User-Agent": "Relay/1.6"})
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as out:
+            shutil.copyfileobj(resp, out)
+        tmp.replace(dest)
+        return dest
+
+    async def ensure_binary(self) -> Path:
+        found = self.find_binary()
+        if found:
+            return found
+        if os.name != "nt":
+            raise RuntimeError("cloudflared PATH içinde bulunamadı; lütfen cloudflared kurun.")
+        return await asyncio.to_thread(self._download_binary_sync)
+
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.returncode is None
+
+    def get_status(self) -> dict[str, Any]:
+        running = self.is_running()
+        if not running and not self.starting:
+            self.url = None
+        return {
+            "installed": self.find_binary() is not None,
+            "running": running,
+            "starting": self.starting,
+            "url": self.url if running else None,
+            "error": self.error,
+        }
+
+    async def start(self, port: int = 3090, timeout_sec: float = 20.0) -> dict[str, Any]:
+        if self.is_running() and self.url:
+            return self.get_status()
+        await self.stop()
+        self.starting = True
+        self.error = None
+        self.url = None
+        try:
+            binary = await self.ensure_binary()
+            proc = await asyncio.create_subprocess_exec(
+                str(binary),
+                "tunnel",
+                "--url",
+                f"http://127.0.0.1:{port}",
+                "--no-autoupdate",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                **hidden_subprocess_kwargs(),
+            )
+            self._proc = proc
+            found_event = asyncio.Event()
+            recent_lines: list[str] = []
+
+            async def _drain() -> None:
+                assert proc.stdout is not None
+                try:
+                    while True:
+                        raw = await proc.stdout.readline()
+                        if not raw:
+                            break
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if line:
+                            recent_lines.append(line)
+                            if len(recent_lines) > 40:
+                                recent_lines.pop(0)
+                            m = _TRYCF_URL_RE.search(line)
+                            if m and not self.url:
+                                self.url = m.group(0)
+                                found_event.set()
+                except Exception:
+                    pass
+                finally:
+                    found_event.set()
+
+            self._drain_task = asyncio.create_task(_drain())
+            try:
+                await asyncio.wait_for(found_event.wait(), timeout=timeout_sec)
+            except asyncio.TimeoutError:
+                self.error = "Cloudflare tünel adresi zaman aşımına uğradı. İnternet bağlantınızı kontrol edin."
+                await self.stop()
+                return self.get_status()
+
+            if not self.url or not self.is_running():
+                tail = " | ".join(recent_lines[-3:])[:220]
+                self.error = f"Tünel başlatılamadı. {tail}".strip()
+                await self.stop()
+                return self.get_status()
+            return self.get_status()
+        except Exception as exc:
+            self.error = str(exc)
+            await self.stop()
+            return self.get_status()
+        finally:
+            self.starting = False
+
+    async def stop(self) -> dict[str, Any]:
+        proc = self._proc
+        self._proc = None
+        self.url = None
+        if proc is not None and proc.returncode is None:
+            try:
+                kill_process_tree(proc.pid)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:
+                pass
+        dt = self._drain_task
+        self._drain_task = None
+        if dt is not None and not dt.done():
+            dt.cancel()
+            try:
+                await dt
+            except (asyncio.CancelledError, Exception):
+                pass
+        return self.get_status()
 
 
 def render_pin_login_html(error_msg: str = "") -> str:

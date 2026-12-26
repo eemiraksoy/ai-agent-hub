@@ -21,12 +21,20 @@ def register_remote_routes(app: web.Application, hub: OrchestratorHub) -> None:
     def _build_status(request: web.Request) -> dict[str, Any]:
         port = int(os.environ.get("AI_HUB_PORT", "3090"))
         net = get_network_urls(port=port)
-        all_urls = list(dict.fromkeys([*net["lan_urls"], *net["tailscale_urls"]]))
-        qr_svgs = {u: generate_qr_svg(u) for u in all_urls[:4]}
+        tunnel = hub.tunnel_manager.get_status()
+        all_urls: list[str] = []
+        if tunnel.get("url"):
+            all_urls.append(str(tunnel["url"]))
+        all_urls.extend(net["lan_urls"])
+        all_urls.extend(net["tailscale_urls"])
+        all_urls = list(dict.fromkeys(all_urls))
+        qr_svgs = {u: generate_qr_svg(u) for u in all_urls[:5]}
         return {
             "enabled": hub.remote_auth.is_enabled(),
             "has_pin": hub.remote_auth.has_pin(),
             "is_local": RemoteAuthService.is_direct_local_request(request),
+            "tunnel": tunnel,
+            "tunnel_autostart": bool(hub.db.get_setting("remote_tunnel_autostart", False)),
             "network": net,
             "qr_svgs": qr_svgs,
         }
@@ -57,7 +65,38 @@ def register_remote_routes(app: web.Application, hub: OrchestratorHub) -> None:
                     status=400,
                 )
             hub.remote_auth.set_enabled(want_on)
+            if not want_on and hub.tunnel_manager.is_running():
+                await hub.tunnel_manager.stop()
 
+        if "tunnel_autostart" in body:
+            hub.db.set_setting("remote_tunnel_autostart", bool(body["tunnel_autostart"]))
+
+        return web.json_response(_build_status(request))
+
+    async def api_tunnel_start(request: web.Request) -> web.Response:
+        if not RemoteAuthService.is_direct_local_request(request):
+            return web.json_response(
+                {"error": "HTTPS tüneli yalnızca ana bilgisayardan başlatılabilir."},
+                status=403,
+            )
+        if not hub.remote_auth.has_pin():
+            return web.json_response(
+                {"error": "İnternet tünelini açmadan önce güvenlik için en az 4 haneli bir PIN belirleyin."},
+                status=400,
+            )
+        if not hub.remote_auth.is_enabled():
+            hub.remote_auth.set_enabled(True)
+        port = int(os.environ.get("AI_HUB_PORT", "3090"))
+        await hub.tunnel_manager.start(port=port)
+        return web.json_response(_build_status(request))
+
+    async def api_tunnel_stop(request: web.Request) -> web.Response:
+        if not RemoteAuthService.is_direct_local_request(request):
+            return web.json_response(
+                {"error": "HTTPS tüneli yalnızca ana bilgisayardan durdurulabilir."},
+                status=403,
+            )
+        await hub.tunnel_manager.stop()
         return web.json_response(_build_status(request))
 
     async def api_remote_logout_all(request: web.Request) -> web.Response:
@@ -79,7 +118,8 @@ def register_remote_routes(app: web.Application, hub: OrchestratorHub) -> None:
         body = await request.json()
         pin = str(body.get("pin") or "")
         client_ip = str(
-            request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+            request.headers.get("CF-Connecting-IP")
+            or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
             or request.remote
             or "unknown"
         )
@@ -87,12 +127,18 @@ def register_remote_routes(app: web.Application, hub: OrchestratorHub) -> None:
         if not ok:
             return web.json_response({"ok": False, "error": err or "Hatalı PIN."}, status=401)
         token = hub.remote_auth.issue_cookie_token()
+        is_https = (
+            request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+            or '"https"' in request.headers.get("CF-Visitor", "").lower()
+            or request.scheme == "https"
+        )
         resp = web.json_response({"ok": True})
         resp.set_cookie(
             COOKIE_NAME,
             token,
             max_age=COOKIE_TTL_SECONDS,
             httponly=True,
+            secure=is_https,
             samesite="Lax",
             path="/",
         )
@@ -105,6 +151,8 @@ def register_remote_routes(app: web.Application, hub: OrchestratorHub) -> None:
 
     app.router.add_get("/api/remote/status", api_remote_status)
     app.router.add_post("/api/remote/config", api_remote_config)
+    app.router.add_post("/api/remote/tunnel/start", api_tunnel_start)
+    app.router.add_post("/api/remote/tunnel/stop", api_tunnel_stop)
     app.router.add_post("/api/remote/logout-all", api_remote_logout_all)
     app.router.add_post("/api/remote/login", api_remote_login)
     app.router.add_post("/api/remote/logout", api_remote_logout)

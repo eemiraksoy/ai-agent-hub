@@ -1,6 +1,6 @@
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Mobil & Tablet erişimi: PIN korumalı uzaktan erişim (PBKDF2 + imzalı HttpOnly çerez + brute-force koruması), Ayarlar'da canlı LAN/Tailscale QR kod ve tek tık aç/kapa, telefon & tablet uyumlu açılır sol menü ve dokunmatik arayüz"
+  "notes": "Tek tık Cloudflare HTTPS Tüneli: Telefona/tablete ekstra uygulama kurmadan her yerden (4G/5G/okul) gerçek HTTPS + PIN koruması + otomatik QR kod ile erişim"
 }
