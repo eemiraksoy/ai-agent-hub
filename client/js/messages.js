@@ -124,7 +124,7 @@ export function updateRunningUi() {
     sendBtn.classList.remove("hidden");
     sendBtn.classList.toggle("queue-mode", isRunning);
     if (isRunning) {
-      sendBtn.textContent = "+ Kuyruğa Ekle";
+      sendBtn.textContent = "+ Kuyruk";
       sendBtn.title = "AI çalışırken sıradaki mesajınızı kuyruğa ekleyin; mevcut yanıt bitince otomatik gönderilir";
     } else if (state.autopilotPlanning) {
       sendBtn.textContent = "⏳";
@@ -181,6 +181,9 @@ export function renderMessages(scrollToBottom = false) {
     if (cAgent) cAgent.onclick = () => startNewProjectFlow();
     if (pAp) pAp.onclick = () => document.getElementById("btnToggleAutopilot")?.click();
     if (pMu) pMu.onclick = () => document.getElementById("btnToggleMultiSend")?.click();
+    renderPinnedMessagesBar();
+    renderMessageQueueBar();
+    updateRunningUi();
     renderChatMinimap();
     return;
   }

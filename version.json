@@ -1,6 +1,6 @@
 {
-  "version": "1.5.10",
+  "version": "1.5.11",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Sol kenar çubuğu yenilemesi: sarı/renkli emojiler yerine ince monokrom SVG ikonlar, ana menüyle bütünleşik proje klasörleri ve ChatGPT tarzı sağda durum noktası"
+  "notes": "Composer tek satır sabit yükseklik (960px genişlik, + Kuyruk/Durdur alt satıra düşmez) ve başka sohbet çalışırken Yeni Sohbet/Agent açıldığında Durdur/Kuyruk durumunun sıfırlanması"
 }

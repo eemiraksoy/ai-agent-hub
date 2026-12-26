@@ -29,7 +29,7 @@ export function renderFeatureBars() {
   );
   if (sendBtn && !state.autopilotMode) {
     if (isRunning && !state.scheduleMode) {
-      sendBtn.textContent = "+ Kuyruğa Ekle";
+      sendBtn.textContent = "+ Kuyruk";
     } else if (state.scheduleMode) {
       const dtVal = document.getElementById("scheduleDateTimeInput")?.value || "";
       const hhmm = dtVal.includes("T") ? dtVal.split("T")[1].slice(0, 5) : "";

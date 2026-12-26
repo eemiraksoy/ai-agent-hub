@@ -30,6 +30,7 @@ export function startNewChatFlow() {
   saveCurrentThreadDraft();
   state.activeThread = null;
   state.messages = [];
+  state.autopilotPlan = null;
   state.selectedMode = "chat";
   state.selectedProjectName = null;
   state.selectedProjectPath = null;
@@ -40,6 +41,7 @@ export function startNewChatFlow() {
   renderTopbar();
   renderComposerState();
   renderMessages();
+  updateRunningUi();
   updateContextTokenCounter();
   document.getElementById("promptInput").focus();
 }

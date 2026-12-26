@@ -581,7 +581,7 @@
 
 .composer-inner {
   flex: 1 1 auto;
-  max-width: 820px;
+  max-width: 960px;
   width: 100%;
   margin: 0 auto;
   gap: 6px;
@@ -615,25 +615,27 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 4px 10px 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .composer-bar-left {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-wrap: nowrap;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
 .composer-bar-right {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-left: auto;
+  gap: 5px;
+  margin-left: 4px;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* Unified '+' Button & Upward Popover */
@@ -768,14 +770,27 @@
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-secondary);
-  padding: 4px 7px;
+  padding: 4px 6px;
   border-radius: 8px;
   font-size: 12px;
   font-family: inherit;
   cursor: pointer;
   outline: none;
-  max-width: 175px;
+  max-width: 152px;
+  min-width: 0;
+  flex-shrink: 1;
+  text-overflow: ellipsis;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+#effortSelect.composer-inline-select {
+  max-width: 118px;
+}
+
+.composer-send-btn,
+.composer-stop-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .composer-inline-select:hover,
@@ -910,11 +925,23 @@
     padding: 6px 10px 12px;
   }
   .composer-inline-select {
-    max-width: 132px;
+    max-width: 118px;
     font-size: 11.5px;
+  }
+  #effortSelect.composer-inline-select {
+    max-width: 96px;
   }
   .approval-trigger #approvalPolicyLabel {
     display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .composer-bottom-bar {
+    flex-wrap: wrap;
+  }
+  .composer-bar-left {
+    flex-wrap: wrap;
   }
 }
 
