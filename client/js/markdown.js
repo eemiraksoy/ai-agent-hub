@@ -1,3 +1,7 @@
+import {
+  extractDilBodyDeclarations,
+  renderDilWidgetBlock,
+} from "./dil_renderer.js";
 import { escapeHtml, state } from "./state.js";
 
 export function renderLatexExpr(expr, displayMode) {
@@ -294,8 +298,11 @@ export function renderMarkdown(raw) {
   };
 
   let text = String(raw).replace(/\r\n/g, "\n");
-  // Clean ChatGPT raw web-citation tags like <Cite refs={[...]}/>
-  text = text.replace(/<Cite\b[^>]*\/>/g, "");
+  // Clean ChatGPT raw web-citation markers (e.g. citeturn0search0 and <Cite refs={[...]}/>)
+  text = text
+    .replace(/\ue200[^\ue201]*\ue201/g, "")
+    .replace(/[\ue200-\ue20f]/g, "")
+    .replace(/<Cite\b[^>]*\/?>/gi, "");
 
   // 1. Protect fenced code blocks first (and Mermaid / SVG diagrams)
   text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
@@ -317,14 +324,38 @@ export function renderMarkdown(raw) {
     );
   });
 
-  // 1.5. Render ChatGPT inline <box>...<svg>...</svg></box> and standalone <svg>...</svg> diagrams
+  // 1.5. Render ChatGPT DIL interactive widgets (<box>, <card>, {@body}, checkboxes, bars, DIL tables) & inline <svg>
+  const dilScope = {};
+  if (text.includes("{@body")) {
+    text = extractDilBodyDeclarations(text, dilScope);
+  }
+  const dilHelpers = { renderInlineFormatting, sanitizeAndNormalizeSvg };
+  if (/<card\b/i.test(text)) {
+    text = replaceOuterTagBlocks(text, "card", (block) => {
+      const rendered = renderDilWidgetBlock(block, dilScope, dilHelpers);
+      return rendered ? `\n${hold(rendered)}\n` : null;
+    });
+  }
+  if (/<box\b/i.test(text)) {
+    text = replaceOuterTagBlocks(text, "box", (block) => {
+      const rendered = renderDilWidgetBlock(block, dilScope, dilHelpers);
+      return rendered ? `\n${hold(rendered)}\n` : null;
+    });
+  }
+  if (/<row\b/i.test(text)) {
+    text = replaceOuterTagBlocks(text, "row", (block) => {
+      const rendered = renderDilWidgetBlock(block, dilScope, dilHelpers);
+      return rendered ? `\n${hold(rendered)}\n` : null;
+    });
+  }
+  if (/<table-row\b/i.test(text) && /<table\b/i.test(text)) {
+    text = replaceOuterTagBlocks(text, "table", (block) => {
+      if (!/<table-row\b/i.test(block)) return null;
+      const rendered = renderDilWidgetBlock(block, dilScope, dilHelpers);
+      return rendered ? `\n${hold(rendered)}\n` : null;
+    });
+  }
   if (/<svg\b/i.test(text)) {
-    if (/<box\b/i.test(text)) {
-      text = replaceOuterTagBlocks(text, "box", (block) => {
-        const rendered = renderInlineSvgWidget(block);
-        return rendered ? `\n${hold(rendered)}\n` : null;
-      });
-    }
     text = text.replace(/<svg\b[\s\S]*?<\/svg>/gi, (m) => {
       const rendered = renderInlineSvgWidget(m);
       return rendered ? `\n${hold(rendered)}\n` : m;

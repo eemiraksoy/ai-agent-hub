@@ -1,6 +1,6 @@
 {
-  "version": "1.7.0",
+  "version": "1.7.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "7/24 Bulut + Windows PC Agent Köprüsü (Hibrit Mimari) + Geliştirilmiş Tam Ekran Kurulabilir Mobil Uygulama (iOS/Android PWA + Web Push + Tek Komut VPS Kurulum Kiti)"
+  "notes": "ChatGPT DIL etkileşimli widget oluşturucu (kontrol listeleri, yatay çubuk grafikler, tablolar, kartlar, SVG diyagramları) ve ham web alıntı kodlarının (cite...) otomatik temizlenmesi"
 }

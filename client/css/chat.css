@@ -1112,3 +1112,161 @@
   font-weight: 600;
   margin-right: 4px;
 }
+
+/* ==========================================================================
+   ChatGPT DIL Interactive Widgets (Checklists, Bar Charts, Cards, Tables)
+   ========================================================================== */
+.dil-widget-root {
+  margin: 10px 0;
+}
+
+.dil-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dil-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dil-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dil-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.dil-spacer {
+  flex: 1;
+}
+
+.dil-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
+}
+
+.dil-caption {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.dil-text {
+  font-size: 13.5px;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+
+.dil-text-sm {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.dil-text-bold {
+  font-weight: 600;
+}
+
+.dil-badge,
+.dil-control-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+}
+
+.dil-seg-group {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+}
+
+.dil-seg-opt {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--text-muted);
+}
+
+.dil-seg-opt.active {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.dil-bar-track {
+  width: 100%;
+  border-radius: 6px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.dil-bar-fill {
+  border-radius: 5px;
+  min-width: 2px;
+  transition: width 0.25s ease;
+}
+
+.dil-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.dil-checkbox:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.04));
+}
+
+.dil-checkbox input[type="checkbox"] {
+  margin-top: 3px;
+  width: 15px;
+  height: 15px;
+  accent-color: #0d9488;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.dil-checkbox-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.dil-checkbox input[type="checkbox"]:checked + .dil-checkbox-body {
+  opacity: 0.52;
+  text-decoration: line-through;
+}
+
+.dil-table tr:first-child td {
+  font-weight: 600;
+  background: var(--bg-primary);
+}
