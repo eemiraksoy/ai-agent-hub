@@ -9,10 +9,58 @@ from aiohttp import web
 from server.core.hub import OrchestratorHub
 from server.db import HubDatabase
 from server.routes import register_all_routes
+from server.services.remote_service import (
+    COOKIE_NAME,
+    RemoteAuthService,
+    render_pin_login_html,
+)
 
 HUB_KEY = web.AppKey("hub", OrchestratorHub)
 SCHEDULER_KEY = web.AppKey("scheduler_task", asyncio.Task)
 BACKUP_TASK_KEY = web.AppKey("backup_task", asyncio.Task)
+
+_PUBLIC_REMOTE_PATHS = {
+    "/api/remote/login",
+    "/icon.svg",
+    "/favicon.ico",
+    "/icon-192.png",
+    "/icon-512.png",
+    "/manifest.json",
+}
+
+
+@web.middleware
+async def remote_auth_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    # Direct host PC access (127.0.0.1 / ::1 without proxy headers) is always allowed seamlessly
+    if RemoteAuthService.is_direct_local_request(request):
+        return await handler(request)
+
+    path = request.path
+    if path in _PUBLIC_REMOTE_PATHS:
+        return await handler(request)
+
+    hub: OrchestratorHub = request.app[HUB_KEY]
+    if not hub.remote_auth.is_enabled() or not hub.remote_auth.has_pin():
+        if path.startswith("/api/") or path == "/ws":
+            return web.json_response(
+                {"error": "Uzaktan erişim kapalı. Ana bilgisayardan Ayarlar > Mobil & Tablet Erişimi'nden açabilirsiniz."},
+                status=403,
+            )
+        return web.Response(
+            text=render_pin_login_html(
+                "Uzaktan erişim şu an kapalı. Ana bilgisayardaki Relay Ayarları'ndan PIN belirleyip açabilirsiniz."
+            ),
+            content_type="text/html",
+            status=403,
+        )
+
+    cookie_val = request.cookies.get(COOKIE_NAME)
+    if hub.remote_auth.verify_cookie_token(cookie_val):
+        return await handler(request)
+
+    if path.startswith("/api/") or path == "/ws":
+        return web.json_response({"error": "PIN girişi gerekli."}, status=401)
+    return web.Response(text=render_pin_login_html(), content_type="text/html", status=200)
 
 
 @web.middleware
@@ -29,7 +77,7 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     hub = OrchestratorHub(db=db)
     app = web.Application(
         client_max_size=128 * 1024 * 1024,
-        middlewares=[no_cache_middleware],
+        middlewares=[remote_auth_middleware, no_cache_middleware],
     )
     app[HUB_KEY] = hub
 

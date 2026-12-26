@@ -10,6 +10,7 @@ import { renderPendingAttachments } from "./composer.js";
 import { renderComposerState, renderMessages, updateRunningUi } from "./messages.js";
 import { closeDiffDrawer, refreshDiff } from "./modals.js";
 import { loadScheduledTasks } from "./multi_schedule.js";
+import { closeMobileSidebar } from "./remote.js";
 import { escapeHtml, markThreadRead, state } from "./state.js";
 
 export function upsertThreadInList(thread) {
@@ -243,6 +244,7 @@ export function setThreadAttachments(ownerKey, list) {
 }
 
 export async function selectThread(threadId) {
+  closeMobileSidebar();
   saveCurrentThreadDraft();
   markThreadRead(threadId);
   const data = await apiFetch(`/api/threads/${threadId}`);

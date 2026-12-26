@@ -1,4 +1,5 @@
 import { apiFetch } from "./api.js";
+import { loadRemoteStatus } from "./remote.js";
 import { loadHealth } from "./sidebar.js";
 import { escapeHtml, getProviderMeta, state } from "./state.js";
 
@@ -213,6 +214,7 @@ export async function openHealthModal() {
     .join("");
   document.getElementById("healthModal").classList.remove("hidden");
   loadUpdateStatus(false);
+  loadRemoteStatus();
 }
 
 export async function openFolderModal(initialPath) {

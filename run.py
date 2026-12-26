@@ -23,9 +23,11 @@ def main() -> None:
             pass
 
     port = int(os.environ.get("AI_HUB_PORT", "3090"))
-    host = os.environ.get("AI_HUB_HOST", "127.0.0.1")
+    # Bind 0.0.0.0 so toggling Remote Access in Settings works immediately without restart;
+    # remote_auth_middleware blocks 100% of non-localhost traffic unless enabled + PIN verified!
+    host = os.environ.get("AI_HUB_HOST", "0.0.0.0")
     app = create_app()
-    print(f"\n[Relay] Hazir -> http://{host}:{port}", flush=True)
+    print(f"\n[Relay] Hazir -> http://127.0.0.1:{port} (bind={host})", flush=True)
     web.run_app(app, host=host, port=port, print=None)
 
 

@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#171717" />
   <title>Relay — Gemini • Claude • ChatGPT</title>
   <link rel="manifest" href="/manifest.json?v=20261225a" />
@@ -17,10 +17,13 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261226f" />
+  <link rel="stylesheet" href="/styles.css?v=20261226g" />
 </head>
 <body>
   <div class="app-shell">
+    <!-- MOBILE SIDEBAR BACKDROP -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
     <!-- LEFT SIDEBAR (Seamless Native ChatGPT / Claude style) -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
@@ -485,6 +488,15 @@
           </div>
         </div>
 
+        <!-- MOBILE & TABLET REMOTE ACCESS (PIN + QR) -->
+        <div id="remoteAccessCard" class="update-settings-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-weight:700;font-size:13px;">📱 Mobil &amp; Tablet Erişimi (PIN + QR)</span>
+            <span id="remoteStatusBadge" class="mode-tag">Yükleniyor...</span>
+          </div>
+          <div id="remoteAccessBody" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+
         <!-- AUTO-UPDATE SECTION -->
         <div class="update-settings-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -754,6 +766,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261226f"></script>
+  <script type="module" src="/app.js?v=20261226g"></script>
 </body>
 </html>

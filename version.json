@@ -1,6 +1,6 @@
 {
-  "version": "1.6.0",
+  "version": "1.6.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Ortak Hafıza (Gemini + Claude + ChatGPT otomatik öğrenir ve paylaşır), manuel/toplu hafıza yöneticisi, @sohbet referans otomatik tamamlama, SQLite FTS5 geçmiş sohbet hatırlama ve parantezsiz sade model/düşünme etiketleri"
+  "notes": "Mobil & Tablet erişimi: PIN korumalı uzaktan erişim (PBKDF2 + imzalı HttpOnly çerez + brute-force koruması), Ayarlar'da canlı LAN/Tailscale QR kod ve tek tık aç/kapa, telefon & tablet uyumlu açılır sol menü ve dokunmatik arayüz"
 }

@@ -67,6 +67,11 @@ import {
   updateNotificationStatusUi,
 } from "./notifications.js";
 import {
+  bindRemoteAndMobileEvents,
+  closeMobileSidebar,
+  toggleSidebarResponsive,
+} from "./remote.js";
+import {
   loadQuotas,
   loadThreads,
   renderQuotas,
@@ -86,13 +91,17 @@ import { state } from "./state.js";
 // ------------------------------------------------------------------
 export function bindEvents() {
   document.getElementById("btnToggleSidebar").onclick = () => {
-    document.getElementById("sidebar").classList.toggle("collapsed");
+    toggleSidebarResponsive();
   };
 
-  document.getElementById("btnNewChat").onclick = () => startNewChatFlow();
+  document.getElementById("btnNewChat").onclick = () => {
+    closeMobileSidebar();
+    startNewChatFlow();
+  };
   const btnNewAgent = document.getElementById("btnNewAgent");
   if (btnNewAgent) {
     btnNewAgent.onclick = () => {
+      closeMobileSidebar();
       saveCurrentThreadDraft();
       state.activeThread = null;
       state.messages = [];
@@ -1421,4 +1430,5 @@ export function bindEvents() {
   bindAutopilotEvents();
   bindChatMinimapEvents();
   bindMemoryEvents();
+  bindRemoteAndMobileEvents();
 }

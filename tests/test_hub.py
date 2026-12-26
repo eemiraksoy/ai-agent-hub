@@ -891,6 +891,48 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 fts_hits = db.search_messages_fts(["BFU730F", "bias"], exclude_thread_id=t_gem_id, limit=3)
                 self.assertTrue(any(h["thread_id"] == t_gpt_id for h in fts_hits))
 
+                # v1.6.1: Remote PIN Auth security middleware, QR generation & session rotation
+                # 1) Remote request blocked with 403 when disabled (simulated via X-Forwarded-For proxy header)
+                rem_hdr = {"X-Forwarded-For": "192.168.1.55"}
+                r_blocked = await client.get("/api/threads", headers=rem_hdr)
+                self.assertEqual(r_blocked.status, 403)
+
+                # 2) Enabling without PIN must fail with 400
+                r_no_pin = await client.post("/api/remote/config", json={"enabled": True})
+                self.assertEqual(r_no_pin.status, 400)
+
+                # 3) Local host sets PIN + enables remote access -> QR SVG generated
+                r_cfg = await client.post("/api/remote/config", json={"pin": "4829", "enabled": True})
+                self.assertEqual(r_cfg.status, 200)
+                cfg_data = await r_cfg.json()
+                self.assertTrue(cfg_data["enabled"] and cfg_data["has_pin"])
+                self.assertTrue(any(v.startswith("<svg") for v in cfg_data["qr_svgs"].values()))
+
+                # 4) Remote API without cookie -> 401; remote page '/' -> PIN login HTML
+                r_unauth = await client.get("/api/threads", headers=rem_hdr)
+                self.assertEqual(r_unauth.status, 401)
+                r_login_page = await client.get("/", headers=rem_hdr)
+                self.assertEqual(r_login_page.status, 200)
+                self.assertIn("Relay'e Bağlan", await r_login_page.text())
+
+                # 5) Wrong PIN -> 401; Right PIN -> 200 + HttpOnly cookie -> remote API works!
+                r_bad = await client.post("/api/remote/login", json={"pin": "0000"}, headers=rem_hdr)
+                self.assertEqual(r_bad.status, 401)
+                r_ok = await client.post("/api/remote/login", json={"pin": "4829"}, headers=rem_hdr)
+                self.assertEqual(r_ok.status, 200)
+                r_authed = await client.get("/api/threads", headers=rem_hdr)
+                self.assertEqual(r_authed.status, 200)
+
+                # 6) Remote device CANNOT alter host security settings (403)
+                r_rem_cfg = await client.post("/api/remote/config", json={"enabled": False}, headers=rem_hdr)
+                self.assertEqual(r_rem_cfg.status, 403)
+
+                # 7) Host rotates sessions -> remote device immediately becomes 401 again!
+                r_rot = await client.post("/api/remote/logout-all")
+                self.assertEqual(r_rot.status, 200)
+                r_after_rot = await client.get("/api/threads", headers=rem_hdr)
+                self.assertEqual(r_after_rot.status, 401)
+
 
 if __name__ == "__main__":
     unittest.main()
