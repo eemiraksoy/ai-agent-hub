@@ -10,6 +10,7 @@ from server.routes.memory import register_memory_routes
 from server.routes.remote import register_remote_routes
 from server.routes.threads import register_thread_routes
 from server.routes.uploads import register_upload_routes
+from server.routes.usage import register_usage_routes
 from server.routes.ws_and_providers import register_ws_and_provider_routes
 
 if TYPE_CHECKING:
@@ -21,6 +22,7 @@ def register_all_routes(app: web.Application, hub: OrchestratorHub) -> None:
     register_thread_routes(app, hub)
     register_memory_routes(app, hub)
     register_remote_routes(app, hub)
+    register_usage_routes(app, hub)
     register_upload_routes(app, hub)
     register_filesystem_routes(app, hub)
     register_autopilot_routes(app, hub)

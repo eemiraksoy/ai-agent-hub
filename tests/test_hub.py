@@ -940,6 +940,144 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 r_cf_start = await client.post("/api/remote/tunnel/start", headers=cf_hdr)
                 self.assertEqual(r_cf_start.status, 401)
 
+                # v1.6.3: T3-style Usage & API-Equivalent Cost Analytics across Codex + Claude + Antigravity
+                from server.services.usage_service import UsageAnalyticsService
+                import sqlite3 as _sqlite3
+
+                def _enc_varint(v: int) -> bytes:
+                    out = bytearray()
+                    while True:
+                        b = v & 0x7F
+                        v >>= 7
+                        if v:
+                            out.append(b | 0x80)
+                        else:
+                            out.append(b)
+                            break
+                    return bytes(out)
+
+                def _pb_varint(fn: int, v: int) -> bytes:
+                    return _enc_varint((fn << 3) | 0) + _enc_varint(v)
+
+                def _pb_bytes(fn: int, data: bytes) -> bytes:
+                    return _enc_varint((fn << 3) | 2) + _enc_varint(len(data)) + data
+
+                u_root = db.db_path.parent / "usage_mock"
+                codex_dir = u_root / "codex"
+                claude_dir = u_root / "claude"
+                agy_dir = u_root / "agy"
+                codex_dir.mkdir(parents=True)
+                claude_dir.mkdir(parents=True)
+                agy_dir.mkdir(parents=True)
+
+                now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                now_sec = int(time.time())
+
+                # 1) Synthetic Codex session JSONL (includes a duplicate snapshot to verify dedup!)
+                (codex_dir / "rollout-test.jsonl").write_text(
+                    "\n".join(
+                        [
+                            json.dumps({"type": "session_meta", "payload": {"session_id": "cx-1"}}),
+                            json.dumps({"type": "turn_context", "payload": {"model": "gpt-6.3-astra"}}),
+                            json.dumps(
+                                {
+                                    "timestamp": now_iso,
+                                    "type": "event_msg",
+                                    "payload": {
+                                        "type": "token_count",
+                                        "info": {
+                                            "total_token_usage": {
+                                                "input_tokens": 1_000_000,
+                                                "cached_input_tokens": 800_000,
+                                                "cache_write_input_tokens": 0,
+                                                "output_tokens": 100_000,
+                                                "reasoning_output_tokens": 20_000,
+                                            }
+                                        },
+                                    },
+                                }
+                            ),
+                            # Duplicate identical snapshot must be ignored!
+                            json.dumps(
+                                {
+                                    "timestamp": now_iso,
+                                    "type": "event_msg",
+                                    "payload": {
+                                        "type": "token_count",
+                                        "info": {
+                                            "total_token_usage": {
+                                                "input_tokens": 1_000_000,
+                                                "cached_input_tokens": 800_000,
+                                                "cache_write_input_tokens": 0,
+                                                "output_tokens": 100_000,
+                                                "reasoning_output_tokens": 20_000,
+                                            }
+                                        },
+                                    },
+                                }
+                            ),
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+
+                # 2) Synthetic Claude JSONL (includes duplicate message.id to verify dedup!)
+                c_line = json.dumps(
+                    {
+                        "timestamp": now_iso,
+                        "message": {
+                            "id": "msg_claude_1",
+                            "model": "claude-sonnet-5-5",
+                            "usage": {
+                                "input_tokens": 500_000,
+                                "cache_read_input_tokens": 500_000,
+                                "cache_creation_input_tokens": 0,
+                                "output_tokens": 100_000,
+                            },
+                        },
+                    }
+                )
+                (claude_dir / "sess1.jsonl").write_text(c_line + "\n" + c_line + "\n", encoding="utf-8")
+
+                # 3) Synthetic Antigravity SQLite DB with protobuf gen_metadata + steps timestamp
+                agy_db = agy_dir / "conv1.db"
+                ac = _sqlite3.connect(str(agy_db))
+                ac.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB, size INTEGER)")
+                ac.execute("CREATE TABLE steps (idx INTEGER, metadata BLOB)")
+                usage_pb = (
+                    _pb_varint(2, 200_000)  # uncached input
+                    + _pb_varint(3, 100_000)  # output
+                    + _pb_varint(5, 800_000)  # cached input
+                    + _pb_varint(9, 40_000)  # reasoning
+                    + _pb_bytes(7, b"resp_agy_001")
+                )
+                gen_pb = _pb_bytes(1, _pb_bytes(4, usage_pb) + _pb_bytes(19, b"gemini-4-neon"))
+                step_meta_pb = _pb_bytes(7, _pb_varint(1, now_sec)) + _pb_bytes(9, _pb_bytes(7, b"resp_agy_001"))
+                ac.execute("INSERT INTO gen_metadata VALUES (0, ?, ?)", (gen_pb, len(gen_pb)))
+                ac.execute("INSERT INTO steps VALUES (0, ?)", (step_meta_pb,))
+                ac.commit()
+                ac.close()
+
+                hub.usage_service = UsageAnalyticsService(
+                    db.db_path.parent,
+                    codex_sessions_dir=codex_dir,
+                    claude_projects_dir=claude_dir,
+                    agy_conversations_dir=agy_dir,
+                )
+                ru = await client.get("/api/usage/summary?range=30d&force=1")
+                self.assertEqual(ru.status, 200)
+                ud = await ru.json()
+                # Expected costs:
+                # Codex gpt-6.3-astra: 0.2M*8 + 0.8M*0.4 + 0.1M*40 = 1.6 + 0.32 + 4.0 = 5.92
+                # Claude sonnet-5-5:   0.5M*2 + 0.5M*0.1 + 0.1M*10 = 1.0 + 0.05 + 1.0 = 2.05
+                # Gemini 4 neon:       0.2M*3 + 0.8M*0.15 + 0.1M*15 = 0.6 + 0.12 + 1.5 = 2.22
+                # Total = 10.19 USD
+                self.assertAlmostEqual(ud["totals"]["cost_usd"], 10.19, places=2)
+                self.assertGreater(ud["totals"]["cache_savings_usd"], 9.0)
+                self.assertEqual(ud["totals"]["requests"], 3)
+                self.assertEqual(ud["totals"]["sessions"], 3)
+                self.assertEqual(len(ud["models"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

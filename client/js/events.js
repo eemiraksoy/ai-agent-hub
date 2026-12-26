@@ -85,6 +85,7 @@ import {
   upsertThreadInList,
 } from "./sidebar.js";
 import { state } from "./state.js";
+import { bindUsageEvents } from "./usage.js";
 
 // ------------------------------------------------------------------
 // Event Listeners Initialization
@@ -1431,4 +1432,5 @@ export function bindEvents() {
   bindChatMinimapEvents();
   bindMemoryEvents();
   bindRemoteAndMobileEvents();
+  bindUsageEvents();
 }

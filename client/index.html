@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261226h" />
+  <link rel="stylesheet" href="/styles.css?v=20261226j" />
 </head>
 <body>
   <div class="app-shell">
@@ -71,6 +71,9 @@
           <svg class="sb-svg sidebar-footer-gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </div>
         <div class="sidebar-footer-actions">
+          <button id="btnOpenUsageSidebar" class="sidebar-icon-btn" title="Kullanım & API-Eşdeğer Maliyet Analizi (Ctrl+U)">
+            <svg class="sb-svg" viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+          </button>
           <button id="btnSyncLocal" class="sidebar-icon-btn" title="Yerel Codex / Gemini / Claude geçmişlerini senkronize et">
             <svg class="sb-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           </button>
@@ -119,6 +122,12 @@
               <div id="quotaRows" class="quota-rows">
                 <div style="font-size:11.5px;color:var(--text-muted);padding:6px 2px;">Kotalar yükleniyor...</div>
               </div>
+              <div class="quota-usage-footer">
+                <button id="btnOpenUsageFromQuota" type="button" class="quota-usage-link">
+                  <span>Harcama & Maliyet Analizi</span>
+                  <span>Ctrl+U →</span>
+                </button>
+              </div>
             </aside>
           </div>
 
@@ -138,6 +147,9 @@
               ⋯
             </button>
             <div id="topbarMoreMenu" class="topbar-more-menu hidden">
+              <button id="btnOpenUsageMore" type="button" class="more-menu-item" title="Tüm yerel AI harcamaları, tokenlar ve API-eşdeğer maliyet analizi (Ctrl+U)">
+                <span>📊</span><span>Maliyet & Kullanım Analizi</span>
+              </button>
               <button id="btnOpenMemoryTop" type="button" class="more-menu-item" title="Gemini, Claude ve ChatGPT'nin paylaştığı Ortak Hafıza">
                 <span>🧠</span><span>Ortak Hafıza (3 AI)</span>
               </button>
@@ -750,6 +762,53 @@
     </div>
   </div>
 
+  <!-- USAGE & API-EQUIVALENT COST ANALYTICS MODAL (T3 Code Style) -->
+  <div id="usageModal" class="modal-backdrop hidden">
+    <div class="modal-card usage-modal-card">
+      <div class="usage-modal-header">
+        <div class="usage-modal-title-wrap">
+          <div class="usage-modal-title">Kullanım &amp; Maliyet Analizi</div>
+          <div class="usage-modal-note">
+            Mevcut yerel aboneliklerinizin (Codex, Antigravity, Claude) API-eşdeğer tahmini maliyeti ve önbellek tasarrufudur — ekstra fatura değildir.
+          </div>
+        </div>
+        <button id="btnCloseUsageModal" type="button" class="icon-ghost-btn" title="Kapat">✕</button>
+      </div>
+
+      <div class="usage-toolbar">
+        <div class="usage-pill-group" role="group" aria-label="Zaman aralığı">
+          <button type="button" class="usage-pill-btn" data-usage-range="24h">24s</button>
+          <button type="button" class="usage-pill-btn" data-usage-range="7d">7g</button>
+          <button type="button" class="usage-pill-btn active" data-usage-range="30d">30g</button>
+          <button type="button" class="usage-pill-btn" data-usage-range="90d">90g</button>
+          <button type="button" class="usage-pill-btn" data-usage-range="all">Tümü</button>
+        </div>
+
+        <div class="usage-pill-group" role="group" aria-label="Sağlayıcı filtresi">
+          <button type="button" class="usage-pill-btn active" data-usage-prov="all">Tümü</button>
+          <button type="button" class="usage-pill-btn" data-usage-prov="gemini">✦ Gemini</button>
+          <button type="button" class="usage-pill-btn" data-usage-prov="claude">◈ Claude</button>
+          <button type="button" class="usage-pill-btn" data-usage-prov="codex">◉ GPT</button>
+        </div>
+
+        <div class="usage-pill-group" role="group" aria-label="Metrik">
+          <button type="button" class="usage-pill-btn active" data-usage-metric="cost">$ Maliyet</button>
+          <button type="button" class="usage-pill-btn" data-usage-metric="tokens">∑ Token</button>
+        </div>
+
+        <div class="usage-toolbar-right">
+          <span id="usageRefreshStatus" class="usage-refresh-status"></span>
+          <button id="btnRefreshUsageRates" type="button" class="btn btn-sm" title="LiteLLM güncel model fiyat tablosunu indir">Fiyatları Güncelle</button>
+          <button id="btnRescanUsage" type="button" class="btn btn-sm" title="Yerel logları sıfırdan yeniden tara">↻ Yenile</button>
+        </div>
+      </div>
+
+      <div id="usageModalBody" class="usage-modal-body">
+        <div class="usage-loading">Veriler yükleniyor...</div>
+      </div>
+    </div>
+  </div>
+
   <!-- AUTOPILOT FULL-SIZE PLAN REVIEW & EDIT MODAL -->
   <div id="autopilotPlanModal" class="modal-backdrop hidden">
     <div id="autopilotPlanModalBox" class="modal-card autopilot-modal-box"></div>
@@ -766,6 +825,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261226h"></script>
+  <script type="module" src="/app.js?v=20261226i"></script>
 </body>
 </html>

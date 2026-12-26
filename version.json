@@ -1,6 +1,6 @@
 {
-  "version": "1.6.2",
+  "version": "1.6.3",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Tek tık Cloudflare HTTPS Tüneli: Telefona/tablete ekstra uygulama kurmadan her yerden (4G/5G/okul) gerçek HTTPS + PIN koruması + otomatik QR kod ile erişim"
+  "notes": "T3 Code tarzı Kullanım & API-Eşdeğer Maliyet Analizi (Ctrl+U): Codex, Antigravity ve Claude yerel kayıtlarından gerçek token, önbellek tasarrufu, günlük grafik ve model bazlı $ maliyet dökümü"
 }

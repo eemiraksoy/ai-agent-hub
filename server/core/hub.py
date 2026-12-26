@@ -23,6 +23,7 @@ from server.services.history_scanner import ExternalHistoryScanner
 from server.services.quota_service import QuotaService
 from server.services.remote_service import CloudflareTunnelManager, RemoteAuthService
 from server.services.update_service import UpdateService
+from server.services.usage_service import UsageAnalyticsService
 from server.services.voice_service import VoiceService
 from server.types import VALID_PROVIDERS
 
@@ -46,6 +47,7 @@ class OrchestratorHub(
         self.voice_service = VoiceService(model_size="small")
         self.remote_auth = RemoteAuthService(self.db)
         self.tunnel_manager = CloudflareTunnelManager(self.db.db_path.parent / "bin")
+        self.usage_service = UsageAnalyticsService(self.db.db_path.parent)
         self.ws_clients: set[web.WebSocketResponse] = set()
         self.active_runs: dict[str, dict[str, Any]] = {}  # thread_id -> run metadata
         self.active_autopilots: dict[str, dict[str, Any]] = {}  # plan_id -> runner control
