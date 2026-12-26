@@ -1225,6 +1225,93 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                     hub.diff_service.capture_baseline(f"lru-thread-{k_lru}", str(db.db_path.parent), force=True)
                 self.assertLessEqual(len(hub.diff_service._baselines), 5)
 
+                # v1.8.0: Checkpoints (3-state safe rollback), Fork, Isolated Git Worktree & PC-Online Queue
+                # 1) Checkpoint save + preview + manual-edit 409 guard + force restore
+                cp_ws = db.db_path.parent / "cp_workspace"
+                cp_ws.mkdir(exist_ok=True)
+                f_main = cp_ws / "main.py"
+                f_extra = cp_ws / "extra.py"
+                f_main.write_text("print('v1')\n", encoding="utf-8")
+                before_s = hub.diff_service.snapshot_single_turn(str(cp_ws))
+                f_main.write_text("print('v2_ai')\n", encoding="utf-8")
+                f_extra.write_text("# ai created\n", encoding="utf-8")
+                after_s = hub.diff_service.snapshot_single_turn(str(cp_ws))
+                cp_meta = hub.checkpoint_service.save_turn_checkpoint(
+                    thread_id=tid,
+                    message_id=m_target.id,
+                    project_path=str(cp_ws),
+                    before_snap=before_s,
+                    after_snap=after_s,
+                    modified_files=["main.py", "extra.py"],
+                )
+                self.assertIsNotNone(cp_meta)
+                self.assertEqual(cp_meta["file_count"], 2)
+
+                r_cp_prev = await client.get(f"/api/threads/{tid}/checkpoints/{m_target.id}")
+                self.assertEqual(r_cp_prev.status, 200)
+                self.assertEqual((await r_cp_prev.json())["conflict_count"], 0)
+
+                # Simulate user manual edit -> restore without force MUST return 409!
+                f_main.write_text("print('v3_manual')\n", encoding="utf-8")
+                r_cp_conflict = await client.post(f"/api/threads/{tid}/checkpoints/{m_target.id}/restore", json={"force": False})
+                self.assertEqual(r_cp_conflict.status, 409)
+                self.assertTrue((await r_cp_conflict.json())["needs_force"])
+
+                # Force restore reverts main.py to v1 and deletes AI-created extra.py
+                r_cp_ok = await client.post(f"/api/threads/{tid}/checkpoints/{m_target.id}/restore", json={"force": True})
+                self.assertEqual(r_cp_ok.status, 200)
+                self.assertEqual(f_main.read_text(encoding="utf-8"), "print('v1')\n")
+                self.assertFalse(f_extra.exists())
+
+                # 2) Conversation Fork (POST /api/threads/{id}/fork)
+                existing_for_fork = db.list_messages(tid)
+                second_seq = existing_for_fork[1].seq
+                r_fork = await client.post(f"/api/threads/{tid}/fork", json={"upto_seq": second_seq, "title": "Deneme Dalı"})
+                self.assertEqual(r_fork.status, 201)
+                fork_tid = (await r_fork.json())["thread"]["id"]
+                self.assertNotEqual(fork_tid, tid)
+                fork_msgs = db.list_messages(fork_tid)
+                self.assertEqual(len(fork_msgs), 2)
+
+                # 3) "PC Açılınca Çalıştır" offline Agent queue (trigger_type="on_pc_online")
+                r_pc_sched = await client.post(
+                    f"/api/threads/{tid}/schedules",
+                    json={"content": "PC açılınca MATLAB testini çalıştır", "provider": "codex", "mode": "agent", "trigger_type": "on_pc_online"},
+                )
+                self.assertEqual(r_pc_sched.status, 201)
+                pc_task = (await r_pc_sched.json())["task"]
+                self.assertEqual(pc_task["trigger_type"], "on_pc_online")
+                await client.delete(f"/api/schedules/{pc_task['id']}")
+
+                # 4) Isolated Git Worktree create -> edit -> merge -> remove (if git installed)
+                import subprocess as _sp
+                if _sp.run(["git", "--version"], capture_output=True).returncode == 0:
+                    git_repo = db.db_path.parent / "wt_repo"
+                    git_repo.mkdir(exist_ok=True)
+                    _sp.run(["git", "init"], cwd=str(git_repo), check=True, capture_output=True)
+                    _sp.run(["git", "config", "user.email", "test@relay.local"], cwd=str(git_repo), check=True, capture_output=True)
+                    _sp.run(["git", "config", "user.name", "RelayTest"], cwd=str(git_repo), check=True, capture_output=True)
+                    (git_repo / "README.md").write_text("# Test\n", encoding="utf-8")
+                    _sp.run(["git", "add", "-A"], cwd=str(git_repo), check=True, capture_output=True)
+                    _sp.run(["git", "commit", "-m", "init"], cwd=str(git_repo), check=True, capture_output=True)
+
+                    t_wt = await (await client.post("/api/threads", json={"title": "WT Test", "mode": "agent", "project_path": str(git_repo)})).json()
+                    t_wt_id = t_wt["thread"]["id"]
+                    r_wt_c = await client.post(f"/api/threads/{t_wt_id}/worktree", json={"label": "feat-x"})
+                    self.assertEqual(r_wt_c.status, 201)
+                    wt_data = await r_wt_c.json()
+                    wt_path = Path(wt_data["worktree_path"])
+                    self.assertTrue(wt_path.is_dir())
+                    (wt_path / "feature.txt").write_text("from worktree\n", encoding="utf-8")
+
+                    r_wt_m = await client.post(f"/api/threads/{t_wt_id}/worktree/merge", json={})
+                    self.assertEqual(r_wt_m.status, 200)
+                    self.assertTrue((git_repo / "feature.txt").is_file())
+
+                    r_wt_rm = await client.post(f"/api/threads/{t_wt_id}/worktree/remove", json={"force": False})
+                    self.assertEqual(r_wt_rm.status, 200)
+                    self.assertFalse(wt_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

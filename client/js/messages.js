@@ -8,6 +8,7 @@ import {
 import { startNewChatFlow, startNewProjectFlow } from "./composer.js";
 import { renderMarkdown, renderMermaidDiagrams } from "./markdown.js";
 import { renderChatMinimap } from "./minimap.js";
+import { isMultiSplitEnabled } from "./power_features.js";
 import {
   EFFORT_LABELS,
   STRATEGY_LABELS,
@@ -205,21 +206,69 @@ export function renderMessages(scrollToBottom = false) {
   const limit = Math.max(15, state.visibleMessageCount || 15);
   const startIdx = Math.max(0, state.messages.length - limit);
   const visibleMsgs = state.messages.slice(startIdx);
+  const splitEnabled = isMultiSplitEnabled();
 
-  inner.innerHTML = visibleMsgs
-    .map((msg, localIdx) => {
-      const globalIdx = startIdx + localIdx;
-      const isStreamingThis =
-        isThreadRunning &&
-        msg.role === "assistant" &&
-        (msg.id === lastId || (lastUserIdx >= 0 && globalIdx > lastUserIdx));
-      const multiGroup =
-        !isStreamingThis && !isThreadRunning
-          ? findMultiReplyGroupEndingAt(state.messages, globalIdx)
+  // Build HTML with optional Side-by-Side Split-Pane grouping for Multi-Send replies
+  const chunks = [];
+  let vi = 0;
+  while (vi < visibleMsgs.length) {
+    const msg = visibleMsgs[vi];
+    const globalIdx = startIdx + vi;
+
+    // Detect a Multi-Send group of 2-3 consecutive assistant replies from distinct providers
+    if (msg.role === "assistant") {
+      let endVi = vi;
+      const seenProvs = new Set([msg.provider || ""]);
+      while (endVi + 1 < visibleMsgs.length) {
+        const nxt = visibleMsgs[endVi + 1];
+        if (nxt.role !== "assistant" || !nxt.provider || seenProvs.has(nxt.provider)) break;
+        seenProvs.add(nxt.provider);
+        endVi++;
+      }
+      const groupLen = endVi - vi + 1;
+      if (groupLen >= 2) {
+        const endGlobal = startIdx + endVi;
+        const multiGroup = !isThreadRunning
+          ? findMultiReplyGroupEndingAt(state.messages, endGlobal)
           : null;
-      return renderSingleMessageHtml(msg, isStreamingThis, multiGroup);
-    })
-    .join("");
+        const cardsHtml = [];
+        for (let k = vi; k <= endVi; k++) {
+          const gm = visibleMsgs[k];
+          const gIdx = startIdx + k;
+          const isStreamingItem =
+            isThreadRunning &&
+            (gm.id === lastId || (lastUserIdx >= 0 && gIdx > lastUserIdx));
+          cardsHtml.push(renderSingleMessageHtml(gm, isStreamingItem, null));
+        }
+        const synthHtml = multiGroup ? buildMultiSynthesisBarHtml(multiGroup) : "";
+        const toggleLbl = splitEnabled ? "☰ Alt Alta" : "🪟 Yan Yana";
+        chunks.push(
+          `<div class="multi-split-wrap">` +
+            `<div class="multi-split-head">` +
+              `<span>🔀 Çoklu Karşılaştırma (${groupLen} AI)</span>` +
+              `<button type="button" class="msg-act-btn" data-toggle-multi-split title="Yan yana / alt alta görünümü değiştir">${toggleLbl}</button>` +
+            `</div>` +
+            `<div class="${splitEnabled ? `multi-split-grid cols-${Math.min(3, groupLen)}` : "multi-stack-grid"}">${cardsHtml.join("")}</div>` +
+            `${synthHtml}` +
+          `</div>`
+        );
+        vi = endVi + 1;
+        continue;
+      }
+    }
+
+    const isStreamingThis =
+      isThreadRunning &&
+      msg.role === "assistant" &&
+      (msg.id === lastId || (lastUserIdx >= 0 && globalIdx > lastUserIdx));
+    const multiGroup =
+      !isStreamingThis && !isThreadRunning
+        ? findMultiReplyGroupEndingAt(state.messages, globalIdx)
+        : null;
+    chunks.push(renderSingleMessageHtml(msg, isStreamingThis, multiGroup));
+    vi++;
+  }
+  inner.innerHTML = chunks.join("");
 
   renderPinnedMessagesBar();
   renderMessageQueueBar();
@@ -598,10 +647,17 @@ export function renderSingleMessageHtml(msg, isStreaming, multiGroup = null) {
     const starBtn = `<button class="msg-act-btn ${isStarred ? "active-star" : ""}" data-star-mid="${escapeHtml(msg.id)}" title="${isStarred ? "Favorilerden çıkar" : "Favorilere ekle"}">${isStarred ? "⭐" : "☆"}</button>`;
     const pinBtn = `<button class="msg-act-btn ${isPinned ? "active-pin" : ""}" data-pin-mid="${escapeHtml(msg.id)}" title="${isPinned ? "Sabitlemeyi kaldır" : "Sohbetin üstüne sabitle"}">📌</button>`;
     const memBtn = `<button class="msg-act-btn" data-mem-mid="${escapeHtml(msg.id)}" title="Bu bilgiyi Ortak Hafızaya ekle (Gemini + Claude + ChatGPT)">🧠</button>`;
+    const forkBtn = `<button class="msg-act-btn" data-fork-mid="${escapeHtml(msg.id)}" title="Bu mesajdan itibaren yeni bir sohbet dalı (Fork) aç">🌿</button>`;
+    const cpInfo = !isUser && msg.handoff_meta?.checkpoint;
+    const cpBtn =
+      cpInfo && cpInfo.file_count > 0
+        ? `<button class="msg-act-btn cp-restore-btn" data-restore-cp-mid="${escapeHtml(msg.id)}" title="Bu adımın değiştirdiği ${cpInfo.file_count} dosyayı önceki haline geri döndür">⏪ Geri Al (${cpInfo.file_count})</button>`
+        : "";
     if (isUser) {
       actionsHtml = `
         <div class="msg-actions-bar">
           <button class="msg-act-btn" data-copy-mid="${escapeHtml(msg.id)}" title="Mesajı Kopyala">📋 Kopyala</button>
+          ${forkBtn}
           ${memBtn}
           ${starBtn}
           ${pinBtn}
@@ -636,6 +692,8 @@ export function renderSingleMessageHtml(msg, isStreaming, multiGroup = null) {
               ${verifyItems}
             </div>
           </span>
+          ${cpBtn}
+          ${forkBtn}
           ${memBtn}
           ${starBtn}
           ${pinBtn}

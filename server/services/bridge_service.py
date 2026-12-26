@@ -210,6 +210,7 @@ class PCBridgeService:
         reasoning_effort: str | None = None,
         approval_policy: str = "auto",
         approval_callback: Callable[[dict[str, Any]], Awaitable[str]] | None = None,
+        attachment_files: list[dict[str, str]] | None = None,
     ) -> AdapterRunResult:
         if not self.is_pc_online() or self._worker_ws is None:
             return AdapterRunResult(
@@ -245,6 +246,7 @@ class PCBridgeService:
                         "model": model,
                         "reasoning_effort": reasoning_effort,
                         "approval_policy": approval_policy,
+                        "attachment_files": attachment_files or [],
                     },
                     ensure_ascii=False,
                 )

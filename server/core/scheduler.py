@@ -19,25 +19,47 @@ class SchedulerMixin:
                 now_ms = int(time.time() * 1000)
                 pending = self.db.list_scheduled_tasks(status="pending")
                 for task in pending:
-                    if task["scheduled_for"] <= now_ms:
-                        tid = task["thread_id"]
-                        if tid in self.active_runs:
+                    trig = str(task.get("trigger_type") or "time")
+                    if trig == "on_pc_online":
+                        if self.bridge_service.is_cloud_mode() and not self.bridge_service.is_pc_online():
                             continue
-                        updated = self.db.update_scheduled_task(
-                            task["id"],
-                            status="running",
-                            executed_at=now_ms,
+                    elif task["scheduled_for"] > now_ms:
+                        continue
+                    tid = task["thread_id"]
+                    if tid in self.active_runs:
+                        continue
+                    updated = self.db.update_scheduled_task(
+                        task["id"],
+                        status="running",
+                        executed_at=now_ms,
+                    )
+                    if updated:
+                        await self.broadcast(
+                            {"type": "scheduled_task_updated", "task": updated}
                         )
-                        if updated:
-                            await self.broadcast(
-                                {"type": "scheduled_task_updated", "task": updated}
-                            )
-                        asyncio.create_task(self._fire_scheduled_task(task))
+                    asyncio.create_task(self._fire_scheduled_task(task))
             except asyncio.CancelledError:
                 return
             except Exception:
                 pass
             await asyncio.sleep(4.0)
+
+    async def flush_pc_online_tasks(self) -> int:
+        """Immediately starts any pending 'on_pc_online' tasks once Windows PC Worker connects."""
+        started = 0
+        now_ms = int(time.time() * 1000)
+        for task in self.db.list_scheduled_tasks(status="pending"):
+            if str(task.get("trigger_type") or "time") != "on_pc_online":
+                continue
+            tid = task["thread_id"]
+            if tid in self.active_runs:
+                continue
+            updated = self.db.update_scheduled_task(task["id"], status="running", executed_at=now_ms)
+            if updated:
+                await self.broadcast({"type": "scheduled_task_updated", "task": updated})
+            asyncio.create_task(self._fire_scheduled_task(task))
+            started += 1
+        return started
 
     async def _fire_scheduled_task(self, task: dict[str, Any]) -> None:
         tid = task["thread_id"]

@@ -31,9 +31,13 @@ export function renderFeatureBars() {
     if (isRunning && !state.scheduleMode) {
       sendBtn.textContent = "+ Kuyruk";
     } else if (state.scheduleMode) {
-      const dtVal = document.getElementById("scheduleDateTimeInput")?.value || "";
-      const hhmm = dtVal.includes("T") ? dtVal.split("T")[1].slice(0, 5) : "";
-      sendBtn.textContent = hhmm ? `⏰ ${hhmm}` : "⏰";
+      if (state.scheduleTriggerType === "on_pc_online") {
+        sendBtn.textContent = "🖥️ PC";
+      } else {
+        const dtVal = document.getElementById("scheduleDateTimeInput")?.value || "";
+        const hhmm = dtVal.includes("T") ? dtVal.split("T")[1].slice(0, 5) : "";
+        sendBtn.textContent = hhmm ? `⏰ ${hhmm}` : "⏰";
+      }
     } else if (state.multiSendMode && state.multiSendProviders.length >= 2) {
       sendBtn.textContent = `🔀 ${state.multiSendProviders.length}`;
     } else {
@@ -59,7 +63,10 @@ export function renderActiveFeatureChips() {
     chips.push({ id: "multi", label: `🔀 Çoklu Gönder (${state.multiSendProviders.length} AI)` });
   }
   if (state.scheduleMode) {
-    chips.push({ id: "schedule", label: "⏰ Zamanla" });
+    chips.push({
+      id: "schedule",
+      label: state.scheduleTriggerType === "on_pc_online" ? "🖥️ PC Açılınca Çalıştır" : "⏰ Zamanla",
+    });
   }
   if (!chips.length) {
     host.classList.add("hidden");
@@ -104,20 +111,26 @@ export function renderScheduledTasksHost() {
   host.classList.remove("hidden");
   host.innerHTML = list
     .map((t) => {
+      const isOnPc = t.trigger_type === "on_pc_online";
       const dt = new Date(t.scheduled_for);
-      const timeLbl = dt.toLocaleString("tr-TR", {
-        day: "2-digit",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
+      const timeLbl = isOnPc
+        ? "PC Açılınca"
+        : dt.toLocaleString("tr-TR", {
+            day: "2-digit",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
       const diffMins = Math.max(0, Math.round((t.scheduled_for - Date.now()) / 60000));
       const relLbl =
         t.status === "running"
           ? "Çalışıyor..."
+          : isOnPc
+          ? "PC bekleniyor"
           : diffMins >= 60
           ? `${Math.floor(diffMins / 60)}s ${diffMins % 60}dk kaldı`
           : `${diffMins} dk kaldı`;
+      const badgeIcon = isOnPc ? "🖥️" : "⏰";
       const provs =
         t.multi_providers && t.multi_providers.length >= 2
           ? t.multi_providers.map((p) => getProviderMeta(p, t.mode || "chat").label).join(" + ")
@@ -125,7 +138,7 @@ export function renderScheduledTasksHost() {
       return `
         <div class="scheduled-task-card">
           <div class="scheduled-task-meta">
-            <span class="mode-tag" style="background:rgba(59,130,246,0.22);color:#93c5fd;">⏰ ${escapeHtml(timeLbl)} (${escapeHtml(relLbl)})</span>
+            <span class="mode-tag" style="background:rgba(59,130,246,0.22);color:#93c5fd;">${badgeIcon} ${escapeHtml(timeLbl)} (${escapeHtml(relLbl)})</span>
             <span class="mode-tag">${escapeHtml(provs)}</span>
             <span class="scheduled-task-preview" title="${escapeHtml(t.content)}">${escapeHtml(t.content)}</span>
           </div>
@@ -181,14 +194,28 @@ export function bindMultiAndScheduleEvents() {
   }
 
   if (dtInput) {
-    dtInput.onchange = () => renderFeatureBars();
+    dtInput.onchange = () => {
+      state.scheduleTriggerType = "time";
+      document.getElementById("btnSchedOnPcOnline")?.classList.remove("active");
+      renderFeatureBars();
+    };
   }
 
   const schedBar = document.getElementById("scheduleConfigBar");
   if (schedBar) {
     schedBar.onclick = (e) => {
+      const pcBtn = e.target.closest("#btnSchedOnPcOnline");
+      if (pcBtn) {
+        const nextPc = state.scheduleTriggerType !== "on_pc_online";
+        state.scheduleTriggerType = nextPc ? "on_pc_online" : "time";
+        pcBtn.classList.toggle("active", nextPc);
+        renderFeatureBars();
+        return;
+      }
       const btn = e.target.closest(".sched-quick-btn");
       if (!btn || !dtInput) return;
+      state.scheduleTriggerType = "time";
+      document.getElementById("btnSchedOnPcOnline")?.classList.remove("active");
       const mins = Number(btn.dataset.schedMins || 0);
       let target;
       if (btn.dataset.schedPreset === "tomorrow9") {

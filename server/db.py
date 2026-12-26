@@ -214,6 +214,15 @@ class HubDatabase:
             if "custom_instructions" not in pcols:
                 conn.execute("ALTER TABLE projects ADD COLUMN custom_instructions TEXT;")
 
+            scols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(scheduled_tasks)").fetchall()
+            }
+            if "trigger_type" not in scols:
+                conn.execute(
+                    "ALTER TABLE scheduled_tasks ADD COLUMN trigger_type TEXT NOT NULL DEFAULT 'time';"
+                )
+
             # Permanently remove internal chat_sandbox folder from visible projects & threads
             conn.execute(
                 "DELETE FROM projects WHERE LOWER(name) = 'chat_sandbox' OR LOWER(COALESCE(path, '')) LIKE '%chat_sandbox%';"
@@ -518,6 +527,52 @@ class HubDatabase:
             providers_used=provs,
             message_count=cnt,
         )
+
+    def fork_thread(
+        self,
+        source_thread_id: str,
+        *,
+        upto_seq: int | None = None,
+        title: str | None = None,
+    ) -> Thread | None:
+        src = self.get_thread(source_thread_id)
+        if not src:
+            return None
+        new_title = (title or "").strip() or f"{src.title} (Dal)"
+        forked = self.create_thread(
+            title=new_title,
+            mode=src.mode,
+            project_path=src.project_path,
+            project_name=src.project_name,
+            active_provider=src.active_provider,
+            active_model=src.active_model,
+            reasoning_effort=src.reasoning_effort,
+            handoff_strategy=src.handoff_strategy,
+        )
+        msgs = self.list_messages(source_thread_id)
+        for m in msgs:
+            if upto_seq is not None and m.seq > upto_seq:
+                break
+            self.add_message(
+                thread_id=forked.id,
+                role=m.role,
+                content=m.content,
+                provider=m.provider,
+                model=m.model,
+                reasoning_effort=m.reasoning_effort,
+                tool_events=m.tool_events,
+                modified_files=m.modified_files,
+                attachments=m.attachments,
+                handoff_meta=m.handoff_meta,
+                created_at=m.created_at,
+            )
+        if src.rolling_summary and (upto_seq is None or upto_seq >= src.compacted_after_seq):
+            self.update_thread(
+                forked.id,
+                rolling_summary=src.rolling_summary,
+                compacted_after_seq=src.compacted_after_seq,
+            )
+        return self.get_thread(forked.id)
 
     def create_thread(
         self,
@@ -1200,6 +1255,7 @@ class HubDatabase:
             if row["multi_efforts_json"]
             else {},
             "scheduled_for": int(row["scheduled_for"]),
+            "trigger_type": row["trigger_type"] if "trigger_type" in row.keys() and row["trigger_type"] else "time",
             "status": row["status"] or "pending",
             "error": row["error"],
             "created_at": int(row["created_at"]),
@@ -1222,9 +1278,11 @@ class HubDatabase:
         multi_providers: list[str] | None = None,
         multi_models: dict[str, str] | None = None,
         multi_efforts: dict[str, str | None] | None = None,
+        trigger_type: str = "time",
     ) -> dict[str, Any]:
         task_id = str(uuid.uuid4())
         now = _now_ms()
+        trig = "on_pc_online" if str(trigger_type or "").strip() == "on_pc_online" else "time"
         with self._connect() as conn:
             conn.execute(
                 """
@@ -1232,8 +1290,8 @@ class HubDatabase:
                     id, thread_id, content, provider, model, reasoning_effort,
                     mode, project_path, handoff_strategy, attachment_ids_json,
                     approval_policy, multi_providers_json, multi_models_json,
-                    multi_efforts_json, scheduled_for, status, error, created_at, executed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)
+                    multi_efforts_json, scheduled_for, trigger_type, status, error, created_at, executed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL)
                 """,
                 (
                     task_id,
@@ -1251,6 +1309,7 @@ class HubDatabase:
                     json.dumps(multi_models, ensure_ascii=False) if multi_models else None,
                     json.dumps(multi_efforts, ensure_ascii=False) if multi_efforts else None,
                     int(scheduled_for),
+                    trig,
                     now,
                 ),
             )

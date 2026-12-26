@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING
 
@@ -56,6 +57,7 @@ def register_bridge_routes(app: web.Application, hub: OrchestratorHub) -> None:
                     if mtype == "hello":
                         await hub.bridge_service.register_worker(ws, payload, on_status_change=_broadcast_status)
                         await ws.send_str(json.dumps({"type": "hello_ack", "ok": True}))
+                        asyncio.create_task(hub.flush_pc_online_tasks())
                     elif mtype == "ping":
                         await ws.send_str(json.dumps({"type": "pong"}))
                     else:

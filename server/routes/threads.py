@@ -226,8 +226,24 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         tid = request.match_info["id"]
         hub.cancel_thread_run(tid)
         hub.diff_service.drop_baseline(tid)
+        hub.checkpoint_service.delete_thread_checkpoints(tid)
         deleted = hub.db.delete_thread(tid)
         return web.json_response({"deleted": deleted})
+
+    async def api_fork_thread(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        body = await request.json() if request.can_read_body else {}
+        upto_seq = body.get("upto_seq")
+        if upto_seq is not None:
+            try:
+                upto_seq = int(upto_seq)
+            except Exception:
+                upto_seq = None
+        title = body.get("title")
+        forked = hub.db.fork_thread(tid, upto_seq=upto_seq, title=title)
+        if not forked:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+        return web.json_response({"thread": forked.to_dict()}, status=201)
 
     async def api_delete_message(request: web.Request) -> web.Response:
         tid = request.match_info["id"]
@@ -379,8 +395,13 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         if not content and attachment_ids:
             content = "Ekli dosyaları incele ve değerlendir."
 
+        trigger_type = "on_pc_online" if str(body.get("trigger_type") or "").strip() == "on_pc_online" else "time"
         scheduled_for = int(body.get("scheduled_for") or 0)
-        if scheduled_for <= 0:
+        if trigger_type == "on_pc_online":
+            if scheduled_for <= 0:
+                import time as _t
+                scheduled_for = int(_t.time() * 1000)
+        elif scheduled_for <= 0:
             return web.json_response({"error": "Geçerli bir tarih/saat seçin."}, status=400)
 
         provider = str(body.get("provider") or thread.active_provider or "gemini")
@@ -405,6 +426,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
             multi_providers=body.get("multi_providers") if isinstance(body.get("multi_providers"), list) else [],
             multi_models=body.get("multi_models") if isinstance(body.get("multi_models"), dict) else {},
             multi_efforts=body.get("multi_efforts") if isinstance(body.get("multi_efforts"), dict) else {},
+            trigger_type=trigger_type,
         )
         await hub.broadcast({"type": "scheduled_task_updated", "task": task})
         return web.json_response({"task": task}, status=201)
@@ -535,6 +557,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
     app.router.add_get("/api/threads/{id}", api_get_thread)
     app.router.add_patch("/api/threads/{id}", api_patch_thread)
     app.router.add_delete("/api/threads/{id}", api_delete_thread)
+    app.router.add_post("/api/threads/{id}/fork", api_fork_thread)
     app.router.add_delete("/api/threads/{id}/messages/{msg_id}", api_delete_message)
     app.router.add_patch("/api/threads/{id}/messages/{msg_id}", api_patch_message)
     app.router.add_post("/api/threads/{id}/messages", api_send_message)

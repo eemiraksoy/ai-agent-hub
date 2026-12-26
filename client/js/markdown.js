@@ -319,10 +319,15 @@ export function renderMarkdown(raw) {
     }
     const cleanLang = escapeHtml(lang || "kod");
     const escapedCode = escapeHtml(code.replace(/\n$/, ""));
+    const canPreview = lowLang === "html" || lowLang === "htm" || lowLang === "svg";
+    const previewBtn = canPreview
+      ? `<button class="btn btn-sm preview-artifact-btn" data-artifact-code="${encodeURIComponent(code)}" data-artifact-lang="${cleanLang}" title="Güvenli izole alanda canlı önizle">▶ Önizle</button>`
+      : "";
     return hold(
       `<div class="code-block-wrap">` +
         `<div class="code-block-header"><span>${cleanLang}</span>` +
-        `<button class="btn btn-sm copy-code-btn" data-code="${encodeURIComponent(code)}">Kopyala</button></div>` +
+        `<div style="display:flex;gap:6px;align-items:center;">${previewBtn}` +
+        `<button class="btn btn-sm copy-code-btn" data-code="${encodeURIComponent(code)}">Kopyala</button></div></div>` +
         `<pre><code>${escapedCode}</code></pre></div>`
     );
   });

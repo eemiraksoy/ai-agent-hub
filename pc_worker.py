@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import platform
+import shutil
 import socket
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +133,25 @@ class RelayPCWorker:
             finally:
                 self._pending_approvals.pop(req_id, None)
 
+        staged_dir: Path | None = None
+        staged_images: list[str] = []
+        staged_extra_dirs: list[str] = []
         try:
+            att_files = msg.get("attachment_files") or []
+            if isinstance(att_files, list) and att_files:
+                staged_dir = Path(tempfile.mkdtemp(prefix="relay_bridge_att_"))
+                staged_extra_dirs.append(str(staged_dir))
+                for af in att_files:
+                    try:
+                        fname = Path(str(af.get("name") or "file")).name
+                        raw_b = base64.b64decode(str(af.get("b64") or ""))
+                        out_p = staged_dir / fname
+                        out_p.write_bytes(raw_b)
+                        if af.get("is_image"):
+                            staged_images.append(str(out_p))
+                    except Exception:
+                        pass
+
             res: AdapterRunResult = await adapter.run_turn(
                 run_id=run_id,
                 prompt=str(msg.get("prompt") or ""),
@@ -140,6 +161,8 @@ class RelayPCWorker:
                 on_event=_on_event,
                 model=msg.get("model"),
                 reasoning_effort=msg.get("reasoning_effort"),
+                image_paths=staged_images or None,
+                extra_dirs=staged_extra_dirs or None,
                 approval_policy=str(msg.get("approval_policy") or "auto"),
                 approval_callback=_on_approval,
             )
@@ -169,6 +192,8 @@ class RelayPCWorker:
                 },
             )
         finally:
+            if staged_dir and staged_dir.is_dir():
+                shutil.rmtree(staged_dir, ignore_errors=True)
             self._active_tasks.pop(run_id, None)
             self._active_run_provider.pop(run_id, None)
 

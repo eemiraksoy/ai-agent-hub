@@ -1,6 +1,6 @@
 {
-  "version": "1.7.2",
+  "version": "1.8.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Güvenlik & Hız Paketi: Drive-by CSRF/CSWSH koruması, global PIN brute-force kilidi, Tailscale Funnel proxy sertleştirmesi, uzaktan yönetim uç noktası kilidi, upload XSS/path-traversal koruması, DIL/SVG/Mermaid XSS sertleştirmesi, tek sorgulu sol bar + FTS5 arama, LRU Diff bellek sınırı ve mobil uyku dönüşü WS eşitleme"
+  "notes": "5 Yeni Süper Özellik: Mesaj Bazlı Dosya Checkpoint & 3-Durumlu Güvenli Geri Alma, Çoklu Gönder Yan Yana (Split-Pane) Karşılaştırma + Sohbet Dallanma (Fork), İzole Canlı HTML/Simülasyon Önizleme Çekmecesi, İzole Git Worktree Yönetimi ve 'PC Açılınca Çalıştır' Çevrimdışı Agent Kuyruğu"
 }

@@ -386,6 +386,23 @@ class TurnRunnerMixin:
                 thread.mode == "agent" or local_cli_missing
             )
             if use_pc_bridge:
+                import base64 as _b64
+                from pathlib import Path as _Path
+
+                bridge_atts: list[dict[str, str]] = []
+                for p_str in image_paths or []:
+                    try:
+                        fp = _Path(p_str)
+                        if fp.is_file() and fp.stat().st_size <= 8 * 1024 * 1024:
+                            bridge_atts.append(
+                                {
+                                    "name": fp.name,
+                                    "b64": _b64.b64encode(fp.read_bytes()).decode("ascii"),
+                                    "is_image": True,
+                                }
+                            )
+                    except Exception:
+                        pass
                 result = await self.bridge_service.execute_remote_turn(
                     run_id=run_id,
                     provider=provider,
@@ -398,6 +415,7 @@ class TurnRunnerMixin:
                     reasoning_effort=reasoning_effort,
                     approval_policy=approval_policy,
                     approval_callback=_on_approval_request,
+                    attachment_files=bridge_atts,
                 )
             else:
                 result = await adapter.run_turn(
@@ -453,14 +471,23 @@ class TurnRunnerMixin:
                     approval_callback=_on_approval_request,
                 )
 
-            def _compute_fs_changed() -> list[str]:
+            def _compute_fs_changed_and_checkpoint() -> tuple[list[str], dict[str, Any] | None]:
                 if thread.mode == "agent" and thread.project_path:
                     after_s = self.diff_service.snapshot_single_turn(thread.project_path)
-                    return self.diff_service.diff_between_snapshots(before_snap, after_s)
-                return []
+                    fs_c = self.diff_service.diff_between_snapshots(before_snap, after_s)
+                    combined = list(dict.fromkeys(result.modified_files + fs_c))
+                    cp = self.checkpoint_service.save_turn_checkpoint(
+                        thread_id=thread_id,
+                        message_id=assistant_message_id,
+                        project_path=thread.project_path,
+                        before_snap=before_snap,
+                        after_snap=after_s,
+                        modified_files=combined,
+                    )
+                    return combined, cp
+                return list(dict.fromkeys(result.modified_files)), None
 
-            fs_changed = await asyncio.to_thread(_compute_fs_changed)
-            all_modified = list(dict.fromkeys(result.modified_files + fs_changed))
+            all_modified, checkpoint_info = await asyncio.to_thread(_compute_fs_changed_and_checkpoint)
 
             final_content = result.text.strip() or "".join(accumulated_text).strip()
             auto_saved_memories: list[dict[str, Any]] = []
@@ -498,6 +525,8 @@ class TurnRunnerMixin:
             final_meta["duration_ms"] = duration_ms
             final_meta["started_at_ms"] = turn_started_ms
             final_meta["completed_at_ms"] = completed_at_ms
+            if checkpoint_info:
+                final_meta["checkpoint"] = checkpoint_info
             if mem_meta.get("referenced_threads"):
                 final_meta["referenced_threads"] = mem_meta["referenced_threads"]
             if mem_meta.get("auto_recalled_threads"):

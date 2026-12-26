@@ -349,13 +349,14 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
     return;
   }
 
-  // Schedule Mode: save message/agent task to fire automatically at chosen time
+  // Schedule Mode: save message/agent task to fire automatically at chosen time OR when PC comes online
   if (state.scheduleMode && !hasOverride) {
+    const trigType = state.scheduleTriggerType === "on_pc_online" ? "on_pc_online" : "time";
     const dtInput = document.getElementById("scheduleDateTimeInput");
     const rawDt = dtInput ? dtInput.value : "";
-    const targetMs = rawDt ? new Date(rawDt).getTime() : 0;
-    if (!targetMs || Number.isNaN(targetMs) || targetMs <= Date.now() + 5000) {
-      alert("Lütfen şu andan ileri bir tarih ve saat seçin.");
+    const targetMs = trigType === "on_pc_online" ? Date.now() : (rawDt ? new Date(rawDt).getTime() : 0);
+    if (trigType === "time" && (!targetMs || Number.isNaN(targetMs) || targetMs <= Date.now() + 5000)) {
+      alert("Lütfen şu andan ileri bir tarih ve saat seçin (veya 'PC Açılınca' seçeneğini kullanın).");
       return;
     }
     const attIds = readyAtts.map((a) => a.id);
@@ -391,12 +392,15 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
           attachment_ids: attIds,
           approval_policy: state.approvalPolicy || "auto",
           scheduled_for: targetMs,
+          trigger_type: trigType,
           multi_providers: useMulti ? state.multiSendProviders : [],
           multi_models: multiModels,
           multi_efforts: multiEfforts,
         },
       });
       state.scheduleMode = false;
+      state.scheduleTriggerType = "time";
+      document.getElementById("btnSchedOnPcOnline")?.classList.remove("active");
       renderFeatureBars();
       await loadScheduledTasks(thread.id);
     } catch (err) {

@@ -67,6 +67,14 @@ import {
   updateNotificationStatusUi,
 } from "./notifications.js";
 import {
+  bindPowerFeatureEvents,
+  forkThreadFromMessage,
+  loadWorktreeStatus,
+  openArtifactPreview,
+  restoreMessageCheckpoint,
+  toggleMultiSplitEnabled,
+} from "./power_features.js";
+import {
   bindRemoteAndMobileEvents,
   closeMobileSidebar,
   toggleSidebarResponsive,
@@ -587,6 +595,29 @@ export function bindEvents() {
       } catch (err) {
         alert(`Dosya açılamadı: ${err.message}`);
       }
+      return;
+    }
+    const previewArtBtn = e.target.closest(".preview-artifact-btn");
+    if (previewArtBtn) {
+      const code = decodeURIComponent(previewArtBtn.getAttribute("data-artifact-code") || "");
+      const lang = previewArtBtn.getAttribute("data-artifact-lang") || "html";
+      openArtifactPreview(code, lang);
+      return;
+    }
+    const toggleSplitBtn = e.target.closest("[data-toggle-multi-split]");
+    if (toggleSplitBtn) {
+      toggleMultiSplitEnabled();
+      renderMessages(false);
+      return;
+    }
+    const forkBtn = e.target.closest("[data-fork-mid]");
+    if (forkBtn && state.activeThread) {
+      await forkThreadFromMessage(forkBtn.getAttribute("data-fork-mid"), { loadThreads, selectThread });
+      return;
+    }
+    const cpBtn = e.target.closest("[data-restore-cp-mid]");
+    if (cpBtn && state.activeThread) {
+      await restoreMessageCheckpoint(cpBtn.getAttribute("data-restore-cp-mid"), { refreshDiff });
       return;
     }
     const copyBtn = e.target.closest(".copy-code-btn");
@@ -1440,4 +1471,25 @@ export function bindEvents() {
   bindMemoryEvents();
   bindRemoteAndMobileEvents();
   bindUsageEvents();
+  bindPowerFeatureEvents();
+
+  // Refresh Git Worktree status bar whenever Diff Drawer is toggled open
+  const diffToggle = document.getElementById("btnToggleDiff");
+  if (diffToggle) {
+    diffToggle.addEventListener("click", () => {
+      setTimeout(() => {
+        const d = document.getElementById("diffDrawer");
+        if (d && !d.classList.contains("hidden") && state.activeThread) {
+          loadWorktreeStatus(state.activeThread.id, {
+            refreshDiff,
+            onThreadUpdated: (t) => {
+              upsertThreadInList(t);
+              renderTopbar();
+              renderSidebarList();
+            },
+          });
+        }
+      }, 60);
+    });
+  }
 }
