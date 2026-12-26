@@ -219,6 +219,10 @@ class HubDatabase:
                 conn.execute("ALTER TABLE messages ADD COLUMN reasoning_effort TEXT;")
             if "attachments_json" not in mcols:
                 conn.execute("ALTER TABLE messages ADD COLUMN attachments_json TEXT;")
+            if "is_starred" not in mcols:
+                conn.execute("ALTER TABLE messages ADD COLUMN is_starred INTEGER NOT NULL DEFAULT 0;")
+            if "is_pinned" not in mcols:
+                conn.execute("ALTER TABLE messages ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0;")
 
             apcols = {
                 r["name"]
@@ -605,6 +609,8 @@ class HubDatabase:
                 row["attachments_json"] if "attachments_json" in row.keys() else None, []
             ),
             handoff_meta=_loads(row["handoff_meta_json"], None),
+            is_starred=bool(row["is_starred"]) if "is_starred" in row.keys() else False,
+            is_pinned=bool(row["is_pinned"]) if "is_pinned" in row.keys() else False,
             created_at=row["created_at"],
         )
 
@@ -690,6 +696,8 @@ class HubDatabase:
         tool_events: list[dict[str, Any]] | None = None,
         modified_files: list[str] | None = None,
         handoff_meta: dict[str, Any] | None = None,
+        is_starred: bool | None = None,
+        is_pinned: bool | None = None,
         created_at: int | None = None,
     ) -> Message | None:
         fields: dict[str, Any] = {}
@@ -701,6 +709,10 @@ class HubDatabase:
             fields["modified_files_json"] = json.dumps(modified_files, ensure_ascii=False)
         if handoff_meta is not None:
             fields["handoff_meta_json"] = json.dumps(handoff_meta, ensure_ascii=False)
+        if is_starred is not None:
+            fields["is_starred"] = 1 if is_starred else 0
+        if is_pinned is not None:
+            fields["is_pinned"] = 1 if is_pinned else 0
         if created_at is not None:
             fields["created_at"] = int(created_at)
         if not fields:
@@ -998,6 +1010,46 @@ class HubDatabase:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM autopilot_plans WHERE id = ?", (plan_id,))
             return cur.rowcount > 0
+
+    def list_autopilot_plans(self, status: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM autopilot_plans WHERE status = ? ORDER BY updated_at DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM autopilot_plans ORDER BY updated_at DESC"
+                ).fetchall()
+            return [self._row_to_autopilot_plan(r) for r in rows]
+
+    def recover_interrupted_autopilot_plans(self) -> list[dict[str, Any]]:
+        """Sunucu yeniden başladığında `running` / `waiting_quota` kalmış Otopilot planlarını güvenle duraklatır."""
+        recovered: list[dict[str, Any]] = []
+        for st in ("running", "waiting_quota"):
+            for plan in self.list_autopilot_plans(status=st):
+                phases = plan.get("phases") or []
+                idx = int(plan.get("current_phase_idx") or 0)
+                phase_title = ""
+                if 0 <= idx < len(phases):
+                    phase_title = str(phases[idx].get("title") or f"Faz {idx + 1}")
+                    if phases[idx].get("status") == "running":
+                        phases[idx]["status"] = "pending"
+                note = (
+                    f"⚠️ Yarım kalan çalışma tespit edildi (sunucu yeniden başlatıldı"
+                    + (f" — yarım kalan adım: {phase_title}" if phase_title else "")
+                    + "). 'Devam Et' ile kaldığı fazdan sürdürebilirsiniz."
+                )
+                updated = self.update_autopilot_plan(
+                    plan["id"],
+                    status="paused",
+                    phases=phases,
+                    status_note=note,
+                )
+                if updated:
+                    recovered.append(updated)
+        return recovered
 
     # ------------------------------------------------------------------
     # Scheduled Tasks (Zamanlamalı Görevler — persistent across restarts)

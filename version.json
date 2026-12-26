@@ -1,6 +1,6 @@
 {
-  "version": "1.5.7",
+  "version": "1.5.8",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Tam modüler mimari: server/app.py -> server/core/* + server/routes/* (78 satır giriş noktası), client/app.js -> client/js/* (13 ES modülü) ve client/styles.css -> client/css/* (7 stil modülü)"
+  "notes": "Günlük konfor ve sentez paketi: Mesaj kuyruğu, Çoklu Gönderim altında tek tık Sentezle / Çelişkileri Bul / En İyisini Seç, sohbet içi arama (Ctrl+F) + favori filtresi, mesaj yıldızlama ve sabitleme, Başka AI ile yeniden cevapla/doğrula menüsü ve yarım kalan Otopilot kurtarma"
 }

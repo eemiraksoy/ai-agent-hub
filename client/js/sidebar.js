@@ -1,5 +1,11 @@
 import { apiFetch, syncModelAndEffortForProvider } from "./api.js";
 import { loadThreadAutopilotPlan, renderAutopilotConfigBar } from "./autopilot.js";
+import {
+  closeChatSearch,
+  renderInterruptedAutopilotBanner,
+  renderMessageQueueBar,
+  renderPinnedMessagesBar,
+} from "./chat_tools.js";
 import { renderPendingAttachments } from "./composer.js";
 import { renderComposerState, renderMessages, updateRunningUi } from "./messages.js";
 import { closeDiffDrawer, refreshDiff } from "./modals.js";
@@ -147,7 +153,9 @@ export async function loadThreads(query = "") {
   state.threads = data.threads || [];
   state.projects = data.projects || [];
   state.activeThreadIds = new Set(data.active_thread_ids || []);
+  state.interruptedAutopilotPlans = data.interrupted_autopilot_plans || [];
   renderSidebarList();
+  renderInterruptedAutopilotBanner(selectThread);
 }
 
 export async function syncLocalHistory(showToast = false) {
@@ -254,7 +262,10 @@ export async function selectThread(threadId) {
   renderSidebarList();
   renderTopbar();
   renderComposerState();
+  closeChatSearch();
   renderMessages(true);
+  renderPinnedMessagesBar();
+  renderMessageQueueBar();
   updateRunningUi();
 
   if (desiredMode === "agent" && state.selectedProjectPath) {

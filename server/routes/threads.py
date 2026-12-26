@@ -45,11 +45,24 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         q = request.query.get("q")
         threads = [t.to_dict() for t in hub.db.list_threads(search=q)]
         projects = [p.to_dict() for p in hub.db.list_projects()]
+        interrupted_plans = [
+            {
+                "id": p["id"],
+                "thread_id": p["thread_id"],
+                "goal": p["goal"],
+                "current_phase_idx": p["current_phase_idx"],
+                "phase_count": len(p.get("phases") or []),
+                "status_note": p.get("status_note") or "",
+            }
+            for p in hub.db.list_autopilot_plans(status="paused")
+            if "yeniden başlatıldı" in (p.get("status_note") or "").lower()
+        ]
         return web.json_response(
             {
                 "threads": threads,
                 "projects": projects,
                 "active_thread_ids": list(hub.active_runs.keys()),
+                "interrupted_autopilot_plans": interrupted_plans,
             }
         )
 
@@ -205,6 +218,23 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         mid = request.match_info["msg_id"]
         deleted = hub.db.delete_message(tid, mid)
         return web.json_response({"deleted": deleted})
+
+    async def api_patch_message(request: web.Request) -> web.Response:
+        tid = request.match_info["id"]
+        mid = request.match_info["msg_id"]
+        body = await request.json()
+        is_starred = body.get("is_starred") if "is_starred" in body else None
+        is_pinned = body.get("is_pinned") if "is_pinned" in body else None
+        if is_starred is None and is_pinned is None:
+            return web.json_response({"error": "Güncellenecek alan belirtilmedi."}, status=400)
+        msg = hub.db.update_message(
+            mid,
+            is_starred=bool(is_starred) if is_starred is not None else None,
+            is_pinned=bool(is_pinned) if is_pinned is not None else None,
+        )
+        if not msg or msg.thread_id != tid:
+            return web.json_response({"error": "Mesaj bulunamadı."}, status=404)
+        return web.json_response({"message": msg.to_dict()})
 
     async def api_patch_project(request: web.Request) -> web.Response:
         pid = request.match_info["id"]
@@ -488,6 +518,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
     app.router.add_patch("/api/threads/{id}", api_patch_thread)
     app.router.add_delete("/api/threads/{id}", api_delete_thread)
     app.router.add_delete("/api/threads/{id}/messages/{msg_id}", api_delete_message)
+    app.router.add_patch("/api/threads/{id}/messages/{msg_id}", api_patch_message)
     app.router.add_post("/api/threads/{id}/messages", api_send_message)
     app.router.add_post("/api/threads/{id}/messages/multi", api_send_multi_message)
     app.router.add_get("/api/schedules", api_list_schedules)

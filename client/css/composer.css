@@ -800,3 +800,76 @@
 .hidden {
   display: none !important;
 }
+
+/* v1.5.8 Message Queue Strip (hidden when queue is empty) */
+.message-queue-bar {
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  border-radius: 10px;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.queue-bar-header {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.queue-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.queue-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.queue-idx {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.queue-del-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 5px;
+  font-size: 11.5px;
+}
+
+.queue-del-btn:hover {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+
+#btnSend.queue-mode {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+}
+
+#btnSend.queue-mode:hover {
+  background: rgba(59, 130, 246, 0.28);
+}

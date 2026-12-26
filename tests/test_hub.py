@@ -786,6 +786,42 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 dr = await client.delete(f"/api/schedules/{sid}")
                 self.assertTrue((await dr.json())["deleted"])
 
+                # v1.5.8: Message star/pin persistence via PATCH /api/threads/{id}/messages/{msg_id}
+                m_target = db.add_message(tid, "assistant", "Önemli RF formülü", provider="gemini")
+                pr = await client.patch(
+                    f"/api/threads/{tid}/messages/{m_target.id}",
+                    json={"is_starred": True, "is_pinned": True},
+                )
+                self.assertEqual(pr.status, 200)
+                pm = (await pr.json())["message"]
+                self.assertTrue(pm["is_starred"])
+                self.assertTrue(pm["is_pinned"])
+
+                tr = await client.get(f"/api/threads/{tid}")
+                fetched = [x for x in (await tr.json())["messages"] if x["id"] == m_target.id][0]
+                self.assertTrue(fetched["is_starred"])
+                self.assertTrue(fetched["is_pinned"])
+
+                # v1.5.8: Interrupted Autopilot crash recovery on restart
+                ap = db.create_autopilot_plan(
+                    thread_id=tid,
+                    goal="LNA analiz testi",
+                    provider_order=["codex", "gemini"],
+                    phases=[
+                        {"id": "p1", "title": "Hesaplama", "status": "completed"},
+                        {"id": "p2", "title": "MATLAB doğrulama", "status": "running"},
+                    ],
+                )
+                db.update_autopilot_plan(ap["id"], status="running", current_phase_idx=1)
+                recovered = db.recover_interrupted_autopilot_plans()
+                self.assertEqual(len(recovered), 1)
+                self.assertEqual(recovered[0]["status"], "paused")
+                self.assertEqual(recovered[0]["phases"][1]["status"], "pending")
+                self.assertIn("MATLAB doğrulama", recovered[0]["status_note"])
+
+                tlist = await (await client.get("/api/threads")).json()
+                self.assertEqual(len(tlist.get("interrupted_autopilot_plans", [])), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

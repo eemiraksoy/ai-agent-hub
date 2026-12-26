@@ -1,5 +1,7 @@
 import { apiFetch } from "./api.js";
 import { renderAutopilotPlanCard, showAutopilotNotification, updateAutopilotLiveActivity } from "./autopilot.js";
+import { flushNextQueuedMessage } from "./chat_tools.js";
+import { sendMessage } from "./composer.js";
 import {
   renderMessages,
   scheduleStreamingMessageDom,
@@ -304,6 +306,9 @@ export function handleWsEvent(ev) {
     showReplyNotification(ev);
     renderSidebarList();
     updateRunningUi();
+    if (!ev.multi_still_running && !ev.cancelled && ev.thread_id) {
+      flushNextQueuedMessage(ev.thread_id, sendMessage);
+    }
     return;
   }
 

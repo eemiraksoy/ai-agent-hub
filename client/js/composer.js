@@ -1,5 +1,6 @@
 import { apiFetch, syncModelAndEffortForProvider } from "./api.js";
 import { generateAutopilotPlanFromComposer } from "./autopilot.js";
+import { enqueueMessageForThread } from "./chat_tools.js";
 import {
   renderComposerState,
   renderMessages,
@@ -264,11 +265,15 @@ export async function runCompact(focusNote = "", useAi = true) {
   }
 }
 
-export async function sendMessage(overrideText = null, overrideProvider = null) {
+export async function sendMessage(overrideText = null, overrideProvider = null, opts = null) {
   const hasOverride = typeof overrideText === "string";
   const input = document.getElementById("promptInput");
   let text = hasOverride ? overrideText.trim() : input.value.trim();
-  const readyAtts = hasOverride ? [] : state.pendingAttachments.filter((a) => !a._converting);
+  const readyAtts = hasOverride
+    ? Array.isArray(opts?.attachments)
+      ? opts.attachments
+      : []
+    : state.pendingAttachments.filter((a) => !a._converting);
   if (!text && !readyAtts.length) return;
   ensureNotificationPermission();
 
@@ -300,6 +305,33 @@ export async function sendMessage(overrideText = null, overrideProvider = null) 
 
   if (state.pendingAttachments.some((a) => a._converting) && !hasOverride) {
     alert("Dosya dönüştürme işlemi henüz devam ediyor, lütfen 1-2 saniye bekleyin.");
+    return;
+  }
+
+  // Message Queue: if AI is currently running on this thread, queue message cleanly instead of failing!
+  const isCurrentThreadRunning = Boolean(
+    state.activeThread && state.activeThreadIds.has(state.activeThread.id)
+  );
+  if (isCurrentThreadRunning && !state.scheduleMode) {
+    const draftKeyBeforeQueue = getCurrentDraftKey();
+    enqueueMessageForThread(state.activeThread.id, {
+      text,
+      provider: overrideProvider || state.selectedProvider,
+      model: opts?.model ?? state.selectedModel,
+      effort: opts?.effort ?? state.selectedEffort,
+      mode: opts?.mode || state.selectedMode,
+      project_path: state.selectedProjectPath,
+      handoff_strategy: state.selectedStrategy,
+      attachments: readyAtts,
+      approval_policy: state.approvalPolicy || "auto",
+    });
+    if (!hasOverride) {
+      input.value = "";
+      input.style.height = "auto";
+      state.pendingAttachments = [];
+      delete state.draftsByThread[draftKeyBeforeQueue];
+      renderPendingAttachments();
+    }
     return;
   }
 

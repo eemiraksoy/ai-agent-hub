@@ -1,4 +1,10 @@
 import { getModelDisplayLabel, syncModelAndEffortForProvider } from "./api.js";
+import {
+  buildMultiSynthesisBarHtml,
+  findMultiReplyGroupEndingAt,
+  renderMessageQueueBar,
+  renderPinnedMessagesBar,
+} from "./chat_tools.js";
 import { startNewChatFlow, startNewProjectFlow } from "./composer.js";
 import { renderMarkdown, renderMermaidDiagrams } from "./markdown.js";
 import { renderChatMinimap } from "./minimap.js";
@@ -112,10 +118,32 @@ export function updateSwitchNotice() {
 }
 
 export function updateRunningUi() {
-  const isRunning =
-    state.activeThread && state.activeThreadIds.has(state.activeThread.id);
-  document.getElementById("btnSend").classList.toggle("hidden", Boolean(isRunning));
-  document.getElementById("btnStop").classList.toggle("hidden", !isRunning);
+  const isRunning = Boolean(
+    state.activeThread && state.activeThreadIds.has(state.activeThread.id)
+  );
+  const sendBtn = document.getElementById("btnSend");
+  const stopBtn = document.getElementById("btnStop");
+  if (sendBtn) {
+    sendBtn.classList.remove("hidden");
+    sendBtn.classList.toggle("queue-mode", isRunning);
+    if (isRunning) {
+      sendBtn.textContent = "+ Kuyruğa Ekle";
+      sendBtn.title = "AI çalışırken sıradaki mesajınızı kuyruğa ekleyin; mevcut yanıt bitince otomatik gönderilir";
+    } else if (state.scheduleMode) {
+      sendBtn.textContent = "⏰ Zamanla";
+      sendBtn.title = "Mesajı seçilen saatte otomatik gönder";
+    } else if (state.multiSendMode) {
+      sendBtn.textContent = `🔀 ${state.multiSendProviders.length} AI'a Gönder`;
+      sendBtn.title = "Seçilen AI'lara aynı anda gönder";
+    } else {
+      sendBtn.textContent = "Gönder ↵";
+      sendBtn.title = "Mesajı gönder (Enter)";
+    }
+  }
+  if (stopBtn) {
+    stopBtn.classList.toggle("hidden", !isRunning);
+  }
+  renderMessageQueueBar();
 }
 
 export function renderMessages(scrollToBottom = false) {
@@ -168,14 +196,20 @@ export function renderMessages(scrollToBottom = false) {
   const visibleMsgs = state.messages.slice(startIdx);
 
   inner.innerHTML = visibleMsgs
-    .map((msg) =>
-      renderSingleMessageHtml(
-        msg,
-        isThreadRunning && msg.id === lastId && msg.role === "assistant"
-      )
-    )
+    .map((msg, localIdx) => {
+      const globalIdx = startIdx + localIdx;
+      const isStreamingThis =
+        isThreadRunning && msg.id === lastId && msg.role === "assistant";
+      const multiGroup =
+        !isStreamingThis && !isThreadRunning
+          ? findMultiReplyGroupEndingAt(state.messages, globalIdx)
+          : null;
+      return renderSingleMessageHtml(msg, isStreamingThis, multiGroup);
+    })
     .join("");
 
+  renderPinnedMessagesBar();
+  renderMessageQueueBar();
   updateContextTokenCounter();
   renderOverviewPanel();
   renderMermaidDiagrams();
@@ -425,7 +459,7 @@ export function updateContextTokenCounter() {
   }
 }
 
-export function renderSingleMessageHtml(msg, isStreaming) {
+export function renderSingleMessageHtml(msg, isStreaming, multiGroup = null) {
   if (msg.role === "system") {
     const meta = msg.handoff_meta || {};
     if (meta.type === "compact") {
@@ -544,27 +578,56 @@ export function renderSingleMessageHtml(msg, isStreaming) {
   }
 
   let actionsHtml = "";
-  if (!isStreaming && msg.id) {
+  const isStarred = Boolean(msg.is_starred);
+  const isPinned = Boolean(msg.is_pinned);
+  if (!isStreaming && msg.id && !msg._optimistic) {
+    const starBtn = `<button class="msg-act-btn ${isStarred ? "active-star" : ""}" data-star-mid="${escapeHtml(msg.id)}" title="${isStarred ? "Favorilerden çıkar" : "Favorilere ekle"}">${isStarred ? "⭐" : "☆"}</button>`;
+    const pinBtn = `<button class="msg-act-btn ${isPinned ? "active-pin" : ""}" data-pin-mid="${escapeHtml(msg.id)}" title="${isPinned ? "Sabitlemeyi kaldır" : "Sohbetin üstüne sabitle"}">📌</button>`;
     if (isUser) {
       actionsHtml = `
         <div class="msg-actions-bar">
           <button class="msg-act-btn" data-copy-mid="${escapeHtml(msg.id)}" title="Mesajı Kopyala">📋 Kopyala</button>
+          ${starBtn}
+          ${pinBtn}
           <button class="msg-act-btn" data-del-mid="${escapeHtml(msg.id)}" title="Mesajı Sil">🗑 Sil</button>
         </div>
       `;
     } else {
-      const altProv = prov === "codex" ? "gemini" : "codex";
-      const altLabel = altProv === "codex" ? "ChatGPT" : "Gemini";
+      const otherProvs = ["gemini", "claude", "codex"].filter((p) => p !== prov);
+      const retryItems = otherProvs
+        .map((p) => {
+          const pm = getProviderMeta(p, state.selectedMode);
+          return `<button type="button" class="mini-ai-opt" data-retry-mid="${escapeHtml(msg.id)}" data-retry-prov="${p}">${pm.icon} ${escapeHtml(pm.label)} ile cevapla</button>`;
+        })
+        .join("");
+      const verifyItems = otherProvs
+        .map((p) => {
+          const pm = getProviderMeta(p, state.selectedMode);
+          return `<button type="button" class="mini-ai-opt" data-verify-mid="${escapeHtml(msg.id)}" data-verify-prov="${p}">🔍 ${escapeHtml(pm.label)} ile doğrula</button>`;
+        })
+        .join("");
       actionsHtml = `
         <div class="msg-actions-bar">
           <button class="msg-act-btn" data-copy-mid="${escapeHtml(msg.id)}" title="Markdown Olarak Kopyala">📋 Kopyala</button>
           <button class="msg-act-btn" data-regen-mid="${escapeHtml(msg.id)}" title="Aynı modelle yeniden üret">↻ Yeniden Üret</button>
-          <button class="msg-act-btn cross-check-btn" data-verify-mid="${escapeHtml(msg.id)}" data-verify-prov="${altProv}" title="Bu cevabı ${altLabel} ile teknik ve matematiksel olarak doğrulat">🔍 ${altLabel} ile Doğrula</button>
+          <span class="mini-ai-menu-wrap">
+            <button type="button" class="msg-act-btn cross-check-btn" data-other-ai-trigger="${escapeHtml(msg.id)}" title="Başka AI ile yeniden cevapla veya bu cevabı doğrulat">🔀 Başka AI ▾</button>
+            <div class="mini-ai-popover hidden" data-other-ai-popover="${escapeHtml(msg.id)}">
+              <div class="mini-ai-popover-title">Yeniden Cevapla</div>
+              ${retryItems}
+              <div class="mini-ai-popover-sep"></div>
+              <div class="mini-ai-popover-title">Bu Cevabı Doğrula</div>
+              ${verifyItems}
+            </div>
+          </span>
+          ${starBtn}
+          ${pinBtn}
           <button class="msg-act-btn" data-del-mid="${escapeHtml(msg.id)}" title="Mesajı Sil">🗑 Sil</button>
         </div>
       `;
     }
   }
+  const multiSynthHtml = multiGroup ? buildMultiSynthesisBarHtml(multiGroup) : "";
 
   const rawText = String(msg.content || "");
   const lineCount = rawText ? rawText.split("\n").length : 0;
@@ -605,6 +668,7 @@ export function renderSingleMessageHtml(msg, isStreaming) {
       ${filesHtml}
       ${actionsHtml}
     </article>
+    ${multiSynthHtml}
   `;
 }
 

@@ -24,8 +24,13 @@ export function renderFeatureBars() {
   if (btnSched) btnSched.classList.toggle("active", Boolean(state.scheduleMode));
   if (schedBar) schedBar.classList.toggle("hidden", !state.scheduleMode);
 
+  const isRunning = Boolean(
+    state.activeThread && state.activeThreadIds.has(state.activeThread.id)
+  );
   if (sendBtn && !state.autopilotMode) {
-    if (state.scheduleMode) {
+    if (isRunning && !state.scheduleMode) {
+      sendBtn.textContent = "+ Kuyruğa Ekle";
+    } else if (state.scheduleMode) {
       const dtVal = document.getElementById("scheduleDateTimeInput")?.value || "";
       const hhmm = dtVal.includes("T") ? dtVal.split("T")[1].slice(0, 5) : "";
       sendBtn.textContent = hhmm ? `⏰ Zamanla (${hhmm})` : "⏰ Zamanla";

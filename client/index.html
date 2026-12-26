@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261225f" />
+  <link rel="stylesheet" href="/styles.css?v=20261226a" />
 </head>
 <body>
   <div class="app-shell">
@@ -120,6 +120,11 @@
             ± Diff <span id="diffCountBadge" class="mode-tag">0</span>
           </button>
 
+          <!-- In-Chat Search Trigger (Ctrl+F) -->
+          <button id="btnChatSearch" class="btn btn-sm" title="Sohbet içinde ara veya favorileri filtrele (Ctrl+F)">
+            🔍
+          </button>
+
           <!-- Right Overview Panel Toggle -->
           <button id="btnToggleOverview" class="btn btn-sm" title="Sağ Genel Bakış (Overview) panelini aç/kapat">
             ◫ Genel Bakış
@@ -127,10 +132,26 @@
         </div>
       </header>
 
+      <!-- INTERRUPTED AUTOPILOT RECOVERY BANNER (hidden unless interrupted plans exist) -->
+      <div id="interruptedAutopilotBanner" class="interrupted-ap-banner hidden"></div>
+
       <!-- WORKSPACE BODY -->
       <div class="workspace-body">
         <section class="chat-column">
           <div class="messages-stage">
+            <!-- Pinned Messages Slim Bar (only visible when thread has pinned messages) -->
+            <div id="pinnedMessagesBar" class="pinned-messages-bar hidden"></div>
+
+            <!-- Floating In-Chat Search Bar (Ctrl+F) -->
+            <div id="chatSearchBar" class="chat-search-bar hidden">
+              <input id="chatSearchInput" type="text" class="chat-search-input" placeholder="Sohbette ara..." />
+              <span id="chatSearchCount" class="chat-search-count"></span>
+              <button id="btnChatSearchStarred" type="button" class="btn btn-sm chat-search-star-btn" title="Sadece yıldızlı (favori) mesajları göster">⭐</button>
+              <button id="btnChatSearchPrev" type="button" class="btn btn-sm" title="Önceki eşleşme">↑</button>
+              <button id="btnChatSearchNext" type="button" class="btn btn-sm" title="Sonraki eşleşme">↓</button>
+              <button id="btnChatSearchClose" type="button" class="btn btn-sm" title="Aramayı kapat (Esc)">✕</button>
+            </div>
+
             <!-- Antigravity-style Vertical Turn Navigator Minimap -->
             <div id="chatMinimapRail" class="chat-minimap-rail hidden" aria-label="Sohbet mesaj gezinme şeridi"></div>
             <div id="chatMinimapTooltip" class="chat-minimap-tooltip hidden"></div>
@@ -293,6 +314,9 @@
 
                 <!-- Live Interactive Approval Requests (e.g. Gmail / MCP / Shell) -->
                 <div id="approvalRequestsBar" class="approval-requests-bar hidden"></div>
+
+                <!-- Queued Messages Strip (only visible when messages are queued while AI runs) -->
+                <div id="messageQueueBar" class="message-queue-bar hidden"></div>
 
                 <!-- Pending Attachments Chips -->
                 <div id="attachmentStrip" class="attachment-strip hidden"></div>
@@ -649,6 +673,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261225f"></script>
+  <script type="module" src="/app.js?v=20261226a"></script>
 </body>
 </html>

@@ -63,6 +63,8 @@ class Message:
     modified_files: list[str] = field(default_factory=list)
     attachments: list[dict[str, Any]] = field(default_factory=list)
     handoff_meta: dict[str, Any] | None = None
+    is_starred: bool = False
+    is_pinned: bool = False
     created_at: int = 0
 
     def to_dict(self) -> dict[str, Any]:

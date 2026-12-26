@@ -1,6 +1,17 @@
 import { apiFetch, syncModelAndEffortForProvider } from "./api.js";
 import { bindAutopilotEvents, renderAutopilotPlanCard } from "./autopilot.js";
 import {
+  buildSynthesisPrompt,
+  closeChatSearch,
+  jumpToMessageById,
+  navigateChatSearch,
+  openChatSearch,
+  removeQueuedMessage,
+  runChatSearch,
+  syncStarFilterButton,
+  toggleMessageFlag,
+} from "./chat_tools.js";
+import {
   applyPluginToPendingAttachments,
   ensureActiveThread,
   openMarkdownPreview,
@@ -588,6 +599,71 @@ export function bindEvents() {
       }
       return;
     }
+    const starBtn = e.target.closest("[data-star-mid]");
+    if (starBtn && state.activeThread) {
+      await toggleMessageFlag(starBtn.getAttribute("data-star-mid"), "is_starred", renderMessages);
+      return;
+    }
+    const pinBtn = e.target.closest("[data-pin-mid]");
+    if (pinBtn && state.activeThread) {
+      await toggleMessageFlag(pinBtn.getAttribute("data-pin-mid"), "is_pinned", renderMessages);
+      return;
+    }
+    const otherTrigger = e.target.closest("[data-other-ai-trigger]");
+    if (otherTrigger) {
+      e.stopPropagation();
+      const mid = otherTrigger.getAttribute("data-other-ai-trigger");
+      const pop = document.querySelector(`[data-other-ai-popover="${CSS.escape(mid)}"]`);
+      document.querySelectorAll(".mini-ai-popover").forEach((p) => {
+        if (p !== pop) p.classList.add("hidden");
+      });
+      if (pop) pop.classList.toggle("hidden");
+      return;
+    }
+    const retryBtn = e.target.closest("[data-retry-mid]");
+    if (retryBtn && state.activeThread) {
+      const mid = retryBtn.getAttribute("data-retry-mid");
+      const targetProv = retryBtn.getAttribute("data-retry-prov");
+      document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
+      const idx = state.messages.findIndex((x) => x.id === mid);
+      const prevUser = [...state.messages.slice(0, idx)].reverse().find((x) => x.role === "user");
+      if (prevUser && targetProv) {
+        await sendMessage(prevUser.content, targetProv);
+      }
+      return;
+    }
+    const synthTrigger = e.target.closest("[data-synth-mode]");
+    if (synthTrigger) {
+      e.stopPropagation();
+      const bar = synthTrigger.closest(".multi-synth-bar");
+      const pop = bar?.querySelector("[data-synth-popover]");
+      if (bar && pop) {
+        const mode = synthTrigger.getAttribute("data-synth-mode");
+        const prevMode = pop.getAttribute("data-active-mode");
+        const wasOpen = !pop.classList.contains("hidden");
+        document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
+        if (!wasOpen || prevMode !== mode) {
+          pop.setAttribute("data-active-mode", mode);
+          pop.setAttribute("data-active-ids", synthTrigger.getAttribute("data-synth-ids") || "");
+          pop.classList.remove("hidden");
+        }
+      }
+      return;
+    }
+    const synthRunBtn = e.target.closest("[data-synth-run-prov]");
+    if (synthRunBtn && state.activeThread) {
+      const targetProv = synthRunBtn.getAttribute("data-synth-run-prov");
+      const pop = synthRunBtn.closest("[data-synth-popover]");
+      const mode = pop?.getAttribute("data-active-mode") || "synthesize";
+      const ids = (pop?.getAttribute("data-active-ids") || "").split(",").filter(Boolean);
+      document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
+      const groupMsgs = ids
+        .map((id) => state.messages.find((m) => m.id === id))
+        .filter(Boolean);
+      const promptSynth = buildSynthesisPrompt(mode, groupMsgs);
+      await sendMessage(promptSynth, targetProv);
+      return;
+    }
     const regenBtn = e.target.closest("[data-regen-mid]");
     if (regenBtn && state.activeThread) {
       const mid = regenBtn.getAttribute("data-regen-mid");
@@ -601,6 +677,7 @@ export function bindEvents() {
     const verifyBtn = e.target.closest("[data-verify-mid]");
     if (verifyBtn && state.activeThread) {
       const targetProv = verifyBtn.getAttribute("data-verify-prov");
+      document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
       const promptVerify =
         "Yukarıdaki son yanıtı bağımsız olarak kontrol et: matematiksel işlemler, formüller, mantık ve teknik doğruluk açısından bir hata veya eksik var mı? Varsa net şekilde düzelt, doğruysa kısaca onayla.";
       await sendMessage(promptVerify, targetProv);
@@ -1081,6 +1158,11 @@ export function bindEvents() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       openCmdPalette();
+    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+      if (state.activeThread && state.messages.length) {
+        e.preventDefault();
+        openChatSearch(false);
+      }
     } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
       startNewChatFlow();
@@ -1093,6 +1175,10 @@ export function bindEvents() {
       const pBtn = document.querySelector(`.provider-btn[data-provider="${map[e.key]}"]`);
       if (pBtn) pBtn.click();
     } else if (e.key === "Escape") {
+      if (state.chatSearchOpen) {
+        closeChatSearch();
+      }
+      document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
       ["cmdPaletteModal", "exportModal", "moveProjectModal", "projectModal", "mdPreviewModal", "autopilotPlanModal"].forEach((id) => {
         const m = document.getElementById(id);
         if (m) m.classList.add("hidden");
@@ -1102,6 +1188,71 @@ export function bindEvents() {
       if (sm) sm.classList.add("hidden");
     }
   });
+
+  // Close inline AI popovers on outside click
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".mini-ai-menu-wrap") && !e.target.closest(".multi-synth-bar")) {
+      document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
+    }
+  });
+
+  // In-Chat Search Bar (Ctrl+F)
+  const btnChatSearch = document.getElementById("btnChatSearch");
+  if (btnChatSearch) {
+    btnChatSearch.onclick = () => {
+      if (state.chatSearchOpen) closeChatSearch();
+      else openChatSearch(false);
+    };
+  }
+  const chatSearchInput = document.getElementById("chatSearchInput");
+  if (chatSearchInput) {
+    chatSearchInput.addEventListener("input", () => runChatSearch(chatSearchInput.value, renderMessages));
+    chatSearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        navigateChatSearch(e.shiftKey ? -1 : 1, renderMessages);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeChatSearch();
+      }
+    });
+  }
+  const btnSearchPrev = document.getElementById("btnChatSearchPrev");
+  if (btnSearchPrev) btnSearchPrev.onclick = () => navigateChatSearch(-1, renderMessages);
+  const btnSearchNext = document.getElementById("btnChatSearchNext");
+  if (btnSearchNext) btnSearchNext.onclick = () => navigateChatSearch(1, renderMessages);
+  const btnSearchStar = document.getElementById("btnChatSearchStarred");
+  if (btnSearchStar) {
+    btnSearchStar.onclick = () => {
+      state.chatSearchStarredOnly = !state.chatSearchStarredOnly;
+      syncStarFilterButton();
+      runChatSearch(chatSearchInput?.value || "", renderMessages);
+    };
+  }
+  const btnSearchClose = document.getElementById("btnChatSearchClose");
+  if (btnSearchClose) btnSearchClose.onclick = () => closeChatSearch();
+
+  // Pinned Messages Bar jump handler
+  const pinnedBar = document.getElementById("pinnedMessagesBar");
+  if (pinnedBar) {
+    pinnedBar.onclick = (e) => {
+      const chip = e.target.closest("[data-jump-mid]");
+      if (chip) {
+        jumpToMessageById(chip.getAttribute("data-jump-mid"), renderMessages);
+      }
+    };
+  }
+
+  // Message Queue Bar remove handler
+  const queueBar = document.getElementById("messageQueueBar");
+  if (queueBar) {
+    queueBar.onclick = (e) => {
+      const del = e.target.closest("[data-remove-qid]");
+      if (del && state.activeThread) {
+        removeQueuedMessage(state.activeThread.id, del.getAttribute("data-remove-qid"));
+      }
+    };
+  }
 
   // Compact Button
   const compactBtn = document.getElementById("btnCompactThread");

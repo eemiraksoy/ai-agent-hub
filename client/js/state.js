@@ -107,6 +107,13 @@ export const state = {
   multiSendProviders: ["gemini", "claude", "codex"],
   scheduleMode: false,
   scheduledTasks: [],
+  messageQueueByThread: {},
+  interruptedAutopilotPlans: [],
+  chatSearchOpen: false,
+  chatSearchQuery: "",
+  chatSearchMatches: [],
+  chatSearchIndex: -1,
+  chatSearchStarredOnly: false,
   ws: null,
 };
 

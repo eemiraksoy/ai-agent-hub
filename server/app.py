@@ -53,6 +53,8 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
                 status="failed",
                 error="Sunucu yeniden başlatıldığı için yarım kaldı.",
             )
+        # Safely pause any Autopilot plans that were running when server stopped/restarted
+        hub.db.recover_interrupted_autopilot_plans()
         # Take a daily online SQLite backup without blocking startup
         a[BACKUP_TASK_KEY] = asyncio.create_task(asyncio.to_thread(hub.db.backup_database_if_needed))
         a[SCHEDULER_KEY] = asyncio.create_task(hub.run_scheduler_loop())
