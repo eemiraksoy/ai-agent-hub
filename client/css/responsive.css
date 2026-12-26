@@ -4,7 +4,9 @@
     min-width: 224px;
   }
   .sidebar.collapsed {
-    margin-left: -224px;
+    width: 0 !important;
+    min-width: 0 !important;
+    margin-left: 0 !important;
   }
   .sidebar-header {
     padding: 10px 10px;

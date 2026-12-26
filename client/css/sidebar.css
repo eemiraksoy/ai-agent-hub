@@ -6,11 +6,22 @@
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  transition: margin-left 0.2s ease;
+  overflow: hidden;
+  transition: width 0.2s ease, min-width 0.2s ease, opacity 0.16s ease, border-color 0.2s ease;
 }
 
 .sidebar.collapsed {
-  margin-left: -272px;
+  width: 0 !important;
+  min-width: 0 !important;
+  margin-left: 0 !important;
+  border-right-color: transparent !important;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Give main chat extra breathing room when left sidebar is collapsed */
+.sidebar.collapsed ~ .main-area .messages-inner {
+  max-width: 1260px;
 }
 
 .sidebar-header {

@@ -102,7 +102,10 @@ export function toggleSidebarResponsive() {
     sb.classList.remove("collapsed");
     if (bd) bd.classList.toggle("hidden", !opening);
   } else {
-    sb.classList.toggle("collapsed");
+    const collapsed = sb.classList.toggle("collapsed");
+    try {
+      localStorage.setItem("relay_sidebar_collapsed", collapsed ? "1" : "0");
+    } catch (_e) {}
   }
 }
 
@@ -418,6 +421,27 @@ export function bindRemoteAndMobileEvents() {
   if (bd) {
     bd.onclick = () => closeMobileSidebar();
   }
+  const insideCollapse = document.getElementById("btnCollapseSidebarInside");
+  if (insideCollapse) {
+    insideCollapse.onclick = () => toggleSidebarResponsive();
+  }
+  // Restore persisted desktop collapsed sidebar preference
+  if (!isMobileViewport()) {
+    try {
+      if (localStorage.getItem("relay_sidebar_collapsed") === "1") {
+        document.getElementById("sidebar")?.classList.add("collapsed");
+      }
+    } catch (_e) {}
+  }
+  // Ctrl+B / Cmd+B toggles left sidebar cleanly anywhere
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+      const tag = (document.activeElement?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || document.activeElement?.isContentEditable) return;
+      e.preventDefault();
+      toggleSidebarResponsive();
+    }
+  });
   window.addEventListener("resize", () => {
     if (!isMobileViewport()) {
       closeMobileSidebar();
