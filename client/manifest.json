@@ -1,14 +1,33 @@
 {
+  "id": "/",
   "name": "Relay — Gemini, Claude & ChatGPT",
   "short_name": "Relay",
-  "description": "Gemini, Claude ve ChatGPT (Codex) yerel CLI aboneliklerini tek sohbet hafızasında birleştiren çoklu-AI çalışma platformu.",
-  "start_url": "/",
+  "description": "Gemini, Claude ve ChatGPT aboneliklerini ortak hafızada birleştiren çoklu-AI çalışma ve Agent uygulaması.",
+  "start_url": "/?source=pwa",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
   "launch_handler": {
     "client_mode": "focus-existing"
   },
   "background_color": "#171717",
   "theme_color": "#171717",
+  "categories": ["productivity", "developer", "utilities"],
+  "shortcuts": [
+    {
+      "name": "Yeni Sohbet",
+      "short_name": "Sohbet",
+      "url": "/?mode=chat",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Yeni Agent",
+      "short_name": "Agent",
+      "url": "/?mode=agent",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
   "icons": [
     {
       "src": "/icon-192.png",

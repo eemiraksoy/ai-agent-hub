@@ -4,8 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#171717" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Relay" />
   <title>Relay — Gemini • Claude • ChatGPT</title>
-  <link rel="manifest" href="/manifest.json?v=20261225a" />
+  <link rel="manifest" href="/manifest.json?v=20261226k" />
   <link rel="icon" href="/favicon.ico?v=20261221e" sizes="any" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=20261221e" />
   <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png?v=20261221e" />
@@ -17,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261226j" />
+  <link rel="stylesheet" href="/styles.css?v=20261226k" />
 </head>
 <body>
   <div class="app-shell">
@@ -96,6 +100,7 @@
           <button id="modeStatusBadge" type="button" class="mode-pill-minimal" title="Sohbet Modu ↔ Agent Modu geçişi">
             💬 Sohbet
           </button>
+          <span id="pcBridgeBadge" class="pc-bridge-pill hidden" title="Bulut ↔ Windows PC Agent Köprüsü durumu"></span>
           <button id="btnPickFolder" class="folder-chip-minimal empty hidden" title="Proje Çalışma Klasörünü Seç / Değiştir">
             📁 Klasör
           </button>
@@ -147,6 +152,9 @@
               ⋯
             </button>
             <div id="topbarMoreMenu" class="topbar-more-menu hidden">
+              <button id="btnInstallPwaTop" type="button" class="more-menu-item hidden" title="Relay'i telefon, tablet veya PC'ye tam ekran uygulama olarak kur">
+                <span>📲</span><span>Uygulama Olarak Kur</span>
+              </button>
               <button id="btnOpenUsageMore" type="button" class="more-menu-item" title="Tüm yerel AI harcamaları, tokenlar ve API-eşdeğer maliyet analizi (Ctrl+U)">
                 <span>📊</span><span>Maliyet & Kullanım Analizi</span>
               </button>
@@ -825,6 +833,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261226i"></script>
+  <script type="module" src="/app.js?v=20261226k"></script>
 </body>
 </html>

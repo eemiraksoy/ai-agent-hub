@@ -1,6 +1,6 @@
 {
-  "version": "1.6.3",
+  "version": "1.7.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "T3 Code tarzı Kullanım & API-Eşdeğer Maliyet Analizi (Ctrl+U): Codex, Antigravity ve Claude yerel kayıtlarından gerçek token, önbellek tasarrufu, günlük grafik ve model bazlı $ maliyet dökümü"
+  "notes": "7/24 Bulut + Windows PC Agent Köprüsü (Hibrit Mimari) + Geliştirilmiş Tam Ekran Kurulabilir Mobil Uygulama (iOS/Android PWA + Web Push + Tek Komut VPS Kurulum Kiti)"
 }

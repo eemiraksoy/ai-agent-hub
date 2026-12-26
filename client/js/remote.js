@@ -3,6 +3,83 @@ import { escapeHtml } from "./state.js";
 
 let _remoteCache = null;
 let _selectedQrUrl = null;
+let _deferredInstallPrompt = null;
+let _bridgeCache = null;
+
+export function isStandalonePwa() {
+  return (
+    window.matchMedia?.("(display-mode: standalone)")?.matches ||
+    window.navigator?.standalone === true
+  );
+}
+
+function isIosSafari() {
+  const ua = navigator.userAgent || "";
+  return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+export function updatePcBridgeUi(bridge) {
+  _bridgeCache = bridge || null;
+  const pill = document.getElementById("pcBridgeBadge");
+  if (!pill) return;
+  if (!bridge || !bridge.is_cloud) {
+    pill.classList.add("hidden");
+    return;
+  }
+  pill.classList.remove("hidden");
+  if (bridge.pc_online) {
+    const host = bridge.worker?.hostname ? ` (${bridge.worker.hostname})` : "";
+    pill.textContent = "● PC Çevrimiçi";
+    pill.title = `Windows PC Agent Köprüsü bağlı${host} — Agent modu ve yerel dosyalar aktif.`;
+    pill.classList.add("online");
+    pill.classList.remove("offline");
+  } else {
+    pill.textContent = "○ PC Çevrimdışı";
+    pill.title = "Windows PC şu an kapalı — Sohbet (Chat) modu 7/24 aktif, Agent modu PC açılınca otomatik bağlanır.";
+    pill.classList.add("offline");
+    pill.classList.remove("online");
+  }
+}
+
+function syncInstallButtonVisibility() {
+  const topBtn = document.getElementById("btnInstallPwaTop");
+  if (!topBtn) return;
+  if (isStandalonePwa()) {
+    topBtn.classList.add("hidden");
+    return;
+  }
+  if (_deferredInstallPrompt || isIosSafari()) {
+    topBtn.classList.remove("hidden");
+  }
+}
+
+export async function triggerPwaInstall() {
+  if (isStandalonePwa()) {
+    alert("Relay zaten bu cihazda tam ekran uygulama olarak kurulu.");
+    return;
+  }
+  if (_deferredInstallPrompt) {
+    try {
+      _deferredInstallPrompt.prompt();
+      await _deferredInstallPrompt.userChoice;
+    } catch (_e) {}
+    _deferredInstallPrompt = null;
+    syncInstallButtonVisibility();
+    return;
+  }
+  if (isIosSafari()) {
+    alert(
+      "iPhone / iPad'e Tam Ekran Uygulama Olarak Kurma:\n\n" +
+        "1) Safari alt menüsündeki Paylaş (↑) simgesine dokunun.\n" +
+        "2) 'Ana Ekrana Ekle' (Add to Home Screen) seçeneğine dokunun.\n" +
+        "3) Sağ üstten 'Ekle' deyin — Relay adres çubuğu olmadan gerçek uygulama gibi açılır!"
+    );
+    return;
+  }
+  alert(
+    "Uygulama olarak kurmak için Relay'i HTTPS üzerinden (Cloudflare Tüneli veya Bulut adresinizle) açıp tarayıcı menüsünden 'Uygulamayı Yükle' / 'Ana Ekrana Ekle' seçeneğine tıklayın."
+  );
+}
 
 export function isMobileViewport() {
   return window.innerWidth <= 900;
@@ -31,8 +108,12 @@ export function toggleSidebarResponsive() {
 
 export async function loadRemoteStatus() {
   try {
-    const data = await apiFetch("/api/remote/status");
+    const [data, bridge] = await Promise.all([
+      apiFetch("/api/remote/status"),
+      apiFetch("/api/bridge/status").catch(() => null),
+    ]);
     _remoteCache = data;
+    if (bridge) updatePcBridgeUi(bridge);
     renderRemoteSettingsCard(data);
   } catch (_e) {
     // ignore if offline
@@ -67,16 +148,47 @@ export function renderRemoteSettingsCard(data) {
     _selectedQrUrl = allUrls[0] || net.primary_url || "";
   }
 
-  // If user opened Settings from a phone/tablet (not host PC), show clean Logout control
+  // If user opened Settings from a phone/tablet (not host PC), show Install App + Cloud Bridge info + Logout
   if (!data.is_local) {
+    const bridgeBoxHtml =
+      _bridgeCache && _bridgeCache.is_cloud
+        ? `
+          <div style="padding:8px 10px;border-radius:10px;background:var(--bg-root);border:1px solid var(--border);display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+            <div style="font-size:12px;font-weight:600;color:var(--text-primary);">
+              🖥️ Windows PC Agent Köprüsü:
+              ${
+                _bridgeCache.pc_online
+                  ? `<span style="color:#4ade80;margin-left:4px;">● Çevrimiçi (${escapeHtml(_bridgeCache.worker?.hostname || "PC")})</span>`
+                  : `<span style="color:var(--text-muted);margin-left:4px;">○ Çevrimdışı (Sohbet 7/24 aktif)</span>`
+              }
+            </div>
+            ${
+              _bridgeCache.bridge_token
+                ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                     <code style="font-size:11px;word-break:break-all;flex:1;">${escapeHtml(_bridgeCache.bridge_token)}</code>
+                     <button type="button" class="btn btn-sm copy-cmd-btn" data-cmd="${escapeHtml(_bridgeCache.bridge_token)}">Köprü Anahtarını Kopyala</button>
+                   </div>`
+                : ""
+            }
+          </div>
+        `
+        : "";
     box.innerHTML = `
       <div style="font-size:12px;color:var(--text-secondary);line-height:1.5;">
-        Bu cihaza uzaktan (PIN doğrulamalı) bağlısınız. Güvenlik gereği uzaktan erişim ve PIN ayarları yalnızca ana bilgisayardan değiştirilebilir.
+        Bu cihaza uzaktan (PIN doğrulamalı) bağlısınız.
       </div>
-      <div>
+      ${bridgeBoxHtml}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        ${
+          !isStandalonePwa()
+            ? `<button type="button" id="btnRemoteInstallApp" class="btn btn-sm btn-primary">📲 Tam Ekran Uygulama Olarak Kur</button>`
+            : `<span style="font-size:11.5px;color:#4ade80;align-self:center;">✓ Tam ekran uygulama modunda çalışıyor</span>`
+        }
         <button type="button" id="btnRemoteDeviceLogout" class="btn btn-sm btn-danger">🔒 Bu Cihazdan Çıkış Yap</button>
       </div>
     `;
+    const btnInst = document.getElementById("btnRemoteInstallApp");
+    if (btnInst) btnInst.onclick = () => triggerPwaInstall();
     const btnOut = document.getElementById("btnRemoteDeviceLogout");
     if (btnOut) {
       btnOut.onclick = async () => {
@@ -311,4 +423,21 @@ export function bindRemoteAndMobileEvents() {
       closeMobileSidebar();
     }
   });
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    _deferredInstallPrompt = e;
+    syncInstallButtonVisibility();
+  });
+  window.addEventListener("appinstalled", () => {
+    _deferredInstallPrompt = null;
+    syncInstallButtonVisibility();
+  });
+  const topBtn = document.getElementById("btnInstallPwaTop");
+  if (topBtn) {
+    topBtn.onclick = () => {
+      document.getElementById("topbarMoreMenu")?.classList.add("hidden");
+      triggerPwaInstall();
+    };
+  }
+  syncInstallButtonVisibility();
 }

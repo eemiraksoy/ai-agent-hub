@@ -17,6 +17,16 @@ if TYPE_CHECKING:
 def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> None:
     async def api_fs_list(request: web.Request) -> web.Response:
         raw_path = request.query.get("path", "").strip()
+        if hub.bridge_service.is_cloud_mode():
+            if not hub.bridge_service.is_pc_online():
+                return web.json_response(
+                    {"error": "Windows PC şu an çevrimdışı. PC klasörlerini görmek için PC açık olmalıdır."},
+                    status=503,
+                )
+            remote_data = await hub.bridge_service.request_remote_fs_list(raw_path)
+            if remote_data is None:
+                return web.json_response({"error": "PC klasör listesi alınamadı."}, status=504)
+            return web.json_response(remote_data)
         home = Path(os.path.expanduser("~"))
         shortcuts = [
             {"label": "Ana Klasör", "path": str(home)},

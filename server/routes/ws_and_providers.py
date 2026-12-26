@@ -20,7 +20,11 @@ def register_ws_and_provider_routes(app: web.Application, hub: OrchestratorHub) 
         hub.ws_clients.add(ws)
         await ws.send_str(
             json.dumps(
-                {"type": "connected", "active_thread_ids": list(hub.active_runs.keys())},
+                {
+                    "type": "connected",
+                    "active_thread_ids": list(hub.active_runs.keys()),
+                    "bridge": hub.bridge_service.get_status(include_token=False),
+                },
                 ensure_ascii=False,
             )
         )

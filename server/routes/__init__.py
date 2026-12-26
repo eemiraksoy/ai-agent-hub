@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 
 from server.routes.autopilot import register_autopilot_routes
+from server.routes.bridge import register_bridge_routes
 from server.routes.filesystem import register_filesystem_routes
 from server.routes.memory import register_memory_routes
 from server.routes.remote import register_remote_routes
@@ -22,6 +23,7 @@ def register_all_routes(app: web.Application, hub: OrchestratorHub) -> None:
     register_thread_routes(app, hub)
     register_memory_routes(app, hub)
     register_remote_routes(app, hub)
+    register_bridge_routes(app, hub)
     register_usage_routes(app, hub)
     register_upload_routes(app, hub)
     register_filesystem_routes(app, hub)

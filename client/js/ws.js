@@ -18,6 +18,7 @@ import {
   showApprovalNotification,
   showReplyNotification,
 } from "./notifications.js";
+import { updatePcBridgeUi } from "./remote.js";
 import {
   loadQuotas,
   renderSidebarList,
@@ -51,7 +52,13 @@ export function connectWebSocket() {
 export function handleWsEvent(ev) {
   if (ev.type === "connected") {
     state.activeThreadIds = new Set(ev.active_thread_ids || []);
+    if (ev.bridge) updatePcBridgeUi(ev.bridge);
     updateRunningUi();
+    return;
+  }
+
+  if (ev.type === "pc_bridge_status") {
+    if (ev.bridge) updatePcBridgeUi(ev.bridge);
     return;
   }
 

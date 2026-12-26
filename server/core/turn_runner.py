@@ -381,24 +381,41 @@ class TurnRunnerMixin:
                     + effective_prompt
                 )
 
-            result = await adapter.run_turn(
-                run_id=run_id,
-                prompt=effective_prompt,
-                cwd=exec_cwd,
-                mode=thread.mode,
-                resume_session_id=handoff_used.used_resume_session_id,
-                on_event=_on_stream_event,
-                model=model,
-                reasoning_effort=reasoning_effort,
-                image_paths=image_paths,
-                extra_dirs=extra_dirs,
-                approval_policy=approval_policy,
-                approval_callback=_on_approval_request,
-            )
+            use_pc_bridge = self.bridge_service.is_cloud_mode() and thread.mode == "agent"
+            if use_pc_bridge:
+                result = await self.bridge_service.execute_remote_turn(
+                    run_id=run_id,
+                    provider=provider,
+                    prompt=effective_prompt,
+                    cwd=thread.project_path,
+                    mode=thread.mode,
+                    resume_session_id=handoff_used.used_resume_session_id,
+                    on_event=_on_stream_event,
+                    model=model,
+                    reasoning_effort=reasoning_effort,
+                    approval_policy=approval_policy,
+                    approval_callback=_on_approval_request,
+                )
+            else:
+                result = await adapter.run_turn(
+                    run_id=run_id,
+                    prompt=effective_prompt,
+                    cwd=exec_cwd,
+                    mode=thread.mode,
+                    resume_session_id=handoff_used.used_resume_session_id,
+                    on_event=_on_stream_event,
+                    model=model,
+                    reasoning_effort=reasoning_effort,
+                    image_paths=image_paths,
+                    extra_dirs=extra_dirs,
+                    approval_policy=approval_policy,
+                    approval_callback=_on_approval_request,
+                )
 
             # Automatic fallback if --resume session expired or belonged to another folder
             if (
-                handoff_used.used_resume_session_id
+                not use_pc_bridge
+                and handoff_used.used_resume_session_id
                 and result.exit_code != 0
                 and not result.cancelled
                 and not result.text.strip()
@@ -579,6 +596,9 @@ class TurnRunnerMixin:
                 if ad and sub.get("run_id"):
                     any_ok = ad.cancel_run(sub["run_id"]) or any_ok
             return any_ok
+        if info["run_id"] in self.bridge_service._pending_runs:
+            asyncio.create_task(self.bridge_service.cancel_remote_turn(info["run_id"]))
+            return True
         adapter = self.adapters.get(info["provider"])
         if not adapter:
             return False

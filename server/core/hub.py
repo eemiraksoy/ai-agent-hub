@@ -18,6 +18,7 @@ from server.providers.claude_adapter import ClaudeCLIAdapter
 from server.providers.codex_adapter import CodexCLIAdapter
 from server.providers.gemini_adapter import GeminiCLIAdapter
 from server.services.attachment_service import AttachmentService
+from server.services.bridge_service import PCBridgeService
 from server.services.diff_service import WorkspaceDiffService
 from server.services.history_scanner import ExternalHistoryScanner
 from server.services.quota_service import QuotaService
@@ -48,6 +49,7 @@ class OrchestratorHub(
         self.remote_auth = RemoteAuthService(self.db)
         self.tunnel_manager = CloudflareTunnelManager(self.db.db_path.parent / "bin")
         self.usage_service = UsageAnalyticsService(self.db.db_path.parent)
+        self.bridge_service = PCBridgeService(self.db)
         self.ws_clients: set[web.WebSocketResponse] = set()
         self.active_runs: dict[str, dict[str, Any]] = {}  # thread_id -> run metadata
         self.active_autopilots: dict[str, dict[str, Any]] = {}  # plan_id -> runner control

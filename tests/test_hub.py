@@ -1078,6 +1078,73 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ud["totals"]["sessions"], 3)
                 self.assertEqual(len(ud["models"]), 3)
 
+                # v1.7.0: Cloud Hub ↔ Windows PC Agent Bridge end-to-end WebSocket test
+                import os as _os
+                old_role = _os.environ.get("RELAY_ROLE")
+                _os.environ["RELAY_ROLE"] = "cloud"
+                try:
+                    # 1) Wrong bridge token must be rejected with 401
+                    r_bad_tok = await client.get("/ws/pc-bridge", headers={"Authorization": "Bearer wrong-token"})
+                    self.assertEqual(r_bad_tok.status, 401)
+
+                    # 2) While PC is offline in cloud mode, Chat mode works 24/7, Agent mode returns clear offline notice
+                    st_off = await (await client.get("/api/bridge/status")).json()
+                    self.assertTrue(st_off["is_cloud"])
+                    self.assertFalse(st_off["pc_online"])
+                    bridge_token = st_off["bridge_token"]
+
+                    t_br = await (await client.post("/api/threads", json={"title": "Bridge Test", "mode": "agent", "active_provider": "codex"})).json()
+                    t_br_id = t_br["thread"]["id"]
+                    fut_off = asyncio.get_running_loop().create_future()
+                    await hub.execute_turn(thread_id=t_br_id, user_content="PC dosyalarına bak", provider="codex", mode="agent", done_future=fut_off)
+                    res_off = await asyncio.wait_for(fut_off, timeout=5.0)
+                    self.assertIn("çevrimdışı", res_off.get("error") or res_off.get("text") or "")
+
+                    # 3) Connect a simulated Windows PC Worker over /ws/pc-bridge
+                    async with client.ws_connect("/ws/pc-bridge", headers={"Authorization": f"Bearer {bridge_token}"}) as wws:
+                        await wws.send_json({"type": "hello", "hostname": "EMIR-WIN11", "os": "windows", "providers": ["gemini", "claude", "codex"]})
+                        ack = await wws.receive_json()
+                        self.assertTrue(ack.get("ok"))
+
+                        st_on = await (await client.get("/api/bridge/status")).json()
+                        self.assertTrue(st_on["pc_online"])
+                        self.assertEqual(st_on["worker"]["hostname"], "EMIR-WIN11")
+
+                        # Run an Agent turn in cloud mode -> must route over WebSocket to PC Worker and stream back!
+                        async def _fake_pc_worker_loop():
+                            req_msg = await wws.receive_json()
+                            self.assertEqual(req_msg["type"], "run_turn")
+                            rid = req_msg["run_id"]
+                            await wws.send_json({"type": "stream_event", "run_id": rid, "event": {"type": "text_delta", "delta": "PC'de MATLAB çalıştırıldı! "}})
+                            await wws.send_json(
+                                {
+                                    "type": "turn_result",
+                                    "run_id": rid,
+                                    "result": {
+                                        "text": "PC'de MATLAB çalıştırıldı! Sonuç: S11 = -18.4 dB",
+                                        "native_session_id": "pc-sess-99",
+                                        "exit_code": 0,
+                                    },
+                                }
+                            )
+
+                        worker_task = asyncio.create_task(_fake_pc_worker_loop())
+                        fut_on = asyncio.get_running_loop().create_future()
+                        await hub.execute_turn(thread_id=t_br_id, user_content="MATLAB S11 çalıştır", provider="codex", mode="agent", done_future=fut_on)
+                        res_on = await asyncio.wait_for(fut_on, timeout=5.0)
+                        await asyncio.wait_for(worker_task, timeout=5.0)
+                        self.assertIn("S11 = -18.4 dB", res_on["text"])
+
+                    # Wait briefly for WS close cleanup -> PC must report offline again
+                    await asyncio.sleep(0.1)
+                    st_after = await (await client.get("/api/bridge/status")).json()
+                    self.assertFalse(st_after["pc_online"])
+                finally:
+                    if old_role is None:
+                        _os.environ.pop("RELAY_ROLE", None)
+                    else:
+                        _os.environ["RELAY_ROLE"] = old_role
+
 
 if __name__ == "__main__":
     unittest.main()

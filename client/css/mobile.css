@@ -288,3 +288,38 @@
     opacity: 0.85 !important;
   }
 }
+
+/* Cloud ↔ Windows PC Agent Bridge live pill (hidden in local standalone mode) */
+.pc-bridge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pc-bridge-pill.online {
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.pc-bridge-pill.offline {
+  color: var(--text-muted);
+  background: transparent;
+}
+
+/* Standalone installed PWA safe-area polish (iPhone Dynamic Island / notch) */
+@media all and (display-mode: standalone) {
+  .topbar {
+    padding-top: max(6px, env(safe-area-inset-top));
+  }
+  .sidebar-header {
+    padding-top: max(12px, env(safe-area-inset-top));
+  }
+}
