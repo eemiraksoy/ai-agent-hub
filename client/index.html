@@ -17,39 +17,41 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261226b" />
+  <link rel="stylesheet" href="/styles.css?v=20261226c" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- LEFT SIDEBAR (Minimalist ChatGPT / Claude style) -->
+    <!-- LEFT SIDEBAR (Seamless Native ChatGPT / Claude style) -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <div class="brand">
           <img src="/icon.svg?v=20261221d" alt="Relay" class="brand-icon" />
           <span>Relay</span>
         </div>
-        <button id="btnNewProject" class="sidebar-icon-btn" title="Yeni Proje / Ders Klasörü Ekle">
-          📁+
+        <button id="btnNewProject" class="sidebar-icon-btn" title="Yeni Proje / Klasör Ekle">
+          <svg class="sb-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 10v6m-3-3h6M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
         </button>
       </div>
 
       <div class="sidebar-controls">
-        <div class="sidebar-primary-actions">
-          <button id="btnNewChat" class="sidebar-nav-btn primary" title="Yeni Sohbet Başlat (Ctrl+N)">
-            <span>✎ Yeni sohbet</span>
+        <div class="sidebar-nav-stack">
+          <button id="btnNewChat" class="sidebar-nav-row primary" title="Yeni Sohbet Başlat (Ctrl+N)">
+            <svg class="sb-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
+            <span>Yeni sohbet</span>
           </button>
-          <button id="btnNewAgent" class="sidebar-nav-btn agent" title="Tek Tıkla Yeni Agent Oturumu (dosya, kod, terminal)">
-            <span>⚡ Agent</span>
+          <button id="btnNewAgent" class="sidebar-nav-row" title="Yeni Agent Oturumu (dosya, kod, terminal)">
+            <svg class="sb-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            <span>Yeni Agent</span>
           </button>
         </div>
 
         <div class="sidebar-search-wrap">
-          <span class="sidebar-search-icon">🔍</span>
+          <svg class="sb-svg sidebar-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
           <input
             id="searchInput"
             type="text"
             class="search-input"
-            placeholder="Ara... (Ctrl+K)"
+            placeholder="Ara..."
           />
         </div>
       </div>
@@ -63,14 +65,14 @@
             <span class="dot-item"><span class="status-dot"></span>C</span>
             <span class="dot-item"><span class="status-dot"></span>GPT</span>
           </div>
-          <span class="sidebar-footer-gear" title="Ayarlar">⚙</span>
+          <svg class="sb-svg sidebar-footer-gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </div>
         <div class="sidebar-footer-actions">
           <button id="btnSyncLocal" class="sidebar-icon-btn" title="Yerel Codex / Gemini / Claude geçmişlerini senkronize et">
-            🔄
+            <svg class="sb-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           </button>
           <button id="btnOpenWebImport" class="sidebar-icon-btn" title="ChatGPT / Claude Web yedeği (.zip / .json) içe aktar">
-            📥
+            <svg class="sb-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </button>
         </div>
       </div>
@@ -687,6 +689,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261226b"></script>
+  <script type="module" src="/app.js?v=20261226c"></script>
 </body>
 </html>

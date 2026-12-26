@@ -158,28 +158,38 @@ export async function loadThreads(query = "") {
   renderInterruptedAutopilotBanner(selectThread);
 }
 
+const SB_SVG_SYNC = '<svg class="sb-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>';
+const SB_SVG_FOLDER_CLOSED = '<svg class="sb-svg sb-folder-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>';
+const SB_SVG_FOLDER_OPEN = '<svg class="sb-svg sb-folder-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>';
+const SB_SVG_PIN = '<svg class="sb-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+const SB_SVG_FOLDER_SM = '<svg class="sb-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>';
+const SB_SVG_EDIT = '<svg class="sb-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const SB_SVG_PLUS = '<svg class="sb-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+const SB_SVG_X = '<svg class="sb-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+
 export async function syncLocalHistory(showToast = false) {
   const btn = document.getElementById("btnSyncLocal");
-  if (btn) btn.textContent = "⏳";
+  if (btn) btn.classList.add("spinning");
   try {
     const data = await apiFetch("/api/sync-local", { method: "POST" });
     state.threads = data.threads || [];
     state.projects = data.projects || [];
     renderSidebarList();
-    if (showToast && data.stats) {
+    if (showToast && data.stats && btn) {
       const s = data.stats;
-      btn.textContent = "✓";
       btn.title = `Senkronize edildi (+${s.threads_imported} yeni)`;
       setTimeout(() => {
-        btn.textContent = "🔄";
         btn.title = "Yerel Codex / Gemini / Claude geçmişlerini senkronize et";
       }, 2200);
-      return;
     }
   } catch (_e) {
     // ignore background sync errors
+  } finally {
+    if (btn) {
+      btn.classList.remove("spinning");
+      btn.innerHTML = SB_SVG_SYNC;
+    }
   }
-  if (btn) btn.textContent = "🔄";
 }
 
 export function getCurrentDraftKey() {
@@ -300,21 +310,21 @@ export function renderChatRowHtml(t) {
   const isActive = state.activeThread && state.activeThread.id === t.id;
   const isRunning = state.activeThreadIds.has(t.id);
   const isUnread = !isRunning && state.unreadThreadIds.has(t.id);
-  const pinIcon = t.pinned ? "📌" : "📍";
   const pinTitle = t.pinned ? "Sabitlemeyi Kaldır" : "Üste Sabitle";
-  const statusDot = isRunning
-    ? '<span class="streaming-pulse" title="Yanıt hazırlanıyor..."></span> '
+  const rightStatusDot = isRunning
+    ? '<span class="streaming-pulse row-status-dot" title="Yanıt hazırlanıyor..."></span>'
     : isUnread
-    ? '<span class="unread-dot" title="Yeni okunmamış yanıt"></span> '
+    ? '<span class="unread-dot row-status-dot" title="Yeni okunmamış yanıt"></span>'
     : "";
 
   return `
     <div class="chat-row-item ${isActive ? "active" : ""} ${isUnread ? "unread" : ""}" data-tid="${escapeHtml(t.id)}" title="${escapeHtml(t.title)}">
-      <div class="chat-row-title">${statusDot}${escapeHtml(t.title)}</div>
+      <div class="chat-row-title">${escapeHtml(t.title)}</div>
+      ${rightStatusDot}
       <div class="chat-row-actions">
-        <button class="row-icon-btn" data-pin-tid="${escapeHtml(t.id)}" title="${pinTitle}">${pinIcon}</button>
-        <button class="row-icon-btn" data-move-tid="${escapeHtml(t.id)}" title="Projeye Ekle / Taşı">📁</button>
-        <button class="row-icon-btn" data-del-tid="${escapeHtml(t.id)}" title="Sil">✕</button>
+        <button class="row-icon-btn ${t.pinned ? "is-pinned" : ""}" data-pin-tid="${escapeHtml(t.id)}" title="${pinTitle}">${SB_SVG_PIN}</button>
+        <button class="row-icon-btn" data-move-tid="${escapeHtml(t.id)}" title="Projeye Ekle / Taşı">${SB_SVG_FOLDER_SM}</button>
+        <button class="row-icon-btn" data-del-tid="${escapeHtml(t.id)}" title="Sil">${SB_SVG_X}</button>
       </div>
     </div>
   `;
@@ -365,60 +375,61 @@ export function renderSidebarList() {
   let html = "";
 
   if (pinnedThreads.length) {
-    html += `<div class="sidebar-section-head" style="cursor:default;"><span>📌 Sabitlenenler</span></div>`;
+    html += `<div class="sidebar-section-head" style="cursor:default;"><span>Sabitlenenler</span></div>`;
     html += pinnedThreads.map((t) => renderChatRowHtml(t)).join("");
   }
 
-  const projSecArrow = state.projectsSectionCollapsed ? "▸" : "∨";
   html += `
-    <div class="sidebar-section-head" id="btnToggleProjectsSection">
-      <span>Projeler ${projSecArrow}</span>
-      <span style="font-size:11px;opacity:0.75;">${sortedGroups.length}</span>
+    <div class="sidebar-section-head" id="btnToggleProjectsSection" title="Projeleri gizle / göster">
+      <span>Projeler</span>
     </div>
   `;
 
   if (!state.projectsSectionCollapsed) {
     if (!sortedGroups.length) {
-      html += `<div style="padding:4px 10px 8px;font-size:12px;color:var(--text-muted);">+ Proje ile ders veya kodlama klasörü ekleyin</div>`;
+      html += `<div style="padding:4px 10px 8px;font-size:12px;color:var(--text-muted);">Henüz proje klasörü yok</div>`;
     } else {
       for (const g of sortedGroups) {
         const key = g.name.toLowerCase();
         const searchActive = Boolean((document.getElementById("searchInput")?.value || "").trim());
         const collapsed = !searchActive && !state.expandedProjects.has(key);
-        const folderIcon = collapsed ? "📁" : "📂";
-        const instrBadge = g.custom_instructions ? ' <span title="Kalıcı talimat aktif" style="font-size:10px;opacity:0.8;">⭐</span>' : "";
+        const folderIcon = collapsed ? SB_SVG_FOLDER_CLOSED : SB_SVG_FOLDER_OPEN;
+        const instrDot = g.custom_instructions
+          ? '<span class="proj-instr-dot" title="Kalıcı proje talimatı aktif"></span>'
+          : "";
         const hasRunningChild = g.threads.some((t) => state.activeThreadIds.has(t.id));
         const unreadChildCount = g.threads.filter((t) => !state.activeThreadIds.has(t.id) && state.unreadThreadIds.has(t.id)).length;
-        const folderStatusDot = collapsed
+        const folderRightDot = collapsed
           ? hasRunningChild
-            ? '<span class="streaming-pulse" title="Bu klasörde yanıt hazırlanıyor"></span> '
+            ? '<span class="streaming-pulse row-status-dot" title="Bu klasörde yanıt hazırlanıyor"></span>'
             : unreadChildCount > 0
-            ? `<span class="unread-dot" title="Bu klasörde ${unreadChildCount} okunmamış yanıt var"></span> `
+            ? `<span class="unread-dot row-status-dot" title="Bu klasörde ${unreadChildCount} okunmamış yanıt var"></span>`
             : ""
           : "";
         const childrenHtml = collapsed
           ? ""
           : g.threads.length
           ? `<div class="proj-folder-children">${g.threads.map((t) => renderChatRowHtml(t)).join("")}</div>`
-          : `<div class="proj-folder-children"><div style="font-size:11.5px;color:var(--text-muted);padding:3px 8px;">Sohbet yok (＋ ile başlatın)</div></div>`;
+          : `<div class="proj-folder-children"><div class="proj-empty-hint">Sohbet yok</div></div>`;
 
         html += `
-          <div class="project-group">
+          <div class="project-group ${collapsed ? "" : "is-open"}">
             <div class="proj-folder-row" data-proj-toggle="${escapeHtml(key)}">
-              <div class="proj-folder-title">${folderStatusDot}${folderIcon} <span>${escapeHtml(g.name)}</span>${instrBadge}</div>
+              <div class="proj-folder-title">${folderIcon}<span>${escapeHtml(g.name)}</span>${instrDot}</div>
+              ${folderRightDot}
               <div class="proj-folder-actions">
                 <button
                   class="row-icon-btn"
                   data-edit-proj-name="${escapeHtml(g.name)}"
                   data-edit-proj-id="${escapeHtml(g.id || "")}"
                   title="Proje Ayarları & Kalıcı Talimatlar"
-                >📝</button>
+                >${SB_SVG_EDIT}</button>
                 <button
                   class="row-icon-btn"
                   data-new-proj-name="${escapeHtml(g.name)}"
                   data-new-proj-path="${escapeHtml(g.path || "")}"
                   title="${escapeHtml(g.name)} içinde yeni sohbet başlat"
-                >＋</button>
+                >${SB_SVG_PLUS}</button>
               </div>
             </div>
             ${childrenHtml}
@@ -428,7 +439,7 @@ export function renderSidebarList() {
     }
   }
 
-  html += `<div class="sidebar-section-head" style="cursor:default;margin-top:10px;"><span>Yakın zamanlılar</span></div>`;
+  html += `<div class="sidebar-section-head" style="cursor:default;margin-top:16px;"><span>Yakın zamanlılar</span></div>`;
   if (!recentThreads.length) {
     html += `<div style="padding:6px 10px;font-size:12px;color:var(--text-muted);">Henüz genel sohbet yok.</div>`;
   } else {

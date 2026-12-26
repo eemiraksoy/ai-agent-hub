@@ -1,6 +1,6 @@
 {
-  "version": "1.5.9",
+  "version": "1.5.10",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Minimalist arayüz (Claude / ChatGPT / Antigravity sadeliği): Tek kartlı ortalanmış composer + birleşik '+' menüsü, üst çubukta ⋯ menüsü ve açılır Kota özeti, sadeleştirilmiş sol menü ve ferah karşılama ekranı"
+  "notes": "Sol kenar çubuğu yenilemesi: sarı/renkli emojiler yerine ince monokrom SVG ikonlar, ana menüyle bütünleşik proje klasörleri ve ChatGPT tarzı sağda durum noktası"
 }
