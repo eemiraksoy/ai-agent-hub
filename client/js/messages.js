@@ -20,13 +20,11 @@ import {
 
 export function renderComposerState() {
   const mode = state.selectedMode;
-  const gMeta = getProviderMeta("gemini", mode);
-  const cMeta = getProviderMeta("claude", mode);
-  const xMeta = getProviderMeta("codex", mode);
+  const isAgent = mode === "agent";
 
-  document.getElementById("provBtnGemini").textContent = `${gMeta.icon} ${gMeta.label}`;
-  document.getElementById("provBtnClaude").textContent = `${cMeta.icon} ${cMeta.label}`;
-  document.getElementById("provBtnCodex").textContent = `${xMeta.icon} ${xMeta.label}`;
+  document.getElementById("provBtnGemini").textContent = isAgent ? "⚡ Gemini" : "✦ Gemini";
+  document.getElementById("provBtnClaude").textContent = isAgent ? "⚡ Claude" : "◈ Claude";
+  document.getElementById("provBtnCodex").textContent = isAgent ? "⚡ Codex" : "◉ GPT";
 
   document.querySelectorAll(".provider-btn").forEach((btn) => {
     const p = btn.getAttribute("data-provider");
@@ -109,11 +107,10 @@ export function updateSwitchNotice() {
     : "";
 
   if (prev !== curr) {
-    noticeEl.textContent = `🔄 Model Geçişi: Önceki yanıt ${prevLabel} ile alındı. Gönderdiğinizde bağlam ${currLabel} (${modelLabel}${effortLabel ? " • " + effortLabel : ""}) modeline devredilecek.`;
+    noticeEl.textContent = `🔄 Model Geçişi: ${prevLabel} → ${currLabel} (${modelLabel}${effortLabel ? " • " + effortLabel : ""})`;
     noticeEl.classList.remove("hidden");
   } else {
-    noticeEl.textContent = `✓ Aktif: ${currLabel} • ${modelLabel}${effortLabel ? " • Düşünme: " + effortLabel : ""}`;
-    noticeEl.classList.remove("hidden");
+    noticeEl.classList.add("hidden");
   }
 }
 
@@ -129,14 +126,20 @@ export function updateRunningUi() {
     if (isRunning) {
       sendBtn.textContent = "+ Kuyruğa Ekle";
       sendBtn.title = "AI çalışırken sıradaki mesajınızı kuyruğa ekleyin; mevcut yanıt bitince otomatik gönderilir";
+    } else if (state.autopilotPlanning) {
+      sendBtn.textContent = "⏳";
+      sendBtn.title = "Otopilot planı hazırlanıyor...";
+    } else if (state.autopilotMode) {
+      sendBtn.textContent = "🗺️ Planla";
+      sendBtn.title = "Otopilot planı oluştur";
     } else if (state.scheduleMode) {
-      sendBtn.textContent = "⏰ Zamanla";
+      sendBtn.textContent = "⏰";
       sendBtn.title = "Mesajı seçilen saatte otomatik gönder";
-    } else if (state.multiSendMode) {
-      sendBtn.textContent = `🔀 ${state.multiSendProviders.length} AI'a Gönder`;
+    } else if (state.multiSendMode && state.multiSendProviders.length >= 2) {
+      sendBtn.textContent = `🔀 ${state.multiSendProviders.length}`;
       sendBtn.title = "Seçilen AI'lara aynı anda gönder";
     } else {
-      sendBtn.textContent = "Gönder ↵";
+      sendBtn.textContent = "↑";
       sendBtn.title = "Mesajı gönder (Enter)";
     }
   }
@@ -154,33 +157,30 @@ export function renderMessages(scrollToBottom = false) {
       <div class="welcome-box">
         <h2 class="welcome-title">${
           isAgent
-            ? `⚡ Proje Agent Modu: ${escapeHtml(state.selectedProjectName || "Proje Seçin")}`
-            : "💬 Birleşik Sohbet: Gemini • Claude • ChatGPT"
+            ? `⚡ ${escapeHtml(state.selectedProjectName || "Agent Çalışma Alanı")}`
+            : "Bugün ne üzerinde çalışıyoruz?"
         }</h2>
         <p class="welcome-sub">${
           isAgent
-            ? "Bu proje klasöründe Gemini Agent, Claude Agent ve Codex Agent ile dosya düzenleyebilir, kod yazdırabilir ve sağ panelden canlı Diff inceleyebilirsiniz."
-            : "Sohbet modundasınız: AI'lar kodlama ajanı (Codex) kimliğiyle değil, doğrudan doğal sohbet, araştırma ve ders çalışma asistanı (ChatGPT, Gemini, Claude) olarak yanıt verir."
+            ? "Dosya okuma/yazma, terminal ve canlı Diff yetkili Agent modundasınız. İstediğiniz AI'a görev verin."
+            : "Gemini, Claude ve ChatGPT aynı sohbette — istediğiniz an model değiştirin, + menüsünden Otopilot veya Çoklu Gönder açın."
         }</p>
-        <div class="welcome-grid">
-          <div class="welcome-card" id="cardQuickChat">
-            <h4>💬 Sohbet Moduna Geç</h4>
-            <p>Klasörden bağımsız ChatGPT, Gemini ve Claude sohbet / ders çalışma alanı.</p>
-          </div>
-          <div class="welcome-card" id="cardQuickAgent">
-            <h4>📂 Proje (Agent) Aç</h4>
-            <p>Proje klasörü seçerek dosya okuma/yazma ve terminal yetkili Agent modunda çalışın.</p>
-          </div>
-        </div>
-        <div style="font-size:12px;color:var(--text-muted);">
-          Alt çubuktan istediğiniz <b>Modeli</b> (ör. GPT-6.3-Astra, Gemini 4 Neon, Claude Opus 5.5) ve <b>Düşünme Seviyesini</b> (Düşük / Orta / Yüksek / XHigh / Max) her mesajda değiştirebilirsiniz.
+        <div class="welcome-pills">
+          <button type="button" class="welcome-pill-btn" id="cardQuickChat">💬 Sohbet</button>
+          <button type="button" class="welcome-pill-btn" id="cardQuickAgent">⚡ Proje Agent</button>
+          <button type="button" class="welcome-pill-btn" id="pillQuickAutopilot">🗺️ Planla ve Yürüt</button>
+          <button type="button" class="welcome-pill-btn" id="pillQuickMulti">🔀 Çoklu Gönder</button>
         </div>
       </div>
     `;
     const cChat = document.getElementById("cardQuickChat");
     const cAgent = document.getElementById("cardQuickAgent");
+    const pAp = document.getElementById("pillQuickAutopilot");
+    const pMu = document.getElementById("pillQuickMulti");
     if (cChat) cChat.onclick = () => startNewChatFlow();
     if (cAgent) cAgent.onclick = () => startNewProjectFlow();
+    if (pAp) pAp.onclick = () => document.getElementById("btnToggleAutopilot")?.click();
+    if (pMu) pMu.onclick = () => document.getElementById("btnToggleMultiSend")?.click();
     renderChatMinimap();
     return;
   }
@@ -441,8 +441,9 @@ export function updateContextTokenCounter() {
     chars += state.activeThread.rolling_summary.length;
   }
   const estTokens = chars ? Math.max(1, Math.round(chars / 3.8)) : 0;
-  const label = estTokens >= 1000 ? `~${(estTokens / 1000).toFixed(1)}K token` : `~${estTokens} token`;
+  const label = estTokens >= 1000 ? `~${(estTokens / 1000).toFixed(1)}K` : `~${estTokens}`;
   badge.textContent = label;
+  badge.title = `Tahmini aktif bağlam: ${label} token`;
   const threshold = Number(state.compactThreshold || 0);
   const isHeavy = threshold > 0 && estTokens >= threshold;
   badge.classList.toggle("warn", isHeavy);

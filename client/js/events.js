@@ -1,5 +1,5 @@
 import { apiFetch, syncModelAndEffortForProvider } from "./api.js";
-import { bindAutopilotEvents, renderAutopilotPlanCard } from "./autopilot.js";
+import { bindAutopilotEvents, renderAutopilotConfigBar, renderAutopilotPlanCard } from "./autopilot.js";
 import {
   buildSynthesisPrompt,
   closeChatSearch,
@@ -16,6 +16,7 @@ import {
   ensureActiveThread,
   openMarkdownPreview,
   renderPendingAttachments,
+  renderPluginToolbar,
   runCompact,
   sendMessage,
   startNewChatFlow,
@@ -51,6 +52,7 @@ import {
   renderTemplatesList,
   toggleVoiceInput,
 } from "./modals.js";
+import { renderFeatureBars } from "./multi_schedule.js";
 import {
   closeTrackedNotification,
   ensureNotificationPermission,
@@ -1189,10 +1191,101 @@ export function bindEvents() {
     }
   });
 
-  // Close inline AI popovers on outside click
+  // Close inline popovers on outside click
+  const closeAllMinimalPopovers = (exceptId = null) => {
+    ["quotaPanel", "topbarMoreMenu", "composerPlusMenu", "approvalPopover"].forEach((id) => {
+      if (id === exceptId) return;
+      const el = document.getElementById(id);
+      if (el) el.classList.add("hidden");
+    });
+    const plusBtn = document.getElementById("btnComposerPlus");
+    if (plusBtn && exceptId !== "composerPlusMenu") plusBtn.classList.remove("open");
+  };
+
+  const btnQuotaPill = document.getElementById("btnQuotaPill");
+  if (btnQuotaPill) {
+    btnQuotaPill.onclick = (e) => {
+      e.stopPropagation();
+      const panel = document.getElementById("quotaPanel");
+      if (!panel) return;
+      const opening = panel.classList.contains("hidden");
+      closeAllMinimalPopovers(opening ? "quotaPanel" : null);
+      panel.classList.toggle("hidden", !opening);
+    };
+  }
+
+  const btnTopbarMore = document.getElementById("btnTopbarMore");
+  const topbarMoreMenu = document.getElementById("topbarMoreMenu");
+  if (btnTopbarMore && topbarMoreMenu) {
+    btnTopbarMore.onclick = (e) => {
+      e.stopPropagation();
+      const opening = topbarMoreMenu.classList.contains("hidden");
+      closeAllMinimalPopovers(opening ? "topbarMoreMenu" : null);
+      topbarMoreMenu.classList.toggle("hidden", !opening);
+    };
+    topbarMoreMenu.addEventListener("click", () => {
+      topbarMoreMenu.classList.add("hidden");
+    });
+  }
+
+  const btnComposerPlus = document.getElementById("btnComposerPlus");
+  const composerPlusMenu = document.getElementById("composerPlusMenu");
+  if (btnComposerPlus && composerPlusMenu) {
+    btnComposerPlus.onclick = (e) => {
+      e.stopPropagation();
+      const opening = composerPlusMenu.classList.contains("hidden");
+      closeAllMinimalPopovers(opening ? "composerPlusMenu" : null);
+      composerPlusMenu.classList.toggle("hidden", !opening);
+      btnComposerPlus.classList.toggle("open", opening);
+    };
+    composerPlusMenu.addEventListener("click", (e) => {
+      if (e.target.closest(".plus-menu-item")) {
+        composerPlusMenu.classList.add("hidden");
+        btnComposerPlus.classList.remove("open");
+      }
+    });
+  }
+
+  // Active Feature Chips dismiss handler
+  const featChips = document.getElementById("activeFeatureChips");
+  if (featChips) {
+    featChips.onclick = (e) => {
+      const btn = e.target.closest("[data-dismiss-feat]");
+      if (!btn) return;
+      const which = btn.getAttribute("data-dismiss-feat");
+      if (which === "plugin") {
+        state.activePlugin = "raw";
+        renderPluginToolbar();
+      } else if (which === "autopilot") {
+        state.autopilotMode = false;
+        renderAutopilotConfigBar();
+        renderFeatureBars();
+      } else if (which === "multi") {
+        state.multiSendMode = false;
+        renderFeatureBars();
+      } else if (which === "schedule") {
+        state.scheduleMode = false;
+        renderFeatureBars();
+      }
+    };
+  }
+
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".mini-ai-menu-wrap") && !e.target.closest(".multi-synth-bar")) {
       document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
+    }
+    if (
+      !e.target.closest(".topbar-popover-wrap") &&
+      !e.target.closest(".composer-plus-wrap") &&
+      !e.target.closest(".approval-menu-wrap")
+    ) {
+      closeAllMinimalPopovers();
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeAllMinimalPopovers();
     }
   });
 

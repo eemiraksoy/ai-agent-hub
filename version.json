@@ -1,6 +1,6 @@
 {
-  "version": "1.5.8",
+  "version": "1.5.9",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Günlük konfor ve sentez paketi: Mesaj kuyruğu, Çoklu Gönderim altında tek tık Sentezle / Çelişkileri Bul / En İyisini Seç, sohbet içi arama (Ctrl+F) + favori filtresi, mesaj yıldızlama ve sabitleme, Başka AI ile yeniden cevapla/doğrula menüsü ve yarım kalan Otopilot kurtarma"
+  "notes": "Minimalist arayüz (Claude / ChatGPT / Antigravity sadeliği): Tek kartlı ortalanmış composer + birleşik '+' menüsü, üst çubukta ⋯ menüsü ve açılır Kota özeti, sadeleştirilmiş sol menü ve ferah karşılama ekranı"
 }

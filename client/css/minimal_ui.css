@@ -1,0 +1,749 @@
+/* =========================================================================
+   v1.5.9 Minimalist UI (Claude / ChatGPT / Antigravity Cleanliness)
+   Zero feature loss — secondary controls live behind +, ⋯, and Quota pill
+   ========================================================================= */
+
+/* --- 1. Minimalist Sidebar --- */
+.sidebar-header {
+  padding: 12px 12px 8px;
+  border-bottom: none;
+}
+
+.sidebar-icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.sidebar-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.sidebar-controls {
+  padding: 2px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sidebar-primary-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar-nav-btn {
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.14s ease;
+  border: 1px solid transparent;
+}
+
+.sidebar-nav-btn.primary {
+  flex: 1;
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-primary);
+  justify-content: flex-start;
+}
+
+.sidebar-nav-btn.primary:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.sidebar-nav-btn.agent {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(52, 211, 153, 0.28);
+  color: #6ee7b7;
+  font-weight: 600;
+  font-size: 12px;
+  padding: 7px 9px;
+}
+
+.sidebar-nav-btn.agent:hover {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.5);
+}
+
+.sidebar-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sidebar-search-icon {
+  position: absolute;
+  left: 9px;
+  font-size: 12px;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.sidebar-search-wrap .search-input {
+  width: 100%;
+  padding: 6px 10px 6px 28px;
+  font-size: 12.5px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.035);
+  border-color: transparent;
+}
+
+.sidebar-search-wrap .search-input:focus {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+.sidebar-footer .health-strip {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.sidebar-footer .health-strip:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.sidebar-footer .health-dots {
+  gap: 8px;
+  font-size: 11px;
+}
+
+.sidebar-footer-gear {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.sidebar-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* --- 2. Clean Antigravity-Style Topbar --- */
+.topbar {
+  min-height: 48px;
+  padding: 6px 14px;
+  background: var(--bg-main);
+  border-bottom: 1px solid var(--border);
+  gap: 10px;
+}
+
+.topbar-left {
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.topbar-right {
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.icon-ghost-btn {
+  width: 31px;
+  height: 31px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.icon-ghost-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.icon-ghost-btn.active {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
+.mode-pill-minimal {
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.mode-pill-minimal:hover {
+  filter: brightness(1.1);
+}
+
+.folder-chip-minimal {
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.folder-chip-minimal:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* Topbar Popovers (Quota & More Menu) */
+.topbar-popover-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.quota-pill-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.quota-pill-trigger:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.quota-pill-trigger .quota-compact-summary {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.quota-panel.quota-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 95;
+  width: 390px;
+  max-width: min(92vw, 410px);
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.52);
+}
+
+.quota-panel.quota-popover .quota-rows {
+  display: flex !important;
+}
+
+.quota-panel.quota-popover .quota-panel-header > span:first-child {
+  display: inline !important;
+}
+
+.topbar-more-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 95;
+  min-width: 220px;
+  padding: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.more-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+
+.more-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+/* --- 3. Serene Centered Empty Welcome State (Claude / ChatGPT style) --- */
+.welcome-box {
+  max-width: 680px;
+  margin: 12vh auto 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.welcome-title {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.welcome-sub {
+  font-size: 13.5px;
+  color: var(--text-muted);
+  max-width: 520px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.welcome-pills {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.welcome-pill-btn {
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.14s ease;
+}
+
+.welcome-pill-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+/* --- 4. Unified Single-Card Centered Composer (Claude + Antigravity) --- */
+.composer-wrap {
+  padding: 6px 20px 16px;
+  border-top: none;
+  background: linear-gradient(to top, var(--bg-main) 82%, transparent);
+}
+
+.composer-layout {
+  justify-content: center;
+  align-items: stretch;
+  gap: 0;
+}
+
+.composer-inner {
+  flex: 1 1 auto;
+  max-width: 820px;
+  width: 100%;
+  margin: 0 auto;
+  gap: 6px;
+}
+
+.composer-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  box-shadow: 0 6px 26px rgba(0, 0, 0, 0.24);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.composer-card:focus-within {
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.32);
+}
+
+.composer-card .composer-textarea {
+  width: 100%;
+  padding: 13px 16px 6px;
+  font-size: 14.5px;
+  line-height: 1.55;
+  min-height: 44px;
+  max-height: 200px;
+}
+
+.composer-bottom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 8px;
+  flex-wrap: wrap;
+}
+
+.composer-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.composer-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* Unified '+' Button & Upward Popover */
+.composer-plus-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.composer-plus-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.14s ease;
+}
+
+.composer-plus-btn:hover,
+.composer-plus-btn.open {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.composer-plus-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 95;
+  width: 312px;
+  max-width: 90vw;
+  padding: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.54);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.plus-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.12s ease;
+}
+
+.plus-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.plus-menu-item.active {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #93c5fd;
+}
+
+.plus-menu-section-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 6px 10px 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.plus-menu-plugins {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 4px;
+}
+
+.plus-menu-plugins .plugin-pill {
+  flex: 1;
+  justify-content: center;
+  font-size: 11px;
+  padding: 5px 6px;
+  white-space: nowrap;
+}
+
+.plus-menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 4px;
+}
+
+/* Sleek Compact Segmented AI Switcher inside Composer */
+.provider-selector.compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+
+.provider-selector.compact .provider-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 999px;
+  gap: 4px;
+}
+
+/* Quiet Borderless Inline Selects (Antigravity style) */
+.composer-inline-select {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  padding: 4px 7px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  outline: none;
+  max-width: 175px;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.composer-inline-select:hover,
+.composer-inline-select:focus {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.composer-inline-select option {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.approval-handoff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 4px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.approval-handoff-row .handoff-select {
+  font-size: 11.5px;
+  padding: 3px 7px;
+}
+
+.context-token-badge.minimal {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 2px 5px;
+}
+
+.composer-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.composer-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.composer-send-btn {
+  min-width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  padding: 0 11px;
+  font-size: 14px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.composer-send-btn.queue-mode {
+  font-size: 11.5px;
+  padding: 0 10px;
+}
+
+.composer-stop-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  padding: 0;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Active Optional Feature Chips (only visible when an advanced mode is ON) */
+.active-feature-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.active-feature-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(59, 130, 246, 0.13);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  color: #93c5fd;
+}
+
+.active-feature-chip button {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0 2px;
+  opacity: 0.8;
+}
+
+.active-feature-chip button:hover {
+  opacity: 1;
+}
+
+/* Responsive fine-tuning for narrow / half-screen windows */
+@media (max-width: 1260px) {
+  .topbar {
+    padding: 5px 10px;
+  }
+  .quota-pill-trigger {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+  .composer-wrap {
+    padding: 6px 10px 12px;
+  }
+  .composer-inline-select {
+    max-width: 132px;
+    font-size: 11.5px;
+  }
+  .approval-trigger #approvalPolicyLabel {
+    display: none;
+  }
+}
+
+@media (max-width: 820px) {
+  .quota-pill-trigger .quota-compact-summary {
+    font-size: 10.5px;
+  }
+  .provider-selector.compact .provider-btn {
+    padding: 3px 7px;
+    font-size: 11px;
+  }
+}

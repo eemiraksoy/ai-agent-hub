@@ -17,118 +17,136 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261226a" />
+  <link rel="stylesheet" href="/styles.css?v=20261226b" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- LEFT SIDEBAR -->
+    <!-- LEFT SIDEBAR (Minimalist ChatGPT / Claude style) -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <div class="brand">
           <img src="/icon.svg?v=20261221d" alt="Relay" class="brand-icon" />
           <span>Relay</span>
         </div>
-        <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
-          <button id="btnNewChat" class="btn btn-primary btn-sm" title="Yeni Sohbet & Ders Çalışma Oturumu (ChatGPT / Gemini / Claude — geniş anlatım, araçsız)">
-            + Sohbet
-          </button>
-          <button id="btnNewAgent" class="btn btn-agent btn-sm" title="Tek Tıkla Yeni Agent Oturumu (Codex / Gemini / Claude Agent — dosya, kod, terminal, mail/otomasyon)">
-            + Agent
-          </button>
-          <button id="btnNewProject" class="btn btn-sm" title="Sol menüye yeni Proje / Ders Klasörü ekle">
-            + Klasör
-          </button>
-        </div>
+        <button id="btnNewProject" class="sidebar-icon-btn" title="Yeni Proje / Ders Klasörü Ekle">
+          📁+
+        </button>
       </div>
 
       <div class="sidebar-controls">
-        <div class="sync-bar">
-          <button id="btnSyncLocal" class="btn btn-sm" title="Bilgisayardaki Codex, T3 Code, Gemini ve Claude geçmişlerini otomatik getir">
-            🔄 Senkronize
+        <div class="sidebar-primary-actions">
+          <button id="btnNewChat" class="sidebar-nav-btn primary" title="Yeni Sohbet Başlat (Ctrl+N)">
+            <span>✎ Yeni sohbet</span>
           </button>
-          <button id="btnOpenWebImport" class="btn btn-sm" title="ChatGPT veya Claude.ai Web veri dışa aktarımını (.zip / .json) yükle">
-            📥 Web Yedeği
+          <button id="btnNewAgent" class="sidebar-nav-btn agent" title="Tek Tıkla Yeni Agent Oturumu (dosya, kod, terminal)">
+            <span>⚡ Agent</span>
           </button>
         </div>
 
-        <input
-          id="searchInput"
-          type="text"
-          class="search-input"
-          placeholder="Ara... (Ctrl+K)"
-        />
+        <div class="sidebar-search-wrap">
+          <span class="sidebar-search-icon">🔍</span>
+          <input
+            id="searchInput"
+            type="text"
+            class="search-input"
+            placeholder="Ara... (Ctrl+K)"
+          />
+        </div>
       </div>
 
       <div id="threadList" class="thread-list"></div>
 
       <div class="sidebar-footer">
-        <div id="healthStrip" class="health-strip" title="CLI Kurulum ve Oturum Durumunu Gör">
+        <div id="healthStrip" class="health-strip" title="CLI Kurulum, Abonelik ve Ayarlar">
           <div id="healthDots" class="health-dots">
-            <span class="dot-item"><span class="status-dot"></span>Gemini</span>
-            <span class="dot-item"><span class="status-dot"></span>Claude</span>
+            <span class="dot-item"><span class="status-dot"></span>G</span>
+            <span class="dot-item"><span class="status-dot"></span>C</span>
             <span class="dot-item"><span class="status-dot"></span>GPT</span>
           </div>
-          <span style="font-size:11px;color:var(--text-muted)">Ayarlar ⚙</span>
+          <span class="sidebar-footer-gear" title="Ayarlar">⚙</span>
+        </div>
+        <div class="sidebar-footer-actions">
+          <button id="btnSyncLocal" class="sidebar-icon-btn" title="Yerel Codex / Gemini / Claude geçmişlerini senkronize et">
+            🔄
+          </button>
+          <button id="btnOpenWebImport" class="sidebar-icon-btn" title="ChatGPT / Claude Web yedeği (.zip / .json) içe aktar">
+            📥
+          </button>
         </div>
       </div>
     </aside>
 
     <!-- MAIN AREA -->
     <main class="main-area">
-      <!-- TOP BAR -->
+      <!-- TOP BAR (Clean Antigravity / Claude style) -->
       <header class="topbar">
         <div class="topbar-left">
-          <button id="btnToggleSidebar" class="btn btn-sm" title="Kenar Çubuğunu Aç/Kapat">☰</button>
+          <button id="btnToggleSidebar" class="icon-ghost-btn" title="Kenar Çubuğunu Aç/Kapat">☰</button>
           <div id="activeThreadTitle" class="active-thread-title" title="Başlığı düzenlemek için tıklayın">
             Relay
           </div>
+          <button id="modeStatusBadge" type="button" class="mode-pill-minimal" title="Sohbet Modu ↔ Agent Modu geçişi">
+            💬 Sohbet
+          </button>
+          <button id="btnPickFolder" class="folder-chip-minimal empty hidden" title="Proje Çalışma Klasörünü Seç / Değiştir">
+            📁 Klasör
+          </button>
         </div>
 
         <div id="threadControls" class="topbar-right">
-          <!-- Update Available Button (auto-shown when newer version on GitHub) -->
-          <button id="btnUpdateBanner" class="btn btn-sm update-banner-btn hidden" title="Yeni sürüm mevcut! Tek tıkla güncelle (sohbet geçmişiniz korunur)">
+          <button id="btnUpdateBanner" class="btn btn-sm update-banner-btn hidden" title="Yeni sürüm mevcut! Tek tıkla güncelle">
             ⬆ Güncelle
           </button>
 
-          <!-- Context Mode Switcher (Click to toggle Chat <-> Agent) -->
-          <button id="modeStatusBadge" type="button" class="folder-chip mode-toggle-chip" title="Tıklayarak Sohbet Modu ↔ Agent Modu arasında anında geçiş yapın">
-            💬 Sohbet Modu ⇄
-          </button>
-
-          <!-- Folder Selector (visible in Project/Agent Mode) -->
-          <button id="btnPickFolder" class="folder-chip empty hidden" title="Proje Çalışma Klasörünü Seç / Değiştir">
-            📁 Klasör Seç...
-          </button>
-
-          <!-- Export (PDF / Markdown) Button -->
-          <button id="btnExportModal" class="btn btn-sm" title="Sohbeti PDF veya Markdown ders notu olarak dışa aktar">
-            ⬇ Dışa Aktar
-          </button>
-
-          <!-- Compact Button -->
-          <button id="btnCompactThread" class="btn btn-sm" title="Sohbeti özetleyip bağlamı sıkıştır (/compact) — token tasarrufu ve temiz oturum">
-            🗜️ /compact
-          </button>
-
-          <!-- Rolling Summary Button -->
-          <button id="btnSummaryModal" class="btn btn-sm" title="Devir Özeti Görüntüle / Oluştur">
-            🧠 Bağlam Özeti
-          </button>
-
-          <!-- Diff Drawer Button (visible in Project/Agent Mode) -->
-          <button id="btnToggleDiff" class="btn btn-sm hidden" title="Değişen Dosyalar ve Kod Farkları (Diff)">
-            ± Diff <span id="diffCountBadge" class="mode-tag">0</span>
-          </button>
+          <!-- Compact Quota Pill + Dropdown Popover -->
+          <div class="topbar-popover-wrap">
+            <button id="btnQuotaPill" type="button" class="quota-pill-trigger" title="5 Saatlik ve Haftalık Kalan Kullanım Kotaları (detaylar için tıklayın)">
+              <span id="quotaCompactSummary" class="quota-compact-summary">✦ — • ◈ — • ◉ —</span>
+            </button>
+            <aside id="quotaPanel" class="quota-panel quota-popover hidden" title="5 Saatlik ve Haftalık Kalan Kullanım Kotaları">
+              <div class="quota-panel-header">
+                <span>📊 Kalan Kullanım Kotaları</span>
+                <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                  <button id="btnToggleQuotaCompact" type="button" class="quota-refresh-btn hidden" title="Kapat">✕</button>
+                  <button id="btnRefreshQuotas" class="quota-refresh-btn" title="Kotaları Şimdi Yenile">↻</button>
+                </div>
+              </div>
+              <div id="quotaRows" class="quota-rows">
+                <div style="font-size:11.5px;color:var(--text-muted);padding:6px 2px;">Kotalar yükleniyor...</div>
+              </div>
+            </aside>
+          </div>
 
           <!-- In-Chat Search Trigger (Ctrl+F) -->
-          <button id="btnChatSearch" class="btn btn-sm" title="Sohbet içinde ara veya favorileri filtrele (Ctrl+F)">
+          <button id="btnChatSearch" class="icon-ghost-btn" title="Sohbet içinde ara veya favorileri filtrele (Ctrl+F)">
             🔍
           </button>
 
           <!-- Right Overview Panel Toggle -->
-          <button id="btnToggleOverview" class="btn btn-sm" title="Sağ Genel Bakış (Overview) panelini aç/kapat">
-            ◫ Genel Bakış
+          <button id="btnToggleOverview" class="icon-ghost-btn" title="Sağ Genel Bakış (Overview) panelini aç/kapat">
+            ◫
           </button>
+
+          <!-- More Actions Menu (Compact, Summary, Export, Diff) -->
+          <div class="topbar-popover-wrap">
+            <button id="btnTopbarMore" type="button" class="icon-ghost-btn" title="Diğer işlemler (/compact, Bağlam Özeti, Dışa Aktar, Diff)">
+              ⋯
+            </button>
+            <div id="topbarMoreMenu" class="topbar-more-menu hidden">
+              <button id="btnCompactThread" type="button" class="more-menu-item" title="Sohbeti özetleyip bağlamı sıkıştır (/compact)">
+                <span>🗜️</span><span>Bağlamı Sıkıştır (/compact)</span>
+              </button>
+              <button id="btnSummaryModal" type="button" class="more-menu-item" title="Devir Özeti Görüntüle / Oluştur">
+                <span>🧠</span><span>Bağlam Özeti</span>
+              </button>
+              <button id="btnExportModal" type="button" class="more-menu-item" title="Sohbeti PDF veya Markdown olarak dışa aktar">
+                <span>⬇</span><span>Dışa Aktar (PDF / MD)</span>
+              </button>
+              <button id="btnToggleDiff" type="button" class="more-menu-item hidden" title="Değişen Dosyalar ve Kod Farkları (Diff)">
+                <span>±</span><span>Değişen Dosyalar (Diff) <span id="diffCountBadge" class="mode-tag">0</span></span>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -162,106 +180,30 @@
             </div>
           </div>
 
-          <!-- COMPOSER + QUOTA PANEL -->
+          <!-- MINIMALIST CENTERED COMPOSER (Claude / Antigravity style) -->
           <footer id="composerWrap" class="composer-wrap">
             <div class="composer-layout">
               <div class="composer-inner">
-                <div class="composer-toolbar">
-                  <div class="provider-selector">
-                    <button id="provBtnGemini" data-provider="gemini" class="provider-btn active gemini">
-                      ✦ Gemini
-                    </button>
-                    <button id="provBtnClaude" data-provider="claude" class="provider-btn claude">
-                      ◈ Claude
-                    </button>
-                    <button id="provBtnCodex" data-provider="codex" class="provider-btn codex">
-                      ◉ ChatGPT
-                    </button>
-                  </div>
-
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;position:relative;">
-                    <select id="modelSelect" class="handoff-select" title="Kullanılacak alt modeli seçin"></select>
-                    <select id="effortSelect" class="handoff-select" title="Düşünme / Akıl Yürütme Seviyesi"></select>
-                    <select id="handoffSelect" class="handoff-select" title="Başka bir AI'a geçtiğinizde önceki konuşmanın nasıl devredileceğini belirler">
-                      <option value="auto">Geçiş: Otomatik</option>
-                      <option value="smart">Geçiş: Akıllı Özet</option>
-                      <option value="full">Geçiş: Tam Geçmiş</option>
-                    </select>
-                    <div class="approval-menu-wrap">
-                      <button id="btnApprovalPolicy" class="handoff-select approval-trigger" type="button" title="Agent işlem onay politikası">
-                        🛡️ <span id="approvalPolicyLabel">Benim için onayla</span> ▾
-                      </button>
-                      <div id="approvalPopover" class="approval-popover hidden">
-                        <div class="approval-popover-header">
-                          <span>İşlemler nasıl onaylanmalı?</span>
-                        </div>
-                        <button type="button" class="approval-option" data-policy="ask">
-                          <div class="approval-opt-main">
-                            <div class="approval-opt-title">Onay iste</div>
-                            <div class="approval-opt-desc">Harici dosyaları düzenlemeden ve interneti kullanmadan önce her zaman sor</div>
-                          </div>
-                          <span class="approval-check">✓</span>
-                        </button>
-                        <button type="button" class="approval-option" data-policy="auto">
-                          <div class="approval-opt-main">
-                            <div class="approval-opt-title">Benim için onayla</div>
-                            <div class="approval-opt-desc">Yalnızca potansiyel olarak güvenli olmadığı algılanan işlemler için sor</div>
-                          </div>
-                          <span class="approval-check">✓</span>
-                        </button>
-                        <button type="button" class="approval-option danger" data-policy="full">
-                          <div class="approval-opt-main">
-                            <div class="approval-opt-title">Tam erişim</div>
-                            <div class="approval-opt-desc">İnternete ve bilgisayarındaki tüm dosyalara sınırsız erişim</div>
-                          </div>
-                          <span class="approval-check">✓</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="plugin-toolbar">
-                  <span style="font-size:11.5px;color:var(--text-muted);font-weight:600;">Eklentiler:</span>
-                  <button data-plugin="raw" class="plugin-pill active" title="Dosyaları dönüştürmeden ham haliyle gönder">
-                    📄 Ham Dosya
-                  </button>
-                  <button data-plugin="markitdown" class="plugin-pill" title="PDF, PPTX, DOCX, Excel ve ZIP dosyalarını hızlıca .md dosyasına çevirip token tasarrufu yap">
-                    ⚡ MarkItDown (.md)
-                  </button>
-                  <button data-plugin="docling" class="plugin-pill" title="Akademik PDF, tablo ve formüllü belgeleri yüksek doğrulukla .md dosyasına çevir">
-                    🔬 Docling (.md)
-                  </button>
-                  <button id="btnToggleAutopilot" type="button" class="autopilot-toggle-pill" title="Önce 3–5 fazlı plan oluştur, onayınla adım adım yürüt, %10 kota koruması ve farklı AI ile son kontrol">
-                    🗺️ Planla ve Yürüt
-                  </button>
-                  <button id="btnToggleMultiSend" type="button" class="feature-toggle-pill" title="Aynı mesajı seçtiğin 2 veya 3 yapay zekaya aynı anda gönder; hepsi paralel cevap versin, sonra istediğinle devam et">
-                    🔀 Çoklu Gönder
-                  </button>
-                  <button id="btnToggleSchedule" type="button" class="feature-toggle-pill" title="Sohbet veya Agent mesajını seçtiğin tarih ve saatte otomatik gönder">
-                    ⏰ Zamanla
-                  </button>
-                  <span id="pluginStatusHint" class="plugin-hint"></span>
-                  <span id="contextTokenBadge" class="context-token-badge" title="Mevcut sohbetin tahmini aktif bağlam boyutu">~0 token</span>
-                </div>
-
                 <div id="compactSuggestBar" class="compact-suggest-bar hidden">
                   <span id="compactSuggestText">💡 Bağlam büyüdü — token tasarrufu için sıkıştırabilirsiniz.</span>
-                  <button id="btnQuickCompact" class="btn btn-sm btn-primary">🗜️ /compact ile Sıkıştır</button>
+                  <button id="btnQuickCompact" class="btn btn-sm btn-primary">🗜️ /compact</button>
                 </div>
 
                 <div id="switchNotice" class="switch-notice hidden"></div>
 
-                <!-- Multi-Send Bar (parallel replies from selected AIs) -->
+                <!-- Active Optional Feature Chips (only visible when Otopilot / Multi / Schedule / Docling active) -->
+                <div id="activeFeatureChips" class="active-feature-chips hidden"></div>
+
+                <!-- Multi-Send Bar (only visible when Çoklu Gönder active) -->
                 <div id="multiSendBar" class="feature-config-bar hidden">
                   <span class="autopilot-cfg-label">🔀 Aynı anda gönder:</span>
                   <label class="multi-ai-check" data-mp="gemini"><input type="checkbox" value="gemini" checked /> ✦ Gemini</label>
                   <label class="multi-ai-check" data-mp="claude"><input type="checkbox" value="claude" checked /> ◈ Claude</label>
                   <label class="multi-ai-check" data-mp="codex"><input type="checkbox" value="codex" checked /> ◉ ChatGPT</label>
-                  <span style="font-size:11px;color:var(--text-muted);margin-left:auto;">Hepsi paralel cevaplar; sonraki mesajda seçtiğin AI diğer ikisinin yanıtını görür.</span>
+                  <span style="font-size:11px;color:var(--text-muted);margin-left:auto;">Paralel cevaplar; sonraki AI hepsini görür.</span>
                 </div>
 
-                <!-- Schedule Config Bar (delayed message / agent execution) -->
+                <!-- Schedule Config Bar (only visible when Zamanla active) -->
                 <div id="scheduleConfigBar" class="feature-config-bar hidden">
                   <span class="autopilot-cfg-label">⏰ Gönderim Zamanı:</span>
                   <input id="scheduleDateTimeInput" type="datetime-local" class="schedule-dt-input" />
@@ -277,7 +219,7 @@
                 <!-- Pending Scheduled Tasks for Current Thread -->
                 <div id="scheduledTasksHost" class="scheduled-tasks-host hidden"></div>
 
-                <!-- Autopilot Config Bar (shown when Planla ve Yürüt mode is active) -->
+                <!-- Autopilot Config Bar (only visible when Planla ve Yürüt active) -->
                 <div id="autopilotConfigBar" class="autopilot-config-bar hidden">
                   <div class="autopilot-cfg-group">
                     <span class="autopilot-cfg-label">AI Sırası:</span>
@@ -303,19 +245,19 @@
                     <select id="autopilotPlannerModel" class="handoff-select" style="padding:3px 7px;font-size:11.5px;" title="Planlayıcı modeli"></select>
                     <select id="autopilotPlannerEffort" class="handoff-select" style="padding:3px 7px;font-size:11.5px;" title="Planlayıcı düşünme seviyesi"></select>
                   </div>
-                  <label class="autopilot-cfg-check" title="Son adımda işi yapan AI'dan farklı en zeki AI tüm çıktıları denetler; eksik varsa ilgili modele tekrar yaptırır">
+                  <label class="autopilot-cfg-check" title="Son adımda işi yapan AI'dan farklı en zeki AI tüm çıktıları denetler">
                     <input id="autopilotCrossReview" type="checkbox" checked />
                     <span>🔍 Farklı AI ile Son Kontrol</span>
                   </label>
                 </div>
 
-                <!-- Interactive Autopilot Plan Card (Draft / Running / Paused / Completed) -->
+                <!-- Interactive Autopilot Plan Card -->
                 <div id="autopilotPlanHost" class="autopilot-plan-host hidden"></div>
 
-                <!-- Live Interactive Approval Requests (e.g. Gmail / MCP / Shell) -->
+                <!-- Live Interactive Approval Requests -->
                 <div id="approvalRequestsBar" class="approval-requests-bar hidden"></div>
 
-                <!-- Queued Messages Strip (only visible when messages are queued while AI runs) -->
+                <!-- Queued Messages Strip -->
                 <div id="messageQueueBar" class="message-queue-bar hidden"></div>
 
                 <!-- Pending Attachments Chips -->
@@ -325,40 +267,112 @@
                   <!-- Slash Template Autocomplete Popup -->
                   <div id="slashMenu" class="slash-menu hidden"></div>
 
-                  <div class="composer-box">
+                  <!-- SINGLE UNIFIED COMPOSER CARD -->
+                  <div class="composer-card">
                     <input id="fileUploadInput" type="file" multiple class="hidden" />
                     <textarea
                       id="promptInput"
                       class="composer-textarea"
                       rows="1"
-                      placeholder="Mesajınızı yazın, / ile kısayol seçin veya dosya sürükleyin..."
+                      placeholder="Bugün nasıl yardımcı olabilirim? (/ ile şablon, dosya sürükle veya yapıştır)"
                     ></textarea>
-                    <button id="btnAttachFile" class="attach-btn" title="Dosya veya görsel ekle (PDF, PNG/JPG, PPTX, DOCX, Excel, ZIP, Kod... veya Ctrl+V ile yapıştır)">
-                      📎
-                    </button>
-                    <button id="btnVoiceInput" class="attach-btn" title="Sesli yazdırma (Türkçe mikrofon dikte)">
-                      🎙️
-                    </button>
-                    <button id="btnSend" class="btn btn-primary">Gönder ↵</button>
-                    <button id="btnStop" class="btn btn-danger hidden">■ Durdur</button>
+
+                    <div class="composer-bottom-bar">
+                      <div class="composer-bar-left">
+                        <!-- Unified '+' Tools & Attachments Menu -->
+                        <div class="composer-plus-wrap">
+                          <button id="btnComposerPlus" type="button" class="composer-plus-btn" title="Dosya ekle, Belge motoru, Otopilot, Çoklu Gönder, Zamanla">
+                            +
+                          </button>
+                          <div id="composerPlusMenu" class="composer-plus-menu hidden">
+                            <button id="btnAttachFile" type="button" class="plus-menu-item">
+                              <span>📎</span><span>Dosya veya Görsel Ekle</span>
+                            </button>
+                            <div class="plus-menu-section-label">Dosya Okuma Motoru <span id="pluginStatusHint" class="plugin-hint"></span></div>
+                            <div class="plus-menu-plugins">
+                              <button type="button" data-plugin="raw" class="plugin-pill active" title="Dosyaları dönüştürmeden ham gönder">📄 Ham</button>
+                              <button type="button" data-plugin="markitdown" class="plugin-pill" title="Hızlı .md dönüşümü (token tasarrufu)">⚡ MarkItDown</button>
+                              <button type="button" data-plugin="docling" class="plugin-pill" title="Akademik PDF / tablo / formül dönüşümü">🔬 Docling</button>
+                            </div>
+                            <div class="plus-menu-sep"></div>
+                            <div class="plus-menu-section-label">Gelişmiş Çalışma Modları</div>
+                            <button id="btnToggleAutopilot" type="button" class="plus-menu-item autopilot-toggle-pill">
+                              <span>🗺️</span><span>Planla ve Yürüt (Otopilot)</span>
+                            </button>
+                            <button id="btnToggleMultiSend" type="button" class="plus-menu-item feature-toggle-pill">
+                              <span>🔀</span><span>Çoklu Gönder (Paralel AI)</span>
+                            </button>
+                            <button id="btnToggleSchedule" type="button" class="plus-menu-item feature-toggle-pill">
+                              <span>⏰</span><span>Zamanlamalı Görev</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <!-- Sleek Inline AI Segmented Switcher -->
+                        <div class="provider-selector compact">
+                          <button id="provBtnGemini" data-provider="gemini" class="provider-btn active gemini" title="Gemini">✦ Gemini</button>
+                          <button id="provBtnClaude" data-provider="claude" class="provider-btn claude" title="Claude">◈ Claude</button>
+                          <button id="provBtnCodex" data-provider="codex" class="provider-btn codex" title="ChatGPT">◉ GPT</button>
+                        </div>
+
+                        <!-- Inline Borderless Model & Thinking Selectors -->
+                        <select id="modelSelect" class="composer-inline-select" title="Alt model seçin"></select>
+                        <select id="effortSelect" class="composer-inline-select" title="Düşünme seviyesi"></select>
+
+                        <!-- Approval & Handoff Popover (compact shield trigger) -->
+                        <div class="approval-menu-wrap">
+                          <button id="btnApprovalPolicy" class="composer-inline-select approval-trigger" type="button" title="İzin ve Bağlam Geçiş Ayarları">
+                            🛡️ <span id="approvalPolicyLabel">Benim için onayla</span> ▾
+                          </button>
+                          <div id="approvalPopover" class="approval-popover hidden">
+                            <div class="approval-popover-header">
+                              <span>İşlem Onayı &amp; Geçiş</span>
+                            </div>
+                            <button type="button" class="approval-option" data-policy="ask">
+                              <div class="approval-opt-main">
+                                <div class="approval-opt-title">Onay iste</div>
+                                <div class="approval-opt-desc">Harici dosya/internet öncesi her zaman sor</div>
+                              </div>
+                              <span class="approval-check">✓</span>
+                            </button>
+                            <button type="button" class="approval-option" data-policy="auto">
+                              <div class="approval-opt-main">
+                                <div class="approval-opt-title">Benim için onayla</div>
+                                <div class="approval-opt-desc">Sadece riskli işlemlerde onay iste</div>
+                              </div>
+                              <span class="approval-check">✓</span>
+                            </button>
+                            <button type="button" class="approval-option danger" data-policy="full">
+                              <div class="approval-opt-main">
+                                <div class="approval-opt-title">Tam erişim</div>
+                                <div class="approval-opt-desc">Tüm dosya ve araçlara sınırsız erişim</div>
+                              </div>
+                              <span class="approval-check">✓</span>
+                            </button>
+                            <div class="approval-handoff-row">
+                              <label for="handoffSelect">AI Geçişi:</label>
+                              <select id="handoffSelect" class="handoff-select" title="Model değiştirirken bağlam devri stratejisi">
+                                <option value="auto">Otomatik</option>
+                                <option value="smart">Akıllı Özet</option>
+                                <option value="full">Tam Geçmiş</option>
+                              </select>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="composer-bar-right">
+                        <span id="contextTokenBadge" class="context-token-badge minimal" title="Tahmini bağlam boyutu">~0</span>
+                        <button id="btnVoiceInput" class="composer-icon-btn" title="Sesli yazdırma (Türkçe mikrofon dikte)">
+                          🎙️
+                        </button>
+                        <button id="btnSend" class="btn btn-primary composer-send-btn" title="Gönder (Enter)">↑</button>
+                        <button id="btnStop" class="btn btn-danger composer-stop-btn hidden" title="Durdur">■</button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
-
-              <!-- BOTTOM-RIGHT LIVE QUOTA WIDGET -->
-              <aside id="quotaPanel" class="quota-panel" title="5 Saatlik ve Haftalık Kalan Kullanım Kotaları">
-                <div class="quota-panel-header">
-                  <span>📊 Kalan Kullanım Kotaları</span>
-                  <div id="quotaCompactSummary" class="quota-compact-summary"></div>
-                  <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-                    <button id="btnToggleQuotaCompact" type="button" class="quota-refresh-btn quota-collapse-btn" title="Kota detaylarını aç/kapat">▾</button>
-                    <button id="btnRefreshQuotas" class="quota-refresh-btn" title="Kotaları Şimdi Yenile">↻</button>
-                  </div>
-                </div>
-                <div id="quotaRows" class="quota-rows">
-                  <div style="font-size:11.5px;color:var(--text-muted);padding:6px 2px;">Kotalar yükleniyor...</div>
-                </div>
-              </aside>
             </div>
           </footer>
         </section>
@@ -673,6 +687,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261226a"></script>
+  <script type="module" src="/app.js?v=20261226b"></script>
 </body>
 </html>

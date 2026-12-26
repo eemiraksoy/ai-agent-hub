@@ -160,7 +160,7 @@ export async function loadThreads(query = "") {
 
 export async function syncLocalHistory(showToast = false) {
   const btn = document.getElementById("btnSyncLocal");
-  if (btn) btn.textContent = "⏳ Taranıyor...";
+  if (btn) btn.textContent = "⏳";
   try {
     const data = await apiFetch("/api/sync-local", { method: "POST" });
     state.threads = data.threads || [];
@@ -168,14 +168,18 @@ export async function syncLocalHistory(showToast = false) {
     renderSidebarList();
     if (showToast && data.stats) {
       const s = data.stats;
-      btn.textContent = `✓ +${s.threads_imported} yeni`;
-      setTimeout(() => (btn.textContent = "🔄 Yerel Senkronize"), 2200);
+      btn.textContent = "✓";
+      btn.title = `Senkronize edildi (+${s.threads_imported} yeni)`;
+      setTimeout(() => {
+        btn.textContent = "🔄";
+        btn.title = "Yerel Codex / Gemini / Claude geçmişlerini senkronize et";
+      }, 2200);
       return;
     }
   } catch (_e) {
     // ignore background sync errors
   }
-  if (btn) btn.textContent = "🔄 Yerel Senkronize";
+  if (btn) btn.textContent = "🔄";
 }
 
 export function getCurrentDraftKey() {
@@ -282,11 +286,12 @@ export async function selectThread(threadId) {
 // ------------------------------------------------------------------
 export function renderHealthStrip() {
   const dotsEl = document.getElementById("healthDots");
+  const shortMap = { gemini: "G", claude: "C", codex: "GPT" };
   dotsEl.innerHTML = state.providersHealth
     .map((p) => {
       const cls = p.installed ? "ok" : "warn";
-      const shortName = p.provider === "codex" ? "GPT" : p.label;
-      return `<span class="dot-item"><span class="status-dot ${cls}"></span>${escapeHtml(shortName)}</span>`;
+      const shortName = shortMap[p.provider] || p.label;
+      return `<span class="dot-item" title="${escapeHtml(p.label)} (${p.installed ? "Hazır" : "Kurulu değil"})"><span class="status-dot ${cls}"></span>${escapeHtml(shortName)}</span>`;
     })
     .join("");
 }
@@ -455,8 +460,8 @@ export function renderTopbar() {
     : "Yeni Sohbet";
 
   if (isAgent) {
-    modeBadge.textContent = "⚡ Agent Modu ⇄";
-    modeBadge.title = "Agent Modu aktif (Codex/Agent: dosya, kod, terminal, mail). Sohbet Modu'na geçmek için tıklayın.";
+    modeBadge.textContent = "⚡ Agent";
+    modeBadge.title = "Agent Modu aktif (dosya, kod, terminal, mail). Sohbet Modu'na geçmek için tıklayın.";
     modeBadge.style.background = "rgba(16, 185, 129, 0.16)";
     modeBadge.style.borderColor = "rgba(52, 211, 153, 0.5)";
     modeBadge.style.color = "#6ee7b7";
@@ -470,12 +475,12 @@ export function renderTopbar() {
       folderBtn.title = state.selectedProjectPath;
       folderBtn.classList.remove("empty");
     } else {
-      folderBtn.textContent = "📁 Klasör Bağla (Opsiyonel)";
+      folderBtn.textContent = "📁 Klasör Bağla";
       folderBtn.classList.add("empty");
     }
   } else {
-    modeBadge.textContent = "💬 Sohbet Modu ⇄";
-    modeBadge.title = "Sohbet & Ders Modu aktif (ChatGPT/Gemini/Claude geniş anlatım, araçsız). Agent Modu'na geçmek için tıklayın.";
+    modeBadge.textContent = "💬 Sohbet";
+    modeBadge.title = "Sohbet Modu aktif. Agent Modu'na geçmek için tıklayın.";
     modeBadge.style.background = "rgba(59, 130, 246, 0.14)";
     modeBadge.style.borderColor = "rgba(96, 165, 250, 0.45)";
     modeBadge.style.color = "#bfdbfe";

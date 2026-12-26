@@ -1,6 +1,6 @@
 import { apiFetch, getModelDisplayLabel } from "./api.js";
 import { ensureActiveThread } from "./composer.js";
-import { bindMultiAndScheduleEvents } from "./multi_schedule.js";
+import { bindMultiAndScheduleEvents, renderActiveFeatureChips } from "./multi_schedule.js";
 import { dispatchOsNotification } from "./notifications.js";
 import {
   EFFORT_LABELS,
@@ -95,14 +95,18 @@ export function renderAutopilotConfigBar() {
   if (toggleBtn) toggleBtn.classList.toggle("active", state.autopilotMode);
   if (cfgBar) cfgBar.classList.toggle("hidden", !state.autopilotMode);
   if (sendBtn && !sendBtn.classList.contains("hidden")) {
-    sendBtn.textContent = state.autopilotPlanning
-      ? "⏳ Planlanıyor..."
-      : state.autopilotMode
-      ? "🗺️ Plan Oluştur ↵"
-      : "Gönder ↵";
+    const isRunning = Boolean(state.activeThread && state.activeThreadIds.has(state.activeThread.id));
+    if (!isRunning) {
+      sendBtn.textContent = state.autopilotPlanning
+        ? "⏳"
+        : state.autopilotMode
+        ? "🗺️ Planla"
+        : "↑";
+    }
   }
   if (pctInp) pctInp.value = String(state.autopilotQuotaThreshold || 10);
   if (polSel) polSel.value = state.autopilotQuotaPolicy || "handoff";
+  renderActiveFeatureChips();
   if (revChk) revChk.checked = Boolean(state.autopilotCrossReview);
 
   // Sync Planner Provider / Model / Effort selectors

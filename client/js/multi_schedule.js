@@ -33,13 +33,46 @@ export function renderFeatureBars() {
     } else if (state.scheduleMode) {
       const dtVal = document.getElementById("scheduleDateTimeInput")?.value || "";
       const hhmm = dtVal.includes("T") ? dtVal.split("T")[1].slice(0, 5) : "";
-      sendBtn.textContent = hhmm ? `⏰ Zamanla (${hhmm})` : "⏰ Zamanla";
+      sendBtn.textContent = hhmm ? `⏰ ${hhmm}` : "⏰";
     } else if (state.multiSendMode && state.multiSendProviders.length >= 2) {
-      sendBtn.textContent = `🔀 ${state.multiSendProviders.length} AI'a Gönder ↵`;
+      sendBtn.textContent = `🔀 ${state.multiSendProviders.length}`;
     } else {
-      sendBtn.textContent = "Gönder ↵";
+      sendBtn.textContent = "↑";
     }
   }
+  renderActiveFeatureChips();
+}
+
+export function renderActiveFeatureChips() {
+  const host = document.getElementById("activeFeatureChips");
+  if (!host) return;
+  const chips = [];
+  if (state.activePlugin === "markitdown") {
+    chips.push({ id: "plugin", label: "⚡ MarkItDown (.md)" });
+  } else if (state.activePlugin === "docling") {
+    chips.push({ id: "plugin", label: "🔬 Docling (.md)" });
+  }
+  if (state.autopilotMode) {
+    chips.push({ id: "autopilot", label: "🗺️ Planla ve Yürüt" });
+  }
+  if (state.multiSendMode) {
+    chips.push({ id: "multi", label: `🔀 Çoklu Gönder (${state.multiSendProviders.length} AI)` });
+  }
+  if (state.scheduleMode) {
+    chips.push({ id: "schedule", label: "⏰ Zamanla" });
+  }
+  if (!chips.length) {
+    host.classList.add("hidden");
+    host.innerHTML = "";
+    return;
+  }
+  host.classList.remove("hidden");
+  host.innerHTML = chips
+    .map(
+      (c) =>
+        `<span class="active-feature-chip">${escapeHtml(c.label)} <button type="button" data-dismiss-feat="${c.id}" title="Kapat">✕</button></span>`
+    )
+    .join("");
 }
 
 export async function loadScheduledTasks(threadId = null) {

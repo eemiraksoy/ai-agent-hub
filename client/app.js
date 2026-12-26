@@ -37,12 +37,15 @@ async function init() {
   applyAppearance(state.theme, state.fontSize);
   bindEvents();
   connectWebSocket();
-  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true), loadTemplates(), loadVoiceStatus()]);
-  await syncLocalHistory(false);
-  updateSidebarTabUi();
   renderTopbar();
   renderComposerState();
   renderMessages();
+  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true), loadTemplates(), loadVoiceStatus()]);
+  updateSidebarTabUi();
+  renderTopbar();
+  renderComposerState();
+  if (!state.activeThread) renderMessages();
+  syncLocalHistory(false);
   setInterval(() => {
     if (!document.hidden) loadQuotas(false);
   }, 120000);

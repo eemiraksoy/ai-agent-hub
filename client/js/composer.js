@@ -8,7 +8,7 @@ import {
   updateRunningUi,
 } from "./messages.js";
 import { closeDiffDrawer, openProjectModal } from "./modals.js";
-import { loadScheduledTasks, renderFeatureBars } from "./multi_schedule.js";
+import { loadScheduledTasks, renderActiveFeatureChips, renderFeatureBars } from "./multi_schedule.js";
 import { ensureNotificationPermission } from "./notifications.js";
 import {
   getCurrentDraftKey,
@@ -77,12 +77,13 @@ export function renderPluginToolbar() {
   const hint = document.getElementById("pluginStatusHint");
   if (!hint) return;
   if (state.activePlugin === "markitdown") {
-    hint.textContent = "PDF/PPTX/DOCX/Excel/ZIP → hızlı .md dönüştürme aktif";
+    hint.textContent = "Hızlı .md";
   } else if (state.activePlugin === "docling") {
-    hint.textContent = "Akademik PDF/tablo/formül → Docling .md dönüştürme aktif";
+    hint.textContent = "Akademik .md";
   } else {
     hint.textContent = "";
   }
+  renderActiveFeatureChips();
 }
 
 export function renderPendingAttachments() {
