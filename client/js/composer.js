@@ -1,6 +1,7 @@
 import { apiFetch, syncModelAndEffortForProvider } from "./api.js";
 import { generateAutopilotPlanFromComposer } from "./autopilot.js";
 import { enqueueMessageForThread } from "./chat_tools.js";
+import { clearReferencedThreads, hideMentionMenu } from "./memory.js";
 import {
   renderComposerState,
   renderMessages,
@@ -35,6 +36,7 @@ export function startNewChatFlow() {
   state.selectedProjectName = null;
   state.selectedProjectPath = null;
   closeDiffDrawer();
+  clearReferencedThreads();
   document.getElementById("composerWrap").classList.remove("hidden");
   restoreThreadDraft("__new__");
   renderSidebarList();
@@ -280,9 +282,15 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
   if (!text && !readyAtts.length) return;
   ensureNotificationPermission();
 
-  // Hide slash menu if open
+  // Hide slash & mention menus if open
   const slashMenu = document.getElementById("slashMenu");
   if (slashMenu) slashMenu.classList.add("hidden");
+  hideMentionMenu();
+  const refThreadIds = hasOverride
+    ? Array.isArray(opts?.referenced_thread_ids)
+      ? opts.referenced_thread_ids
+      : []
+    : (state.referencedThreads || []).map((t) => t.id);
 
   // Slash command: /compact [optional focus note] or /compact local
   if (/^\/compact(\s|$)/i.test(text) && !readyAtts.length) {
@@ -327,11 +335,13 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
       handoff_strategy: state.selectedStrategy,
       attachments: readyAtts,
       approval_policy: state.approvalPolicy || "auto",
+      referenced_thread_ids: refThreadIds,
     });
     if (!hasOverride) {
       input.value = "";
       input.style.height = "auto";
       state.pendingAttachments = [];
+      clearReferencedThreads();
       delete state.draftsByThread[draftKeyBeforeQueue];
       renderPendingAttachments();
     }
@@ -456,8 +466,10 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
           handoff_strategy: state.selectedStrategy,
           attachment_ids: attIds,
           approval_policy: state.approvalPolicy || "auto",
+          referenced_thread_ids: refThreadIds,
         },
       });
+      clearReferencedThreads();
     } catch (err) {
       state.messages = state.messages.filter((m) => !m._optimistic);
       state.activeThreadIds.delete(prevMultiTid);
@@ -503,6 +515,7 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
     input.value = "";
     input.style.height = "auto";
     state.pendingAttachments = [];
+    clearReferencedThreads();
     delete state.draftsByThread[draftKeyBeforeSend];
     renderPendingAttachments();
   }
@@ -550,6 +563,7 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
         handoff_strategy: state.selectedStrategy,
         attachment_ids: attIds,
         approval_policy: state.approvalPolicy || "auto",
+        referenced_thread_ids: refThreadIds,
       },
     });
     // Also reconcile from HTTP response in case WebSocket turn_started was delayed/missed

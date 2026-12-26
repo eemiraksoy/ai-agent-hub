@@ -312,6 +312,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
             reasoning_effort=body.get("reasoning_effort"),
             attachment_ids=attachment_ids,
             approval_policy=body.get("approval_policy"),
+            referenced_thread_ids=body.get("referenced_thread_ids") or [],
         )
         return web.json_response(res)
 
@@ -339,6 +340,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
             handoff_strategy=body.get("handoff_strategy"),
             attachment_ids=attachment_ids,
             approval_policy=body.get("approval_policy"),
+            referenced_thread_ids=body.get("referenced_thread_ids") or [],
         )
         return web.json_response(res)
 

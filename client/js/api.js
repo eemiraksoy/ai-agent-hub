@@ -43,9 +43,16 @@ export function syncModelAndEffortForProvider(provider, preferredModel = null, p
   };
 }
 
+export function stripModelParen(label) {
+  return String(label || "")
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function getModelDisplayLabel(provider, modelId) {
   if (!modelId) return "";
   const cat = state.catalogs[provider];
   const found = cat?.models?.find((m) => m.id === modelId);
-  return found ? found.label : modelId;
+  return found ? stripModelParen(found.label) : modelId;
 }

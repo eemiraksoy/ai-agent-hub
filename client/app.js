@@ -1,4 +1,5 @@
 import { bindEvents } from "./js/events.js";
+import { loadMemories } from "./js/memory.js";
 import { renderComposerState, renderMessages } from "./js/messages.js";
 import {
   applyAppearance,
@@ -40,7 +41,7 @@ async function init() {
   renderTopbar();
   renderComposerState();
   renderMessages();
-  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true), loadTemplates(), loadVoiceStatus()]);
+  await Promise.all([loadHealth(), loadThreads(), loadQuotas(false), loadUpdateStatus(true), loadTemplates(), loadVoiceStatus(), loadMemories()]);
   updateSidebarTabUi();
   renderTopbar();
   renderComposerState();

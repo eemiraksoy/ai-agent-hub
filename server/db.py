@@ -168,6 +168,23 @@ class HubDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
                     ON scheduled_tasks(status, scheduled_for);
+
+                CREATE TABLE IF NOT EXISTS memories (
+                    id TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL DEFAULT 'global',
+                    project_name TEXT,
+                    category TEXT NOT NULL DEFAULT 'fact',
+                    content TEXT NOT NULL,
+                    source_provider TEXT DEFAULT 'user',
+                    source_thread_id TEXT,
+                    source_message_id TEXT,
+                    auto_extracted INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_memories_scope_proj
+                    ON memories(scope, project_name, updated_at DESC);
                 """
             )
             cols = {
@@ -230,6 +247,32 @@ class HubDatabase:
             }
             if "attachments_json" not in apcols:
                 conn.execute("ALTER TABLE autopilot_plans ADD COLUMN attachments_json TEXT;")
+
+            # Full-Text Search (FTS5) index for instant cross-thread memory recall
+            try:
+                conn.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                        message_id UNINDEXED,
+                        thread_id UNINDEXED,
+                        role UNINDEXED,
+                        content
+                    );
+                    """
+                )
+                fts_cnt = conn.execute("SELECT COUNT(*) FROM messages_fts").fetchone()[0]
+                msg_cnt = conn.execute("SELECT COUNT(*) FROM messages WHERE role IN ('user','assistant') AND LENGTH(content) > 0").fetchone()[0]
+                if fts_cnt == 0 and msg_cnt > 0:
+                    conn.execute(
+                        """
+                        INSERT INTO messages_fts (message_id, thread_id, role, content)
+                        SELECT id, thread_id, role, content
+                        FROM messages
+                        WHERE role IN ('user', 'assistant') AND LENGTH(content) > 0;
+                        """
+                    )
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Settings
@@ -580,6 +623,11 @@ class HubDatabase:
     def delete_thread(self, thread_id: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
+            if cur.rowcount > 0:
+                try:
+                    conn.execute("DELETE FROM messages_fts WHERE thread_id = ?", (thread_id,))
+                except Exception:
+                    pass
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------
@@ -686,6 +734,14 @@ class HubDatabase:
                         (now, thread_id),
                     )
 
+            if role in ("user", "assistant") and content:
+                try:
+                    conn.execute(
+                        "INSERT INTO messages_fts (message_id, thread_id, role, content) VALUES (?, ?, ?, ?)",
+                        (mid, thread_id, role, content),
+                    )
+                except Exception:
+                    pass
             row = conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()
             return self._row_to_message(row)
 
@@ -724,6 +780,16 @@ class HubDatabase:
             row = conn.execute(
                 "SELECT * FROM messages WHERE id = ?", (message_id,)
             ).fetchone()
+            if row and content is not None and row["role"] in ("user", "assistant"):
+                try:
+                    conn.execute("DELETE FROM messages_fts WHERE message_id = ?", (message_id,))
+                    if content:
+                        conn.execute(
+                            "INSERT INTO messages_fts (message_id, thread_id, role, content) VALUES (?, ?, ?, ?)",
+                            (message_id, row["thread_id"], row["role"], content),
+                        )
+                except Exception:
+                    pass
             return self._row_to_message(row) if row else None
 
     def list_messages(self, thread_id: str) -> list[Message]:
@@ -742,6 +808,10 @@ class HubDatabase:
             )
             deleted = cur.rowcount > 0
             if deleted:
+                try:
+                    conn.execute("DELETE FROM messages_fts WHERE message_id = ?", (message_id,))
+                except Exception:
+                    pass
                 # Invalidate cached native CLI sessions so --resume models genuinely forget
                 # the deleted message and rebuild clean context from remaining messages!
                 conn.execute(
@@ -1196,3 +1266,213 @@ class HubDatabase:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (task_id,))
             return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Shared Cross-AI Memory & FTS5 Past-Chat Recall (v1.6.0)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_memory(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "scope": row["scope"] or "global",
+            "project_name": row["project_name"],
+            "category": row["category"] or "fact",
+            "content": row["content"],
+            "source_provider": row["source_provider"] or "user",
+            "source_thread_id": row["source_thread_id"],
+            "source_message_id": row["source_message_id"],
+            "auto_extracted": bool(row["auto_extracted"]),
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+
+    def list_memories(
+        self,
+        scope: str | None = None,
+        project_name: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if scope in ("global", "project"):
+            clauses.append("scope = ?")
+            params.append(scope)
+        if project_name is not None:
+            clauses.append("LOWER(COALESCE(project_name, '')) = LOWER(?)")
+            params.append(project_name)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM memories {where} ORDER BY updated_at DESC",
+                tuple(params),
+            ).fetchall()
+            return [self._row_to_memory(r) for r in rows]
+
+    def add_memory(
+        self,
+        content: str,
+        scope: str = "global",
+        project_name: str | None = None,
+        category: str = "fact",
+        source_provider: str = "user",
+        source_thread_id: str | None = None,
+        source_message_id: str | None = None,
+        auto_extracted: bool = False,
+    ) -> dict[str, Any] | None:
+        clean = " ".join(str(content or "").strip().split())
+        if len(clean) < 4:
+            return None
+        clean = clean[:500]
+        clean_scope = "project" if (scope == "project" and project_name) else "global"
+        clean_proj = str(project_name).strip() if clean_scope == "project" and project_name else None
+        clean_cat = category if category in ("profile", "preference", "decision", "fact", "rule") else "fact"
+
+        # Deduplicate against existing memories in same scope/project
+        existing = self.list_memories(
+            scope=clean_scope,
+            project_name=clean_proj if clean_scope == "project" else None,
+        )
+        norm_new = clean.lower()
+        new_words = {w for w in norm_new.split() if len(w) >= 3}
+        for ex in existing:
+            norm_ex = str(ex["content"] or "").lower()
+            if norm_new == norm_ex or norm_new in norm_ex or norm_ex in norm_new:
+                return None
+            ex_words = {w for w in norm_ex.split() if len(w) >= 3}
+            if new_words and ex_words:
+                overlap = len(new_words & ex_words) / max(1, min(len(new_words), len(ex_words)))
+                if overlap >= 0.8:
+                    return None
+
+        mid = str(uuid.uuid4())
+        now = _now_ms()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO memories (
+                    id, scope, project_name, category, content,
+                    source_provider, source_thread_id, source_message_id,
+                    auto_extracted, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mid,
+                    clean_scope,
+                    clean_proj,
+                    clean_cat,
+                    clean,
+                    source_provider or "user",
+                    source_thread_id,
+                    source_message_id,
+                    1 if auto_extracted else 0,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (mid,)).fetchone()
+            return self._row_to_memory(row) if row else None
+
+    def update_memory(
+        self,
+        memory_id: str,
+        content: str | None = None,
+        scope: str | None = None,
+        project_name: str | None = None,
+        category: str | None = None,
+    ) -> dict[str, Any] | None:
+        fields: dict[str, Any] = {}
+        if content is not None and str(content).strip():
+            fields["content"] = " ".join(str(content).strip().split())[:500]
+        if scope in ("global", "project"):
+            fields["scope"] = scope
+            if scope == "global":
+                fields["project_name"] = None
+        if project_name is not None and fields.get("scope") != "global":
+            fields["project_name"] = str(project_name).strip() or None
+        if category in ("profile", "preference", "decision", "fact", "rule"):
+            fields["category"] = category
+        if not fields:
+            return None
+        fields["updated_at"] = _now_ms()
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        params = list(fields.values()) + [memory_id]
+        with self._connect() as conn:
+            conn.execute(f"UPDATE memories SET {set_clause} WHERE id = ?", params)
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            return self._row_to_memory(row) if row else None
+
+    def delete_memory(self, memory_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            return cur.rowcount > 0
+
+    def search_messages_fts(
+        self,
+        terms: list[str],
+        exclude_thread_id: str | None = None,
+        prefer_project_name: str | None = None,
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        """SQLite FTS5 ile diğer sohbetlerde en alakalı geçmiş mesaj pasajlarını milisaniyeler içinde bulur."""
+        clean_terms = [t.replace('"', "").strip() for t in terms if len(t.strip()) >= 3]
+        if not clean_terms:
+            return []
+        fts_query = " OR ".join(f'"{t}"' for t in clean_terms[:8])
+        with self._connect() as conn:
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        f.message_id,
+                        f.thread_id,
+                        f.role,
+                        f.content,
+                        bm25(messages_fts) AS rank,
+                        t.title AS thread_title,
+                        t.project_name AS project_name,
+                        m.provider AS provider,
+                        m.created_at AS created_at
+                    FROM messages_fts f
+                    JOIN threads t ON t.id = f.thread_id
+                    LEFT JOIN messages m ON m.id = f.message_id
+                    WHERE messages_fts MATCH ?
+                      AND (? IS NULL OR f.thread_id != ?)
+                    ORDER BY
+                        CASE WHEN ? IS NOT NULL AND LOWER(COALESCE(t.project_name, '')) = LOWER(?) THEN 0 ELSE 1 END,
+                        rank ASC
+                    LIMIT ?
+                    """,
+                    (
+                        fts_query,
+                        exclude_thread_id,
+                        exclude_thread_id,
+                        prefer_project_name,
+                        prefer_project_name,
+                        max(1, min(limit * 3, 18)),
+                    ),
+                ).fetchall()
+            except Exception:
+                return []
+
+        # Deduplicate per thread (at most 1 best excerpt per past thread)
+        seen_threads: set[str] = set()
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            tid = r["thread_id"]
+            if tid in seen_threads:
+                continue
+            seen_threads.add(tid)
+            results.append(
+                {
+                    "message_id": r["message_id"],
+                    "thread_id": tid,
+                    "thread_title": r["thread_title"] or "Geçmiş Sohbet",
+                    "project_name": r["project_name"],
+                    "role": r["role"],
+                    "provider": r["provider"],
+                    "content": r["content"] or "",
+                    "created_at": r["created_at"] or 0,
+                }
+            )
+            if len(results) >= limit:
+                break
+        return results

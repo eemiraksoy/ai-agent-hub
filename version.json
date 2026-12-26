@@ -1,6 +1,6 @@
 {
-  "version": "1.5.11",
+  "version": "1.6.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Composer tek satır sabit yükseklik (960px genişlik, + Kuyruk/Durdur alt satıra düşmez) ve başka sohbet çalışırken Yeni Sohbet/Agent açıldığında Durdur/Kuyruk durumunun sıfırlanması"
+  "notes": "Ortak Hafıza (Gemini + Claude + ChatGPT otomatik öğrenir ve paylaşır), manuel/toplu hafıza yöneticisi, @sohbet referans otomatik tamamlama, SQLite FTS5 geçmiş sohbet hatırlama ve parantezsiz sade model/düşünme etiketleri"
 }

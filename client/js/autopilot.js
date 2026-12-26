@@ -1,4 +1,4 @@
-import { apiFetch, getModelDisplayLabel } from "./api.js";
+import { apiFetch, getModelDisplayLabel, stripModelParen } from "./api.js";
 import { ensureActiveThread } from "./composer.js";
 import { bindMultiAndScheduleEvents, renderActiveFeatureChips } from "./multi_schedule.js";
 import { dispatchOsNotification } from "./notifications.js";
@@ -133,7 +133,7 @@ export function renderAutopilotConfigBar() {
           .map(
             (m) =>
               `<option value="${escapeHtml(m.id)}" ${m.id === chosenM ? "selected" : ""}>${escapeHtml(
-                m.label || m.id
+                stripModelParen(m.label || m.id)
               )}</option>`
           )
           .join("")

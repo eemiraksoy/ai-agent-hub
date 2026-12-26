@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261226e" />
+  <link rel="stylesheet" href="/styles.css?v=20261226f" />
 </head>
 <body>
   <div class="app-shell">
@@ -135,6 +135,9 @@
               ⋯
             </button>
             <div id="topbarMoreMenu" class="topbar-more-menu hidden">
+              <button id="btnOpenMemoryTop" type="button" class="more-menu-item" title="Gemini, Claude ve ChatGPT'nin paylaştığı Ortak Hafıza">
+                <span>🧠</span><span>Ortak Hafıza (3 AI)</span>
+              </button>
               <button id="btnCompactThread" type="button" class="more-menu-item" title="Sohbeti özetleyip bağlamı sıkıştır (/compact)">
                 <span>🗜️</span><span>Bağlamı Sıkıştır (/compact)</span>
               </button>
@@ -262,12 +265,17 @@
                 <!-- Queued Messages Strip -->
                 <div id="messageQueueBar" class="message-queue-bar hidden"></div>
 
+                <!-- Referenced Past Threads via @Sohbet -->
+                <div id="referencedThreadsStrip" class="ref-threads-strip hidden"></div>
+
                 <!-- Pending Attachments Chips -->
                 <div id="attachmentStrip" class="attachment-strip hidden"></div>
 
                 <div class="composer-box-wrap">
                   <!-- Slash Template Autocomplete Popup -->
                   <div id="slashMenu" class="slash-menu hidden"></div>
+                  <!-- @Sohbet Reference Autocomplete Popup -->
+                  <div id="mentionMenu" class="mention-menu hidden"></div>
 
                   <!-- SINGLE UNIFIED COMPOSER CARD -->
                   <div class="composer-card">
@@ -306,6 +314,10 @@
                             </button>
                             <button id="btnToggleSchedule" type="button" class="plus-menu-item feature-toggle-pill">
                               <span>⏰</span><span>Zamanlamalı Görev</span>
+                            </button>
+                            <div class="plus-menu-sep"></div>
+                            <button id="btnOpenMemoryPlus" type="button" class="plus-menu-item">
+                              <span>🧠</span><span>Ortak Hafıza (Gemini • Claude • GPT)</span>
                             </button>
                           </div>
                         </div>
@@ -673,6 +685,59 @@
     </div>
   </div>
 
+  <!-- MODAL 10: SHARED CROSS-AI MEMORY MANAGER (v1.6.0) -->
+  <div id="memoryModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:640px;">
+      <div class="modal-header">
+        <span>🧠 Ortak Hafıza — Gemini • Claude • ChatGPT <span id="memoryCountBadge" class="mode-tag" style="margin-left:6px;">0 kayıt</span></span>
+        <button id="btnCloseMemoryModal" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body" style="gap:12px;">
+        <div class="mem-toggles-box">
+          <label class="mem-toggle-row">
+            <input id="chkSharedMemoryEnabled" type="checkbox" checked />
+            <span><b>Otomatik Ortak Öğrenme:</b> Gemini, Claude ve ChatGPT kalıcı tercih/kararlarını otomatik kaydeder ve üçü de aynı hafızayı paylaşır.</span>
+          </label>
+          <label class="mem-toggle-row">
+            <input id="chkAutoCrossRecall" type="checkbox" checked />
+            <span><b>Geçmiş Sohbet Hatırlama (FTS5):</b> Yeni sorularda alakalı eski sohbetlerden (içe aktarılanlar dahil) kısa bağlam otomatik bulunur. <i>(İstediğin sohbeti mesajda <code>@</code> yazarak da seçebilirsin.)</i></span>
+          </label>
+        </div>
+
+        <div class="mem-add-box">
+          <textarea
+            id="memNewInput"
+            rows="2"
+            class="mem-textarea"
+            placeholder="Yeni hafıza ekle (veya ChatGPT kayıtlı hafızanı satır satır topluca yapıştır)..."
+          ></textarea>
+          <div class="mem-add-controls">
+            <select id="memScopeSelect" class="handoff-select">
+              <option value="global">🌐 Genel (Tüm Sohbetler)</option>
+              <option id="memScopeProjectOpt" value="project">📁 Bu Proje</option>
+            </select>
+            <select id="memCategorySelect" class="handoff-select">
+              <option value="fact">Bilgi</option>
+              <option value="profile">Profil</option>
+              <option value="preference">Tercih</option>
+              <option value="decision">Karar</option>
+              <option value="rule">Kural</option>
+            </select>
+            <button id="btnAddMemoryItem" type="button" class="btn btn-sm btn-primary" style="margin-left:auto;">+ Hafızaya Ekle</button>
+          </div>
+        </div>
+
+        <div class="mem-filter-tabs">
+          <button type="button" class="btn btn-sm active" data-mem-filter="all">Tümü</button>
+          <button type="button" class="btn btn-sm" data-mem-filter="global">🌐 Genel</button>
+          <button type="button" class="btn btn-sm" data-mem-filter="project">📁 Proje</button>
+        </div>
+
+        <div id="memoryListContainer" class="mem-list-container"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- AUTOPILOT FULL-SIZE PLAN REVIEW & EDIT MODAL -->
   <div id="autopilotPlanModal" class="modal-backdrop hidden">
     <div id="autopilotPlanModalBox" class="modal-card autopilot-modal-box"></div>
@@ -689,6 +754,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261226d"></script>
+  <script type="module" src="/app.js?v=20261226f"></script>
 </body>
 </html>

@@ -10,6 +10,11 @@ from aiohttp import web
 
 from server.handoff import build_handoff_prompt
 from server.services.attachment_service import build_attachment_prompt_block
+from server.services.memory_service import (
+    build_shared_memory_context,
+    extract_and_strip_memory_tags,
+    extract_explicit_user_memories,
+)
 from server.types import VALID_MODES, VALID_PROVIDERS, VALID_STRATEGIES
 
 if TYPE_CHECKING:
@@ -32,6 +37,7 @@ class TurnRunnerMixin:
         attachment_ids: list[str] | None = None,
         approval_policy: str | None = None,
         done_future: asyncio.Future[dict[str, Any]] | None = None,
+        referenced_thread_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         if thread_id in self.active_runs:
             raise web.HTTPConflict(
@@ -162,6 +168,27 @@ class TurnRunnerMixin:
             }
         )
 
+        # Deterministic capture for explicit user memory instructions ("Hafızaya kaydet: ...", "Bundan sonra hep...")
+        explicit_saved: list[dict[str, Any]] = []
+        if self.db.get_setting("shared_memory_enabled", True):
+            for em in extract_explicit_user_memories(user_content, thread.project_name):
+                saved_m = self.db.add_memory(
+                    content=em["content"],
+                    scope=em["scope"],
+                    project_name=thread.project_name,
+                    category=em["category"],
+                    source_provider="user",
+                    source_thread_id=thread_id,
+                    source_message_id=user_msg.id,
+                    auto_extracted=True,
+                )
+                if saved_m:
+                    explicit_saved.append(saved_m)
+        if explicit_saved:
+            await self.broadcast(
+                {"type": "memory_saved", "thread_id": thread_id, "memories": explicit_saved}
+            )
+
         clean_policy = approval_policy if approval_policy in ("ask", "auto", "full") else "auto"
         asyncio.create_task(
             self._run_provider_task(
@@ -179,6 +206,7 @@ class TurnRunnerMixin:
                 project_instructions=proj_instructions,
                 approval_policy=clean_policy,
                 done_future=done_future,
+                referenced_thread_ids=referenced_thread_ids or [],
             )
         )
 
@@ -205,6 +233,7 @@ class TurnRunnerMixin:
         project_instructions: str | None = None,
         approval_policy: str = "auto",
         done_future: asyncio.Future[dict[str, Any]] | None = None,
+        referenced_thread_ids: list[str] | None = None,
     ) -> None:
         thread = self.db.get_thread(thread_id)
         if not thread:
@@ -318,13 +347,30 @@ class TurnRunnerMixin:
                     workspace_modified_files=ws_changed,
                     project_instructions=project_instructions,
                 )
-                return b_snap, ws_changed, prompt_with_att, img_paths, ex_dirs, hoff
+                # Inject Shared Cross-AI Memory on fresh/switched turns (or when newer memories exist)
+                # + @Sohbet references + lightweight FTS5 cross-thread recall
+                last_prior_ts = max((m.created_at for m in prior_messages), default=0)
+                has_newer_mem = False
+                if hoff.used_resume_session_id is not None and last_prior_ts > 0:
+                    recent_mems = self.db.list_memories()[:5]
+                    has_newer_mem = any(m["updated_at"] > last_prior_ts for m in recent_mems)
+                include_profile = (hoff.used_resume_session_id is None) or has_newer_mem
+                mem_prefix, mem_meta = build_shared_memory_context(
+                    db=self.db,
+                    thread=thread,
+                    user_message=raw_user_content,
+                    referenced_thread_ids=referenced_thread_ids,
+                    include_memory_profile=include_profile,
+                )
+                return b_snap, ws_changed, prompt_with_att, img_paths, ex_dirs, hoff, mem_prefix, mem_meta
 
-            before_snap, workspace_changed, user_content, image_paths, extra_dirs, handoff_used = (
+            before_snap, workspace_changed, user_content, image_paths, extra_dirs, handoff_used, mem_prefix, mem_meta = (
                 await asyncio.to_thread(_prepare_turn_context)
             )
 
-            effective_prompt = handoff_used.final_prompt
+            effective_prompt = (
+                f"{mem_prefix}\n\n{handoff_used.final_prompt}" if mem_prefix else handoff_used.final_prompt
+            )
             if thread.mode == "agent" and approval_policy == "ask":
                 effective_prompt = (
                     "<onay_politikasi>\n"
@@ -397,6 +443,26 @@ class TurnRunnerMixin:
             all_modified = list(dict.fromkeys(result.modified_files + fs_changed))
 
             final_content = result.text.strip() or "".join(accumulated_text).strip()
+            auto_saved_memories: list[dict[str, Any]] = []
+            if final_content and not result.cancelled:
+                cleaned_reply, extracted_tags = extract_and_strip_memory_tags(final_content)
+                if extracted_tags:
+                    final_content = cleaned_reply
+                    if self.db.get_setting("shared_memory_enabled", True):
+                        for item in extracted_tags:
+                            saved_m = self.db.add_memory(
+                                content=item["content"],
+                                scope=item["scope"],
+                                project_name=thread.project_name,
+                                category=item["category"],
+                                source_provider=provider,
+                                source_thread_id=thread_id,
+                                source_message_id=assistant_message_id,
+                                auto_extracted=True,
+                            )
+                            if saved_m:
+                                auto_saved_memories.append(saved_m)
+
             if result.cancelled:
                 final_content = (
                     (final_content + "\n\n*(Durduruldu)*").strip()
@@ -412,6 +478,15 @@ class TurnRunnerMixin:
             final_meta["duration_ms"] = duration_ms
             final_meta["started_at_ms"] = turn_started_ms
             final_meta["completed_at_ms"] = completed_at_ms
+            if mem_meta.get("referenced_threads"):
+                final_meta["referenced_threads"] = mem_meta["referenced_threads"]
+            if mem_meta.get("auto_recalled_threads"):
+                final_meta["auto_recalled_threads"] = mem_meta["auto_recalled_threads"]
+            if auto_saved_memories:
+                final_meta["saved_memories"] = [
+                    {"id": m["id"], "scope": m["scope"], "content": m["content"]}
+                    for m in auto_saved_memories
+                ]
 
             saved_msg = self.db.update_message(
                 message_id=assistant_message_id,
@@ -421,6 +496,17 @@ class TurnRunnerMixin:
                 handoff_meta=final_meta,
                 created_at=completed_at_ms,
             )
+
+            if auto_saved_memories:
+                await self.broadcast(
+                    {
+                        "type": "memory_saved",
+                        "thread_id": thread_id,
+                        "message_id": assistant_message_id,
+                        "provider": provider,
+                        "memories": auto_saved_memories,
+                    }
+                )
 
             # Save native session ID & sync sequence so next turns use native --resume (0 extra tokens!)
             if result.native_session_id and not result.error and not result.cancelled:

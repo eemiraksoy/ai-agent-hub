@@ -822,6 +822,75 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 tlist = await (await client.get("/api/threads")).json()
                 self.assertEqual(len(tlist.get("interrupted_autopilot_plans", [])), 1)
 
+                # v1.6.0: Shared Cross-AI Memory CRUD, auto-extraction across AIs, @Sohbet ref, and FTS5 recall
+                from server.services.memory_service import extract_and_strip_memory_tags
+
+                cleaned_txt, tags = extract_and_strip_memory_tags(
+                    "Cevabım hazır.\n[[MEMORY:global|preference|Adım adım formül türetmeyi sever]]\n[[MEMORY:project|decision|Merkez frekansı 2.45 GHz]]"
+                )
+                self.assertEqual(cleaned_txt, "Cevabım hazır.")
+                self.assertEqual(len(tags), 2)
+
+                # Manual + bulk paste memory API & deduplication
+                m_add = await client.post("/api/memories", json={"content": "Emir RF yüksek lisans öğrencisi", "scope": "global", "category": "profile"})
+                self.assertEqual(m_add.status, 201)
+                m_dup = await client.post("/api/memories", json={"content": "Emir RF yüksek lisans öğrencisi", "scope": "global"})
+                self.assertEqual(m_dup.status, 409)
+                m_bulk = await client.post("/api/memories", json={"bulk_text": "- MATLAB R2025b kullanır\n- AWR simülasyonu yapar", "scope": "global"})
+                self.assertEqual(m_bulk.status, 201)
+                self.assertEqual((await m_bulk.json())["count"], 2)
+
+                # ChatGPT learns a memory automatically -> Gemini receives it in a brand-new thread + sees @Sohbet ref!
+                captured_prompts: dict[str, str] = {}
+
+                class _MemoryAwareAdapter(_StubAdapter):
+                    async def run_turn(self, run_id, prompt, cwd, mode, resume_session_id, on_event, **kwargs):
+                        captured_prompts[self.provider] = prompt
+                        if self.provider == "codex":
+                            reply = "BFU730F transistörünü kaydettim.\n[[MEMORY:global|BFU730F transistörü 3.3V ile çalışacak]]"
+                        else:
+                            reply = "Gemini ortak hafızayı ve referans sohbeti gördü."
+                        await on_event({"type": "text_delta", "delta": reply})
+                        return AdapterRunResult(text=reply, native_session_id=f"mem-{self.provider}", exit_code=0)
+
+                hub.adapters["codex"] = _MemoryAwareAdapter("codex")
+                hub.adapters["gemini"] = _MemoryAwareAdapter("gemini")
+
+                t_gpt = await (await client.post("/api/threads", json={"title": "DCO Dithering", "active_provider": "codex"})).json()
+                t_gpt_id = t_gpt["thread"]["id"]
+                fut1 = asyncio.get_running_loop().create_future()
+                await hub.execute_turn(thread_id=t_gpt_id, user_content="BFU730F bias 3.3V olacak", provider="codex", done_future=fut1)
+                await asyncio.wait_for(fut1, timeout=5.0)
+
+                # Verify [[MEMORY:...]] tag was stripped from stored message AND persisted to memories table!
+                gpt_msgs = db.list_messages(t_gpt_id)
+                self.assertNotIn("[[MEMORY:", gpt_msgs[-1].content)
+                all_mems = db.list_memories(scope="global")
+                self.assertTrue(any("BFU730F transistörü 3.3V" in m["content"] for m in all_mems))
+
+                # Open a brand-new Gemini thread, reference @DCO Dithering explicitly
+                t_gem = await (await client.post("/api/threads", json={"title": "Yeni Gemini Sohbeti", "active_provider": "gemini"})).json()
+                t_gem_id = t_gem["thread"]["id"]
+                fut2 = asyncio.get_running_loop().create_future()
+                await hub.execute_turn(
+                    thread_id=t_gem_id,
+                    user_content="Önceki DCO bias kararını değerlendir",
+                    provider="gemini",
+                    referenced_thread_ids=[t_gpt_id],
+                    done_future=fut2,
+                )
+                await asyncio.wait_for(fut2, timeout=5.0)
+
+                gem_prompt = captured_prompts.get("gemini", "")
+                self.assertIn("<ortak_hafiza>", gem_prompt)
+                self.assertIn("BFU730F transistörü 3.3V", gem_prompt)
+                self.assertIn("<referans_sohbetler>", gem_prompt)
+                self.assertIn("DCO Dithering", gem_prompt)
+
+                # FTS5 automatic cross-thread search check
+                fts_hits = db.search_messages_fts(["BFU730F", "bias"], exclude_thread_id=t_gem_id, limit=3)
+                self.assertTrue(any(h["thread_id"] == t_gpt_id for h in fts_hits))
+
 
 if __name__ == "__main__":
     unittest.main()

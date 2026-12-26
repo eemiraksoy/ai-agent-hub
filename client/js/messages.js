@@ -1,4 +1,4 @@
-import { getModelDisplayLabel, syncModelAndEffortForProvider } from "./api.js";
+import { getModelDisplayLabel, stripModelParen, syncModelAndEffortForProvider } from "./api.js";
 import {
   buildMultiSynthesisBarHtml,
   findMultiReplyGroupEndingAt,
@@ -45,7 +45,7 @@ export function renderComposerState() {
         (m) =>
           `<option value="${escapeHtml(m.id)}" ${
             m.id === state.selectedModel ? "selected" : ""
-          }>${escapeHtml(m.label)}</option>`
+          }>${escapeHtml(stripModelParen(m.label))}</option>`
       )
       .join("");
     modelSel.classList.remove("hidden");
@@ -587,10 +587,12 @@ export function renderSingleMessageHtml(msg, isStreaming, multiGroup = null) {
   if (!isStreaming && msg.id && !msg._optimistic) {
     const starBtn = `<button class="msg-act-btn ${isStarred ? "active-star" : ""}" data-star-mid="${escapeHtml(msg.id)}" title="${isStarred ? "Favorilerden çıkar" : "Favorilere ekle"}">${isStarred ? "⭐" : "☆"}</button>`;
     const pinBtn = `<button class="msg-act-btn ${isPinned ? "active-pin" : ""}" data-pin-mid="${escapeHtml(msg.id)}" title="${isPinned ? "Sabitlemeyi kaldır" : "Sohbetin üstüne sabitle"}">📌</button>`;
+    const memBtn = `<button class="msg-act-btn" data-mem-mid="${escapeHtml(msg.id)}" title="Bu bilgiyi Ortak Hafızaya ekle (Gemini + Claude + ChatGPT)">🧠</button>`;
     if (isUser) {
       actionsHtml = `
         <div class="msg-actions-bar">
           <button class="msg-act-btn" data-copy-mid="${escapeHtml(msg.id)}" title="Mesajı Kopyala">📋 Kopyala</button>
+          ${memBtn}
           ${starBtn}
           ${pinBtn}
           <button class="msg-act-btn" data-del-mid="${escapeHtml(msg.id)}" title="Mesajı Sil">🗑 Sil</button>
@@ -624,6 +626,7 @@ export function renderSingleMessageHtml(msg, isStreaming, multiGroup = null) {
               ${verifyItems}
             </div>
           </span>
+          ${memBtn}
           ${starBtn}
           ${pinBtn}
           <button class="msg-act-btn" data-del-mid="${escapeHtml(msg.id)}" title="Mesajı Sil">🗑 Sil</button>
@@ -655,6 +658,34 @@ export function renderSingleMessageHtml(msg, isStreaming, multiGroup = null) {
     ? `<button class="msg-expand-bar" data-toggle-collapse-mid="${escapeHtml(msg.id)}">▾ Tamamını Göster (${lineCount} satır)</button>`
     : "";
 
+  // Subtle Shared Memory / Cross-Thread Recall pills (only shown when actually used!)
+  let memoryPillsHtml = "";
+  if (!isUser && !isStreaming && msg.handoff_meta) {
+    const refList = msg.handoff_meta.referenced_threads || [];
+    const recList = msg.handoff_meta.auto_recalled_threads || [];
+    const savedList = msg.handoff_meta.saved_memories || [];
+    const pills = [];
+    if (refList.length) {
+      pills.push(
+        `<span class="msg-memory-pill ref">🔗 Referans: ${refList.map((r) => "@" + escapeHtml(r.title)).join(", ")}</span>`
+      );
+    }
+    if (recList.length) {
+      pills.push(
+        `<span class="msg-memory-pill recall">💭 Geçmişten hatırlandı: ${recList.map((r) => escapeHtml(r.title)).join(", ")}</span>`
+      );
+    }
+    if (savedList.length) {
+      const preview = savedList.map((s) => escapeHtml(s.content)).join(" • ");
+      pills.push(
+        `<button type="button" class="msg-memory-pill saved" data-open-memory-pill title="Ortak Hafıza Yöneticisini Aç">🧠 Ortak hafızaya kaydedildi: ${preview}</button>`
+      );
+    }
+    if (pills.length) {
+      memoryPillsHtml = `<div class="msg-memory-pills-row">${pills.join("")}</div>`;
+    }
+  }
+
   return `
     ${handoffBanner}
     <article class="msg-card ${isUser ? "user" : `assistant ${escapeHtml(prov)}`}" data-msgid="${escapeHtml(msg.id || "")}">
@@ -670,6 +701,7 @@ export function renderSingleMessageHtml(msg, isStreaming, multiGroup = null) {
       ${footerExpandBtn}
       ${toolsHtml}
       ${filesHtml}
+      ${memoryPillsHtml}
       ${actionsHtml}
     </article>
     ${multiSynthHtml}

@@ -11,11 +11,11 @@ export const PROVIDER_META_AGENT = {
 };
 
 export const EFFORT_LABELS = {
-  low: "🧠 Düşük (Hızlı)",
-  medium: "🧠 Orta (Dengeli)",
-  high: "🧠 Yüksek (Derin)",
-  xhigh: "🧠 Çok Yüksek (XHigh)",
-  max: "🧠 Maksimum (Max)",
+  low: "🧠 Düşük",
+  medium: "🧠 Orta",
+  high: "🧠 Yüksek",
+  xhigh: "🧠 Çok Yüksek",
+  max: "🧠 Maksimum",
   ultra: "🧠 Ultra",
   persistent: "🧠 Kesintisiz",
 };
@@ -114,6 +114,10 @@ export const state = {
   chatSearchMatches: [],
   chatSearchIndex: -1,
   chatSearchStarredOnly: false,
+  referencedThreads: [],
+  memories: [],
+  memorySettings: { shared_memory_enabled: true, auto_cross_thread_recall: true },
+  memoryFilterScope: "all",
   ws: null,
 };
 

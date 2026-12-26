@@ -52,6 +52,12 @@ import {
   renderTemplatesList,
   toggleVoiceInput,
 } from "./modals.js";
+import {
+  bindMemoryEvents,
+  handleMentionKeydown,
+  hideMentionMenu,
+  openMemoryModal,
+} from "./memory.js";
 import { renderFeatureBars } from "./multi_schedule.js";
 import {
   closeTrackedNotification,
@@ -476,6 +482,7 @@ export function bindEvents() {
     promptInput.style.overflowY = promptInput.scrollHeight > 200 ? "auto" : "hidden";
   });
   promptInput.addEventListener("keydown", (e) => {
+    if (handleMentionKeydown(e, promptInput)) return;
     if (e.key === "Enter" && e.altKey) {
       e.preventDefault();
       const start = promptInput.selectionStart ?? promptInput.value.length;
@@ -488,9 +495,7 @@ export function bindEvents() {
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (!state.activeThread || !state.activeThreadIds.has(state.activeThread.id)) {
-        sendMessage();
-      }
+      sendMessage();
     }
   });
 
@@ -599,6 +604,20 @@ export function bindEvents() {
         state.messages = state.messages.filter((x) => x.id !== mid);
         renderMessages(false);
       }
+      return;
+    }
+    const memBtn = e.target.closest("[data-mem-mid]");
+    if (memBtn && state.activeThread) {
+      const mid = memBtn.getAttribute("data-mem-mid");
+      const m = state.messages.find((x) => x.id === mid);
+      const selTxt = (window.getSelection?.()?.toString() || "").trim();
+      const prefill = selTxt || (m?.content || "").replace(/\s+/g, " ").trim().slice(0, 260);
+      openMemoryModal(prefill, state.selectedProjectName ? "project" : "global");
+      return;
+    }
+    const openMemPill = e.target.closest("[data-open-memory-pill]");
+    if (openMemPill) {
+      openMemoryModal();
       return;
     }
     const starBtn = e.target.closest("[data-star-mid]");
@@ -1181,10 +1200,11 @@ export function bindEvents() {
         closeChatSearch();
       }
       document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
-      ["cmdPaletteModal", "exportModal", "moveProjectModal", "projectModal", "mdPreviewModal", "autopilotPlanModal"].forEach((id) => {
+      ["cmdPaletteModal", "exportModal", "moveProjectModal", "projectModal", "mdPreviewModal", "autopilotPlanModal", "memoryModal"].forEach((id) => {
         const m = document.getElementById(id);
         if (m) m.classList.add("hidden");
       });
+      hideMentionMenu();
       state.autopilotModalOpen = false;
       const sm = document.getElementById("slashMenu");
       if (sm) sm.classList.add("hidden");
@@ -1400,4 +1420,5 @@ export function bindEvents() {
 
   bindAutopilotEvents();
   bindChatMinimapEvents();
+  bindMemoryEvents();
 }

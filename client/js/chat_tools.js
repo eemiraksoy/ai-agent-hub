@@ -86,6 +86,7 @@ export async function flushNextQueuedMessage(threadId, sendMessageFn) {
       model: next.model,
       effort: next.effort,
       mode: next.mode,
+      referenced_thread_ids: next.referenced_thread_ids || [],
     });
     return;
   }
@@ -104,6 +105,7 @@ export async function flushNextQueuedMessage(threadId, sendMessageFn) {
         handoff_strategy: next.handoff_strategy || "auto",
         attachment_ids: (next.attachments || []).map((a) => a.id),
         approval_policy: next.approval_policy || state.approvalPolicy || "auto",
+        referenced_thread_ids: next.referenced_thread_ids || [],
       },
     });
   } catch (err) {

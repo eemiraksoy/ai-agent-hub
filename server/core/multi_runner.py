@@ -10,6 +10,11 @@ from aiohttp import web
 
 from server.handoff import build_handoff_prompt
 from server.services.attachment_service import build_attachment_prompt_block
+from server.services.memory_service import (
+    build_shared_memory_context,
+    extract_and_strip_memory_tags,
+    extract_explicit_user_memories,
+)
 from server.types import VALID_MODES, VALID_PROVIDERS, VALID_STRATEGIES
 
 if TYPE_CHECKING:
@@ -32,6 +37,7 @@ class MultiRunnerMixin:
         attachment_ids: list[str] | None = None,
         approval_policy: str | None = None,
         done_future: asyncio.Future[dict[str, Any]] | None = None,
+        referenced_thread_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         thread = self.db.get_thread(thread_id)
         if not thread:
@@ -103,6 +109,27 @@ class MultiRunnerMixin:
             attachments=attachments,
         )
 
+        mem_prefix, _mem_meta = await asyncio.to_thread(
+            build_shared_memory_context,
+            self.db,
+            thread,
+            user_content,
+            referenced_thread_ids or [],
+            True,
+        )
+        if self.db.get_setting("shared_memory_enabled", True):
+            for em in extract_explicit_user_memories(user_content, thread.project_name):
+                self.db.add_memory(
+                    content=em["content"],
+                    scope=em["scope"],
+                    project_name=thread.project_name,
+                    category=em["category"],
+                    source_provider="user",
+                    source_thread_id=thread_id,
+                    source_message_id=user_msg.id,
+                    auto_extracted=True,
+                )
+
         models_map = models or {}
         efforts_map = efforts or {}
         assistant_msgs: list[dict[str, Any]] = []
@@ -124,6 +151,8 @@ class MultiRunnerMixin:
                 workspace_modified_files=workspace_changed,
                 project_instructions=proj_instructions,
             )
+            if mem_prefix:
+                handoff.final_prompt = f"{mem_prefix}\n\n{handoff.final_prompt}"
             a_meta = dict(handoff.to_meta() or {})
             a_meta["multi_send"] = True
             a_msg = self.db.add_message(
@@ -310,6 +339,25 @@ class MultiRunnerMixin:
                     }
                 )
                 final_content = result.text.strip() or "".join(accumulated_text).strip()
+                auto_saved_mems: list[dict[str, Any]] = []
+                if final_content and not result.cancelled:
+                    cleaned_reply, extracted_tags = extract_and_strip_memory_tags(final_content)
+                    if extracted_tags:
+                        final_content = cleaned_reply
+                        if self.db.get_setting("shared_memory_enabled", True):
+                            for item in extracted_tags:
+                                sm = self.db.add_memory(
+                                    content=item["content"],
+                                    scope=item["scope"],
+                                    project_name=thread.project_name,
+                                    category=item["category"],
+                                    source_provider=prov,
+                                    source_thread_id=thread_id,
+                                    source_message_id=a_msg.id,
+                                    auto_extracted=True,
+                                )
+                                if sm:
+                                    auto_saved_mems.append(sm)
                 if result.cancelled:
                     final_content = (
                         (final_content + "\n\n*(Durduruldu)*").strip()
@@ -325,6 +373,11 @@ class MultiRunnerMixin:
                 final_meta["duration_ms"] = max(0, completed_at_ms - turn_started_ms)
                 final_meta["started_at_ms"] = turn_started_ms
                 final_meta["completed_at_ms"] = completed_at_ms
+                if auto_saved_mems:
+                    final_meta["saved_memories"] = [
+                        {"id": m["id"], "scope": m["scope"], "content": m["content"]}
+                        for m in auto_saved_mems
+                    ]
 
                 saved_msg = self.db.update_message(
                     message_id=a_msg.id,
