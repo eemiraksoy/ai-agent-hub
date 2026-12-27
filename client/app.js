@@ -18,6 +18,7 @@ import {
   updateSidebarTabUi,
 } from "./js/sidebar.js";
 import { markThreadRead, state } from "./js/state.js";
+import { closeThreadNotifications } from "./js/notifications.js";
 import { connectWebSocket } from "./js/ws.js";
 
 // ------------------------------------------------------------------
@@ -59,11 +60,14 @@ window.addEventListener("load", () => {
   }
 });
 
-// Clear unread indicator ONLY for the currently open thread when user returns to Relay window
+// Clear unread indicator & lingering OS notification ONLY for the currently open thread when user returns to Relay window
 const _clearActiveUnreadOnReturn = () => {
-  if (!document.hidden && state.activeThread && state.unreadThreadIds.has(state.activeThread.id)) {
-    markThreadRead(state.activeThread.id);
-    renderSidebarList();
+  if (!document.hidden && state.activeThread) {
+    closeThreadNotifications(state.activeThread.id);
+    if (state.unreadThreadIds.has(state.activeThread.id)) {
+      markThreadRead(state.activeThread.id);
+      renderSidebarList();
+    }
   }
 };
 window.addEventListener("focus", _clearActiveUnreadOnReturn);

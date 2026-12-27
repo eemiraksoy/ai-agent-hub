@@ -87,16 +87,49 @@ if (typeof document !== "undefined") {
   });
 }
 
+async function _notifyFinishedThreadAfterReconnect(tid) {
+  try {
+    const data = await apiFetch(`/api/threads/${tid}?limit=5`);
+    const msgs = Array.isArray(data.messages) ? data.messages : [];
+    const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant" && m.content);
+    if (!lastAssistant) return;
+    if (data.thread) upsertThreadInList(data.thread);
+    const isViewingNow =
+      state.activeThread &&
+      state.activeThread.id === tid &&
+      !document.hidden &&
+      document.hasFocus();
+    if (!isViewingNow) {
+      markThreadUnread(tid);
+      renderSidebarList();
+      showReplyNotification({
+        thread_id: tid,
+        thread: data.thread,
+        message: lastAssistant,
+      });
+    }
+  } catch (_e) {}
+}
+
 export function handleWsEvent(ev) {
   if (ev.type === "connected") {
     const wasReconnecting = _wsHasConnectedOnce && _wsNeedsResync;
+    const prevActiveIds = new Set(state.activeThreadIds);
     _wsHasConnectedOnce = true;
     _wsNeedsResync = false;
     state.activeThreadIds = new Set(ev.active_thread_ids || []);
     if (ev.bridge) updatePcBridgeUi(ev.bridge);
     updateRunningUi();
-    if (wasReconnecting && state.activeThread) {
-      _resyncActiveThreadAfterWake();
+    if (wasReconnecting) {
+      // Recover notifications for any thread that finished while WS was disconnected
+      for (const oldTid of prevActiveIds) {
+        if (!state.activeThreadIds.has(oldTid)) {
+          _notifyFinishedThreadAfterReconnect(oldTid);
+        }
+      }
+      if (state.activeThread) {
+        _resyncActiveThreadAfterWake();
+      }
     }
     return;
   }
@@ -355,7 +388,9 @@ export function handleWsEvent(ev) {
         refreshDiff();
       }
     }
-    showReplyNotification(ev);
+    if (!ev.cancelled) {
+      showReplyNotification(ev);
+    }
     renderSidebarList();
     updateRunningUi();
     if (!ev.multi_still_running && !ev.cancelled && ev.thread_id) {

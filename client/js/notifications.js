@@ -57,6 +57,7 @@ export async function ensureNotificationPermission() {
 }
 
 const _activeOsNotifications = new Map();
+const _notifiedMessageIds = new Set();
 
 export function closeTrackedNotification(key) {
   const n = _activeOsNotifications.get(key);
@@ -67,22 +68,83 @@ export function closeTrackedNotification(key) {
     _activeOsNotifications.delete(key);
   }
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.getRegistration().then((reg) => {
-      if (!reg || !reg.getNotifications) return;
-      reg.getNotifications({ tag: `relay-${key}` }).then((list) => {
-        list.forEach((item) => {
-          try {
-            item.close();
-          } catch (_e) {}
+    navigator.serviceWorker
+      .getRegistration("/")
+      .then((reg) => reg || navigator.serviceWorker.getRegistration())
+      .then((reg) => {
+        if (!reg || !reg.getNotifications) return;
+        return reg.getNotifications({ tag: `relay-${key}` }).then((list) => {
+          list.forEach((item) => {
+            try {
+              item.close();
+            } catch (_e) {}
+          });
         });
-      });
-    }).catch(() => {});
+      })
+      .catch(() => {});
   }
 }
 
-export async function dispatchOsNotification({ title, body, tag, trackKey, threadId, autoCloseMs = 3500 }) {
-  if (!state.notifyEnabled || !("Notification" in window)) return;
-  if (Notification.permission !== "granted") return;
+export function closeThreadNotifications(threadId) {
+  if (!threadId) return;
+  for (const [k, n] of Array.from(_activeOsNotifications.entries())) {
+    if (k === `reply-${threadId}` || k.startsWith(`reply-${threadId}-`)) {
+      try {
+        n.close();
+      } catch (_e) {}
+      _activeOsNotifications.delete(k);
+    }
+  }
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker
+      .getRegistration("/")
+      .then((reg) => reg || navigator.serviceWorker.getRegistration())
+      .then((reg) => {
+        if (!reg || !reg.getNotifications) return;
+        return reg.getNotifications().then((list) => {
+          list.forEach((item) => {
+            const matchesThread =
+              item.data?.thread_id === threadId ||
+              String(item.tag || "").startsWith(`relay-reply-${threadId}`);
+            if (matchesThread) {
+              try {
+                item.close();
+              } catch (_e) {}
+            }
+          });
+        });
+      })
+      .catch(() => {});
+  }
+}
+
+async function _getActiveSwRegistration() {
+  if (!("serviceWorker" in navigator)) return null;
+  try {
+    let reg = await navigator.serviceWorker.getRegistration("/");
+    if (!reg) reg = await navigator.serviceWorker.getRegistration();
+    if (reg && reg.active && typeof reg.showNotification === "function") {
+      return reg;
+    }
+  } catch (_e) {}
+  return null;
+}
+
+export async function dispatchOsNotification({
+  title,
+  body,
+  tag,
+  trackKey,
+  threadId,
+  replaceThreadReplies = false,
+  autoCloseMs = 0,
+}) {
+  if (!state.notifyEnabled || !("Notification" in window)) {
+    return { ok: false, error: "disabled" };
+  }
+  if (Notification.permission !== "granted") {
+    return { ok: false, error: `permission:${Notification.permission}` };
+  }
 
   const cleanTag = tag || `relay-${trackKey || Date.now()}`;
   const opts = {
@@ -91,30 +153,36 @@ export async function dispatchOsNotification({ title, body, tag, trackKey, threa
     badge: "/icon-192.png",
     tag: cleanTag,
     renotify: true,
+    silent: false,
     data: { thread_id: threadId || null },
   };
+
+  if (replaceThreadReplies && threadId) {
+    closeThreadNotifications(threadId);
+  }
 
   // Prefer ServiceWorker showNotification so clicking focuses the EXISTING Relay window
   // instead of spawning a second duplicate window!
   try {
-    if ("serviceWorker" in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (reg && reg.active && typeof reg.showNotification === "function") {
-        await reg.showNotification(title, opts);
-        if (autoCloseMs > 0) {
-          setTimeout(() => {
-            reg.getNotifications({ tag: cleanTag }).then((list) => {
+    const reg = await _getActiveSwRegistration();
+    if (reg) {
+      await reg.showNotification(title, opts);
+      if (autoCloseMs > 0) {
+        setTimeout(() => {
+          reg
+            .getNotifications({ tag: cleanTag })
+            .then((list) => {
               list.forEach((item) => {
                 try {
                   item.close();
                 } catch (_e) {}
               });
-            }).catch(() => {});
-          }, autoCloseMs);
-        }
-        playSoftNotificationChime();
-        return;
+            })
+            .catch(() => {});
+        }, autoCloseMs);
       }
+      playSoftNotificationChime();
+      return { ok: true, via: "service_worker" };
     }
   } catch (_e) {
     // fallback to window Notification API below
@@ -141,7 +209,10 @@ export async function dispatchOsNotification({ title, body, tag, trackKey, threa
       }, autoCloseMs);
     }
     playSoftNotificationChime();
-  } catch (_e) {}
+    return { ok: true, via: "window" };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err || "notification_failed") };
+  }
 }
 
 export function showApprovalNotification(ev) {
@@ -154,13 +225,13 @@ export function showApprovalNotification(ev) {
   const title = ev.approval?.title || "İşlem Onayı";
   const detail = String(ev.approval?.detail || "Devam etmek için onayınız gerekiyor.").slice(0, 120);
   const key = `approval-${ev.approval?.id || Date.now()}`;
-  dispatchOsNotification({
+  return dispatchOsNotification({
     title: `⚠️ Relay • ${provLabel} onay istiyor`,
     body: `${title}\n${detail}`,
     tag: `relay-${key}`,
     trackKey: key,
     threadId: ev.thread_id || null,
-    autoCloseMs: 3000,
+    autoCloseMs: 0,
   });
 }
 
@@ -192,14 +263,33 @@ export function renderPendingApprovals() {
     .join("");
 }
 
-export function showReplyNotification(ev, force = false) {
-  if (!state.notifyEnabled || !("Notification" in window)) return;
-  if (Notification.permission !== "granted") return;
+export async function showReplyNotification(ev, force = false) {
+  if (!state.notifyEnabled || !("Notification" in window)) {
+    return { ok: false, error: "disabled" };
+  }
+  if (Notification.permission !== "granted") {
+    return { ok: false, error: `permission:${Notification.permission}` };
+  }
+
+  const msgId = ev.message?.id ? String(ev.message.id) : null;
+  if (!force && msgId && _notifiedMessageIds.has(msgId)) {
+    return { ok: false, error: "duplicate" };
+  }
 
   const isBackground = document.hidden || !document.hasFocus();
   const isOtherThread =
     !state.activeThread || (ev.thread_id && state.activeThread.id !== ev.thread_id);
-  if (!force && !isBackground && !isOtherThread) return;
+  if (!force && !isBackground && !isOtherThread) {
+    return { ok: false, error: "focused" };
+  }
+
+  if (msgId) {
+    _notifiedMessageIds.add(msgId);
+    if (_notifiedMessageIds.size > 200) {
+      const first = _notifiedMessageIds.values().next().value;
+      _notifiedMessageIds.delete(first);
+    }
+  }
 
   const provId = ev.message?.provider || ev.thread?.active_provider || "gemini";
   const provLabel = getProviderMeta(provId, ev.thread?.mode || "chat").label;
@@ -210,12 +300,16 @@ export function showReplyNotification(ev, force = false) {
     .replace(/\s+/g, " ")
     .trim();
   const preview = rawBody.length > 115 ? rawBody.slice(0, 115) + "…" : rawBody;
+  const uniqueSuffix = msgId || String(Date.now());
+  const tid = ev.thread_id || "chat";
 
-  dispatchOsNotification({
+  return dispatchOsNotification({
     title: `Relay • ${provLabel} yanıtladı`,
     body: `${threadTitle}\n${preview}`,
-    tag: ev.thread_id ? `relay-reply-${ev.thread_id}` : "relay-reply",
+    tag: `relay-reply-${tid}-${uniqueSuffix}`,
+    trackKey: `reply-${tid}-${uniqueSuffix}`,
     threadId: ev.thread_id || null,
-    autoCloseMs: 3500,
+    replaceThreadReplies: !ev.multi_still_running,
+    autoCloseMs: 0,
   });
 }

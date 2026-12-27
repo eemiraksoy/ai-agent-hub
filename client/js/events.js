@@ -1165,15 +1165,23 @@ export function bindEvents() {
       localStorage.setItem("relay_notify_enabled", "1");
       const ok = await ensureNotificationPermission();
       updateNotificationStatusUi();
+      const st = document.getElementById("notifyPermStatus");
       if (ok) {
-        showReplyNotification(
+        const res = await showReplyNotification(
           {
             thread_id: state.activeThread?.id,
             thread: { title: state.activeThread?.title || "Relay Bildirim Testi", active_provider: state.selectedProvider },
-            message: { provider: state.selectedProvider, content: "Windows bildirimleri başarıyla çalışıyor!" },
+            message: { id: `test-${Date.now()}`, provider: state.selectedProvider, content: "Windows bildirimleri başarıyla çalışıyor!" },
           },
           true
         );
+        if (st) {
+          if (res && res.ok) {
+            st.textContent = "✓ Test bildirimi Windows'a gönderildi (görmediyseniz Windows Rahatsız Etme ayarını kontrol edin)";
+          } else {
+            st.textContent = `⚠ Gönderilemedi (${res?.error || "bilinmeyen hata"})`;
+          }
+        }
       } else {
         alert("Tarayıcı bildirim izni verilmedi. Adres çubuğundaki kilit/ayar simgesinden Bildirimler'i 'İzin Ver' yapın.");
       }

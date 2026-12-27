@@ -1,6 +1,6 @@
 {
-  "version": "1.8.0",
+  "version": "1.8.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "5 Yeni Süper Özellik: Mesaj Bazlı Dosya Checkpoint & 3-Durumlu Güvenli Geri Alma, Çoklu Gönder Yan Yana (Split-Pane) Karşılaştırma + Sohbet Dallanma (Fork), İzole Canlı HTML/Simülasyon Önizleme Çekmecesi, İzole Git Worktree Yönetimi ve 'PC Açılınca Çalıştır' Çevrimdışı Agent Kuyruğu"
+  "notes": "Windows bildirim güvenilirliği düzeltildi: 3.5 sn'de otomatik silinme kaldırıldı (Bildirim Merkezi'nde kalır ve sohbete dönünce otomatik kapanır), benzersiz tag ile her yanıtta yeni banner garanti altına alındı, WebSocket kopma/uyku sırasında biten yanıtlar için kaçırılan bildirim kurtarma eklendi"
 }

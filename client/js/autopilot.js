@@ -36,9 +36,9 @@ export function showAutopilotNotification(title, body, threadId) {
   dispatchOsNotification({
     title,
     body: String(body || "").slice(0, 140),
-    tag: `relay-autopilot-${threadId || "global"}`,
+    tag: `relay-autopilot-${threadId || "global"}-${Date.now()}`,
     threadId: threadId || null,
-    autoCloseMs: 3500,
+    autoCloseMs: 0,
   });
 }
 
