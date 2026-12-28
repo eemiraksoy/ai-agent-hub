@@ -93,8 +93,9 @@ class TestContextHandoffAndDatabase(unittest.TestCase):
         self.assertIsNone(self.db.get_provider_session(thread.id, "claude"))
         self.assertIsNone(self.db.get_provider_session(thread.id, "codex"))
 
-        # Now 11th message: Switch to Claude! (> 6 messages -> Auto picks Smart Handoff)
-        h_claude = build_handoff_prompt(
+        # Now 11th message: Switch to Claude!
+        # In "auto" mode, normal-sized conversations (< 480K chars) transfer FULL verbatim history without loss!
+        h_claude_auto = build_handoff_prompt(
             thread=updated_thread,
             prior_messages=prior,
             current_user_message="Claude, yukarıdaki mimaride güvenlik açığı var mı?",
@@ -102,15 +103,29 @@ class TestContextHandoffAndDatabase(unittest.TestCase):
             provider_session=None,
             workspace_modified_files=["src/mod_5.py", "src/extra.py"],
         )
+        self.assertTrue(h_claude_auto.handoff_applied)
+        self.assertEqual(h_claude_auto.strategy_used, "full")
+        self.assertEqual(h_claude_auto.from_provider, "gemini")
+        self.assertEqual(h_claude_auto.to_provider, "claude")
+        self.assertEqual(h_claude_auto.delta_message_count, 10)
+        self.assertIn("Konuşma Geçmişi (Tam Aktarım)", h_claude_auto.final_prompt)
+        self.assertIn("src/mod_5.py", h_claude_auto.final_prompt)
+        self.assertIn("src/extra.py", h_claude_auto.final_prompt)
+
+        # Explicit "smart" strategy compresses older messages and keeps last 3 verbatim
+        h_claude = build_handoff_prompt(
+            thread=updated_thread,
+            prior_messages=prior,
+            current_user_message="Claude, yukarıdaki mimaride güvenlik açığı var mı?",
+            target_provider="claude",
+            provider_session=None,
+            strategy_override="smart",
+            workspace_modified_files=["src/mod_5.py", "src/extra.py"],
+        )
         self.assertTrue(h_claude.handoff_applied)
         self.assertEqual(h_claude.strategy_used, "smart")
-        self.assertEqual(h_claude.from_provider, "gemini")
-        self.assertEqual(h_claude.to_provider, "claude")
-        self.assertEqual(h_claude.delta_message_count, 10)
-        self.assertIn("Önceki Mesajların Özeti (7 mesaj sıkıştırıldı)", h_claude.final_prompt)
-        self.assertIn("Son 3 Mesaj (Tam Metin)", h_claude.final_prompt)
-        self.assertIn("src/mod_5.py", h_claude.final_prompt)
-        self.assertIn("src/extra.py", h_claude.final_prompt)
+        self.assertIn("Çok Eski Mesajların Özeti (7 mesaj)", h_claude.final_prompt)
+        self.assertIn("Son 3 Mesaj (Eksiksiz Tam Metin)", h_claude.final_prompt)
 
         # Also verify explicit 'full' strategy option
         h_claude_full = build_handoff_prompt(

@@ -198,8 +198,16 @@ def build_handoff_prompt(
     strategy = strategy_override or thread.handoff_strategy or "auto"
     total_unseen_chars = sum(len(m.content) for m in unseen)
 
+    # Kullanıcı /compact yapmadıysa sohbeti erkenden kırpma!
+    # Modern modellerin (GPT-6.3, Claude 5.6, Gemini 4) 200K-1M bağlamı var:
+    # ~480.000 karaktere (~125K token) kadar TÜM geçmiş kelimesi kelimesine aktarılır.
+    # Bundan bile büyük dev sohbetlerde (ör. 350+ mesaj) sondan geriye doğru ~360.000 karakterlik
+    # en güncel mesajların TAMAMI eksiksiz verilir; yalnızca en eski kısım özetlenir.
+    MAX_AUTO_FULL_CHARS = 480_000
+    RECENT_VERBATIM_BUDGET_CHARS = 360_000
+
     if strategy == "auto":
-        use_smart = len(unseen) > 6 or total_unseen_chars > 5500
+        use_smart = total_unseen_chars > MAX_AUTO_FULL_CHARS
     else:
         use_smart = strategy == "smart"
 
@@ -241,21 +249,37 @@ def build_handoff_prompt(
         sections.append(f"## Konuşma Geçmişi (Tam Aktarım)\n{verbatim}")
         strategy_used = "delta_full" if is_delta else "full"
     else:
-        # AKILLI BAĞLAM DEVRİ: İlk mesajların özeti + Son 3 mesaj tam metin + Değişen dosyalar
-        older = unseen[:-3]
-        recent = unseen[-3:]
-
-        if thread.rolling_summary and not is_delta:
-            older_summary = thread.rolling_summary.strip() + "\n" + build_local_structured_summary(older)
+        # AKILLI BAĞLAM DEVRİ:
+        # Sondan geriye doğru mümkün olan en fazla güncel mesajı (bütçe dahilinde TAM METİN) koru;
+        # yalnızca bütçeyi aşan en eski mesajları sıkıştır. (Elle "smart" seçildiyse en az son 3 mesaj.)
+        if strategy == "smart":
+            recent_count = min(len(unseen), 3)
         else:
-            older_summary = build_local_structured_summary(older)
+            recent_count = 0
+            acc_chars = 0
+            for m in reversed(unseen):
+                mlen = len(m.content or "")
+                if recent_count >= 3 and (acc_chars + mlen) > RECENT_VERBATIM_BUDGET_CHARS:
+                    break
+                acc_chars += mlen
+                recent_count += 1
+            recent_count = max(3, min(len(unseen), recent_count))
 
-        summary_preview = older_summary[:280] + ("…" if len(older_summary) > 280 else "")
+        older = unseen[:-recent_count] if recent_count < len(unseen) else []
+        recent = unseen[-recent_count:]
+
+        if older:
+            if thread.rolling_summary and not is_delta:
+                older_summary = thread.rolling_summary.strip() + "\n" + build_local_structured_summary(older)
+            else:
+                older_summary = build_local_structured_summary(older)
+
+            summary_preview = older_summary[:280] + ("…" if len(older_summary) > 280 else "")
+            sections.append(
+                f"## Çok Eski Mesajların Özeti ({len(older)} mesaj)\n{older_summary}"
+            )
         sections.append(
-            f"## Önceki Mesajların Özeti ({len(older)} mesaj sıkıştırıldı)\n{older_summary}"
-        )
-        sections.append(
-            f"## Son {len(recent)} Mesaj (Tam Metin)\n{format_verbatim_messages(recent)}"
+            f"## Son {len(recent)} Mesaj (Eksiksiz Tam Metin)\n{format_verbatim_messages(recent)}"
         )
         strategy_used = "delta_smart" if is_delta else "smart"
 

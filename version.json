@@ -1,6 +1,6 @@
 {
-  "version": "1.8.3",
+  "version": "1.8.4",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Çapraz AI Danışma (ask_ai.py + global ask-ai skill): Relay'deki herhangi bir AI (Gemini Neon/Carbon, Claude Opus/Sonnet/Fable/Haiku, GPT-6.3-Astra) kullanıcının isteğiyle diğer herhangi bir AI modeline salt-okunur danışabilir ve cevabını sentezleyebilir"
+  "notes": "Tam Sohbet Hafızası: /compact yapılmadıkça 480K karaktere (~125K token) kadar tüm sohbet kelimesi kelimesine aktarılır; 350+ mesajlık dev sohbetlerde de sondan geriye doğru ~360K karakterlik (~95K token) tüm güncel mesajlar eksiksiz tam metin olarak korunur"
 }
