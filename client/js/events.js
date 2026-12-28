@@ -1238,7 +1238,7 @@ export function bindEvents() {
     } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
       if (state.activeThread && state.messages.length) {
         e.preventDefault();
-        openChatSearch(false);
+        openChatSearch(false, renderMessages);
       }
     } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
@@ -1370,7 +1370,7 @@ export function bindEvents() {
   if (btnChatSearch) {
     btnChatSearch.onclick = () => {
       if (state.chatSearchOpen) closeChatSearch();
-      else openChatSearch(false);
+      else openChatSearch(false, renderMessages);
     };
   }
   const chatSearchInput = document.getElementById("chatSearchInput");

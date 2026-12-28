@@ -1026,8 +1026,22 @@
 }
 
 .msg-card.search-match-active {
-  outline: 2px solid rgba(250, 204, 21, 0.72);
+  outline: 1.5px solid rgba(250, 204, 21, 0.55);
   outline-offset: 2px;
+}
+
+mark.chat-search-hit {
+  background: rgba(250, 204, 21, 0.34);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+mark.chat-search-hit.current {
+  background: #f59e0b;
+  color: #111111;
+  font-weight: 600;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45);
 }
 
 .msg-act-btn.active-star {

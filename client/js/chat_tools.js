@@ -193,9 +193,81 @@ export function jumpToMessageById(messageId, renderMessagesFn) {
 }
 
 // ------------------------------------------------------------------
-// 3. In-Chat Search (Ctrl+F) + Starred Filter
+// 3. In-Chat Search (Ctrl+F) — Word-level <mark> highlight & scroll
 // ------------------------------------------------------------------
-export function openChatSearch(focusStarred = false) {
+const _SEARCH_SKIP_SELECTOR = "script, style, svg, .katex, .katex-mathml, button, input, textarea";
+
+function _normSearch(s) {
+  return String(s || "").toLocaleLowerCase("tr-TR");
+}
+
+function clearChatSearchHighlights() {
+  document.querySelectorAll("mark.chat-search-hit").forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+    parent.normalize();
+  });
+  document
+    .querySelectorAll(".msg-card.search-match-active")
+    .forEach((el) => el.classList.remove("search-match-active"));
+}
+
+function _highlightMatchesInElement(rootEl, rawQuery, outMarks) {
+  const qNorm = _normSearch(rawQuery);
+  const qLen = rawQuery.length;
+  if (!qNorm || !qLen || !rootEl) return;
+
+  const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+      const p = node.parentElement;
+      if (!p || p.closest(_SEARCH_SKIP_SELECTOR)) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+
+  const textNodes = [];
+  let cur;
+  while ((cur = walker.nextNode())) {
+    textNodes.push(cur);
+  }
+
+  for (const node of textNodes) {
+    const orig = node.nodeValue || "";
+    const low = _normSearch(orig);
+    if (!low.includes(qNorm)) continue;
+
+    // If Turkish lowercase changes string length (rare İ/I edge case), fall back to standard toLowerCase
+    const useLow = low.length === orig.length ? low : orig.toLowerCase();
+    const useQ = low.length === orig.length ? qNorm : rawQuery.toLowerCase();
+    if (!useLow.includes(useQ)) continue;
+
+    const frag = document.createDocumentFragment();
+    let lastIdx = 0;
+    let pos = useLow.indexOf(useQ, 0);
+    while (pos !== -1) {
+      if (pos > lastIdx) {
+        frag.appendChild(document.createTextNode(orig.slice(lastIdx, pos)));
+      }
+      const mark = document.createElement("mark");
+      mark.className = "chat-search-hit";
+      mark.textContent = orig.slice(pos, pos + useQ.length);
+      frag.appendChild(mark);
+      outMarks.push(mark);
+      lastIdx = pos + useQ.length;
+      pos = useLow.indexOf(useQ, lastIdx);
+    }
+    if (lastIdx < orig.length) {
+      frag.appendChild(document.createTextNode(orig.slice(lastIdx)));
+    }
+    if (node.parentNode) {
+      node.parentNode.replaceChild(frag, node);
+    }
+  }
+}
+
+export function openChatSearch(focusStarred = false, renderMessagesFn = null) {
   const bar = document.getElementById("chatSearchBar");
   const inp = document.getElementById("chatSearchInput");
   if (!bar || !inp) return;
@@ -205,7 +277,7 @@ export function openChatSearch(focusStarred = false) {
   syncStarFilterButton();
   inp.focus();
   inp.select();
-  runChatSearch(inp.value);
+  runChatSearch(inp.value, renderMessagesFn);
 }
 
 export function closeChatSearch() {
@@ -216,7 +288,7 @@ export function closeChatSearch() {
   state.chatSearchMatches = [];
   state.chatSearchIndex = -1;
   state.chatSearchStarredOnly = false;
-  document.querySelectorAll(".msg-card.search-match-active").forEach((el) => el.classList.remove("search-match-active"));
+  clearChatSearchHighlights();
 }
 
 export function syncStarFilterButton() {
@@ -226,29 +298,65 @@ export function syncStarFilterButton() {
 }
 
 export function runChatSearch(query, renderMessagesFn = null) {
-  const q = String(query || "").trim().toLowerCase();
+  const rawQ = String(query || "").trim();
+  const q = _normSearch(rawQ);
   state.chatSearchQuery = q;
   const starredOnly = Boolean(state.chatSearchStarredOnly);
 
-  const matches = [];
-  for (const m of state.messages || []) {
+  clearChatSearchHighlights();
+
+  if (!rawQ && !starredOnly) {
+    state.chatSearchMatches = [];
+    state.chatSearchIndex = -1;
+    updateChatSearchCounter();
+    return;
+  }
+
+  // Starred-only filter without a search word -> jump between starred message cards
+  if (!rawQ && starredOnly) {
+    const starredIds = (state.messages || []).filter((m) => m.is_starred).map((m) => m.id);
+    state.chatSearchMatches = starredIds.map((id) => ({ type: "card", id }));
+    state.chatSearchIndex = state.chatSearchMatches.length ? state.chatSearchMatches.length - 1 : -1;
+    updateChatSearchCounter();
+    if (state.chatSearchMatches.length) focusChatSearchMatch(renderMessagesFn);
+    return;
+  }
+
+  // Ensure any older matching message outside the 15-message window is rendered into DOM
+  const msgs = state.messages || [];
+  let earliestMatchIdx = -1;
+  const starredIdSet = new Set();
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.is_starred) starredIdSet.add(m.id);
     if (starredOnly && !m.is_starred) continue;
-    if (!q) {
-      if (starredOnly) matches.push(m.id);
-      continue;
-    }
-    const hay = `${m.content || ""} ${m.provider || ""}`.toLowerCase();
-    if (hay.includes(q)) {
-      matches.push(m.id);
+    if (_normSearch(m.content || "").includes(q) || String(m.content || "").toLowerCase().includes(rawQ.toLowerCase())) {
+      if (earliestMatchIdx === -1) earliestMatchIdx = i;
     }
   }
-  state.chatSearchMatches = matches;
-  state.chatSearchIndex = matches.length ? matches.length - 1 : -1;
+
+  if (earliestMatchIdx >= 0) {
+    const needed = msgs.length - earliestMatchIdx + 2;
+    if (needed > (state.visibleMessageCount || 15)) {
+      state.visibleMessageCount = Math.min(msgs.length, needed);
+      if (typeof renderMessagesFn === "function") renderMessagesFn(false);
+    }
+  }
+
+  // Highlight every matching word directly inside rendered .msg-body elements
+  const marks = [];
+  document.querySelectorAll("#messages .msg-card").forEach((card) => {
+    const mid = card.dataset.msgid;
+    if (starredOnly && mid && !starredIdSet.has(mid)) return;
+    const body = card.querySelector(".msg-body");
+    if (body) _highlightMatchesInElement(body, rawQ, marks);
+  });
+
+  state.chatSearchMatches = marks.map((el) => ({ type: "mark", el }));
+  state.chatSearchIndex = state.chatSearchMatches.length ? state.chatSearchMatches.length - 1 : -1;
   updateChatSearchCounter();
-  if (matches.length) {
+  if (state.chatSearchMatches.length) {
     focusChatSearchMatch(renderMessagesFn);
-  } else {
-    document.querySelectorAll(".msg-card.search-match-active").forEach((el) => el.classList.remove("search-match-active"));
   }
 }
 
@@ -273,14 +381,29 @@ function updateChatSearchCounter() {
 
 function focusChatSearchMatch(renderMessagesFn) {
   const matches = state.chatSearchMatches || [];
-  const mid = matches[state.chatSearchIndex];
-  if (!mid) return;
-  document.querySelectorAll(".msg-card.search-match-active").forEach((el) => el.classList.remove("search-match-active"));
-  jumpToMessageById(mid, renderMessagesFn);
-  requestAnimationFrame(() => {
-    const card = document.querySelector(`.msg-card[data-msgid="${CSS.escape(mid)}"]`);
-    if (card) card.classList.add("search-match-active");
-  });
+  const item = matches[state.chatSearchIndex];
+  if (!item) return;
+
+  document
+    .querySelectorAll("mark.chat-search-hit.current")
+    .forEach((el) => el.classList.remove("current"));
+  document
+    .querySelectorAll(".msg-card.search-match-active")
+    .forEach((el) => el.classList.remove("search-match-active"));
+
+  if (item.type === "mark" && item.el && item.el.isConnected) {
+    item.el.classList.add("current");
+    item.el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+    return;
+  }
+
+  if (item.type === "card" && item.id) {
+    jumpToMessageById(item.id, renderMessagesFn);
+    requestAnimationFrame(() => {
+      const card = document.querySelector(`.msg-card[data-msgid="${CSS.escape(item.id)}"]`);
+      if (card) card.classList.add("search-match-active");
+    });
+  }
 }
 
 // ------------------------------------------------------------------
