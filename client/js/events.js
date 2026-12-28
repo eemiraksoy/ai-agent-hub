@@ -578,7 +578,12 @@ export function bindEvents() {
       try {
         await apiFetch("/api/fs/open", {
           method: "POST",
-          body: { path: revealLink.getAttribute("data-revealpath"), action: "reveal" },
+          body: {
+            path: revealLink.getAttribute("data-revealpath"),
+            action: "reveal",
+            thread_id: state.activeThread?.id || null,
+            project_path: state.activeThread?.project_path || null,
+          },
         });
       } catch (err) {
         alert(`Dosya konumu açılamadı: ${err.message}`);
@@ -591,7 +596,12 @@ export function bindEvents() {
       try {
         await apiFetch("/api/fs/open", {
           method: "POST",
-          body: { path: openLink.getAttribute("data-openpath"), action: "open" },
+          body: {
+            path: openLink.getAttribute("data-openpath"),
+            action: "open",
+            thread_id: state.activeThread?.id || null,
+            project_path: state.activeThread?.project_path || null,
+          },
         });
       } catch (err) {
         alert(`Dosya açılamadı: ${err.message}`);

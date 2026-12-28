@@ -109,6 +109,25 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
             raw_path = raw_path.split("#", 1)[0]
 
         target = Path(raw_path)
+        if not target.is_absolute():
+            candidate_bases: list[Path] = []
+            req_proj = str(body.get("project_path") or "").strip()
+            if req_proj:
+                candidate_bases.append(Path(req_proj))
+            req_tid = str(body.get("thread_id") or "").strip()
+            if req_tid:
+                th = hub.db.get_thread(req_tid)
+                if th and th.project_path:
+                    candidate_bases.append(Path(th.project_path))
+                if th:
+                    candidate_bases.append(Path(hub.resolve_execution_cwd(th.mode, th.project_path)))
+            candidate_bases.append(Path(hub.resolve_execution_cwd("chat", None)))
+            candidate_bases.append(Path.cwd())
+            for base in candidate_bases:
+                cand = base / target
+                if cand.exists():
+                    target = cand
+                    break
         # Strip optional trailing :line or :line:col (e.g. file.py:42) if path doesn't exist verbatim
         if not target.exists():
             stripped = _re.sub(r":\d+(?::\d+)?$", "", raw_path)

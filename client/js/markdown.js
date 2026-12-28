@@ -43,9 +43,15 @@ export function _buildLocalFileChipHtml(label, rawPath) {
 export function renderInlineFormatting(escapedText) {
   let s = escapedText;
   // 1) Local file links with optional angle brackets (<...>):
-  //    [label](file:///C:/...), [label](<C:/Users/...>), [label](C:/Users/...), [label](C:\Users\...)
+  //    [label](file:///C:/...), [label](<C:/Users/...>), [label](C:/Users/...),
+  //    [label](./folder/file.pdf), [label](../file.py), [label](folder/file.pdf)
   s = s.replace(
-    /\[([^\]]+)\]\((?:&lt;)?((?:file:\/\/\/|[A-Za-z]:[\\/])[^)\n<>]+?)(?:&gt;)?\)/gi,
+    /\[([^\]]+)\]\((?:&lt;)?((?:file:\/\/\/|[A-Za-z]:[\\/]|\.{1,2}[\\/])[^)\n<>]+?)(?:&gt;)?\)/gi,
+    (_m, label, filePath) => _buildLocalFileChipHtml(label, filePath)
+  );
+  // Also catch bare relative file paths with a common file extension (e.g. [PDF](notes/lec10.pdf))
+  s = s.replace(
+    /\[([^\]]+)\]\((?:&lt;)?((?!https?:\/\/|mailto:|tel:|#|data:|javascript:)[^\s)<>]+?\.[A-Za-z0-9]{1,8}(?:#L\d+(?:-L\d+)?)?)(?:&gt;)?\)/gi,
     (_m, label, filePath) => _buildLocalFileChipHtml(label, filePath)
   );
   // 2) Standard web links (with optional angle brackets)

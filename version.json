@@ -1,6 +1,6 @@
 {
-  "version": "1.8.4",
+  "version": "1.8.5",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Tam Sohbet Hafızası: /compact yapılmadıkça 480K karaktere (~125K token) kadar tüm sohbet kelimesi kelimesine aktarılır; 350+ mesajlık dev sohbetlerde de sondan geriye doğru ~360K karakterlik (~95K token) tüm güncel mesajlar eksiksiz tam metin olarak korunur"
+  "notes": "Göreli yerel dosya linkleri (./klasor/dosya.pdf) artık tüm AI cevaplarında tıklanabilir 'Dosya Konumu + ↗ Aç' çipine dönüşür + v1.8.4 Tam Sohbet Hafızası canlıya alındı"
 }
