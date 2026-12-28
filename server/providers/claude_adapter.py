@@ -140,6 +140,12 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 "default_effort": "medium",
             },
             {
+                "id": "claude-fable-5-2",
+                "label": "Claude Fable 5.2",
+                "efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_effort": "medium",
+            },
+            {
                 "id": "claude-sonnet-5-5",
                 "label": "Claude Sonnet 5.5",
                 "efforts": ["low", "medium", "high", "xhigh", "max"],
@@ -180,9 +186,6 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 mid = str(m.get("id") or "").strip()
                 if not mid or mid in seen:
                     continue
-                # Fable models require extra paid usage credits on Pro plans
-                if "fable" in mid.lower():
-                    continue
                 seen.add(mid)
                 raw_name = str(m.get("name") or mid).strip()
                 label = raw_name if raw_name.lower().startswith("claude") else f"Claude {raw_name}"
@@ -204,17 +207,19 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
             if not out:
                 return fallback
 
-            # Put newest Sonnet first as comfortable daily default, then Opus, then Haiku
+            # Put newest Sonnet first as comfortable daily default, then Opus, Fable, older 5.5, Haiku
             def _sort_key(item: dict[str, Any]) -> tuple[int, str]:
                 lid = item["id"].lower()
                 is_56 = "5-6" in lid
                 if "sonnet" in lid:
-                    return (0 if is_56 else 2, lid)
+                    return (0 if is_56 else 3, lid)
                 if "opus" in lid:
-                    return (1 if is_56 else 3, lid)
+                    return (1 if is_56 else 4, lid)
+                if "fable" in lid:
+                    return (2, lid)
                 if "haiku" in lid:
-                    return (4, lid)
-                return (5, lid)
+                    return (5, lid)
+                return (6, lid)
 
             out.sort(key=_sort_key)
             return out
