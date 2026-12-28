@@ -1304,7 +1304,24 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.multi-split-grid > .msg-card {
+.multi-split-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.multi-split-col > .handoff-banner {
+  margin: 0 !important;
+  padding: 5px 9px;
+  font-size: 11px;
+  line-height: 1.35;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.multi-split-grid > .msg-card,
+.multi-split-col > .msg-card {
   margin: 0 !important;
   max-width: 100% !important;
   border: 1px solid var(--border);
@@ -1313,6 +1330,8 @@
   background: var(--bg-secondary);
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-width: 0;
 }
 
 .multi-stack-grid {

@@ -238,7 +238,9 @@ export function renderMessages(scrollToBottom = false) {
           const isStreamingItem =
             isThreadRunning &&
             (gm.id === lastId || (lastUserIdx >= 0 && gIdx > lastUserIdx));
-          cardsHtml.push(renderSingleMessageHtml(gm, isStreamingItem, null));
+          cardsHtml.push(
+            `<div class="multi-split-col">${renderSingleMessageHtml(gm, isStreamingItem, null)}</div>`
+          );
         }
         const synthHtml = multiGroup ? buildMultiSynthesisBarHtml(multiGroup) : "";
         const toggleLbl = splitEnabled ? "☰ Alt Alta" : "🪟 Yan Yana";
