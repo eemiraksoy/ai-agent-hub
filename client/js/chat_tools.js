@@ -193,32 +193,40 @@ export function jumpToMessageById(messageId, renderMessagesFn) {
 }
 
 // ------------------------------------------------------------------
-// 3. In-Chat Search (Ctrl+F) — Word-level <mark> highlight & scroll
+// 3. In-Chat Search (Ctrl+F) — Zero-lag word highlight & direct scroll
 // ------------------------------------------------------------------
 const _SEARCH_SKIP_SELECTOR = "script, style, svg, .katex, .katex-mathml, button, input, textarea";
+const _MAX_MARKS_PER_CARD = 120;
+let _chatSearchDebounceTimer = null;
 
 function _normSearch(s) {
   return String(s || "").toLocaleLowerCase("tr-TR");
 }
 
 function clearChatSearchHighlights() {
+  const parents = new Set();
   document.querySelectorAll("mark.chat-search-hit").forEach((mark) => {
     const parent = mark.parentNode;
     if (!parent) return;
     parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
-    parent.normalize();
+    parents.add(parent);
+  });
+  parents.forEach((p) => {
+    try {
+      p.normalize();
+    } catch (_e) {}
   });
   document
     .querySelectorAll(".msg-card.search-match-active")
     .forEach((el) => el.classList.remove("search-match-active"));
 }
 
-function _highlightMatchesInElement(rootEl, rawQuery, outMarks) {
+function _highlightMatchesInCard(cardEl, rawQuery) {
+  const body = cardEl?.querySelector(".msg-body");
   const qNorm = _normSearch(rawQuery);
-  const qLen = rawQuery.length;
-  if (!qNorm || !qLen || !rootEl) return;
+  if (!body || !qNorm) return [];
 
-  const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
       const p = node.parentElement;
@@ -233,20 +241,21 @@ function _highlightMatchesInElement(rootEl, rawQuery, outMarks) {
     textNodes.push(cur);
   }
 
+  const outMarks = [];
+  const rawLower = rawQuery.toLowerCase();
+
   for (const node of textNodes) {
+    if (outMarks.length >= _MAX_MARKS_PER_CARD) break;
     const orig = node.nodeValue || "";
     const low = _normSearch(orig);
-    if (!low.includes(qNorm)) continue;
-
-    // If Turkish lowercase changes string length (rare İ/I edge case), fall back to standard toLowerCase
     const useLow = low.length === orig.length ? low : orig.toLowerCase();
-    const useQ = low.length === orig.length ? qNorm : rawQuery.toLowerCase();
+    const useQ = low.length === orig.length ? qNorm : rawLower;
     if (!useLow.includes(useQ)) continue;
 
     const frag = document.createDocumentFragment();
     let lastIdx = 0;
     let pos = useLow.indexOf(useQ, 0);
-    while (pos !== -1) {
+    while (pos !== -1 && outMarks.length < _MAX_MARKS_PER_CARD) {
       if (pos > lastIdx) {
         frag.appendChild(document.createTextNode(orig.slice(lastIdx, pos)));
       }
@@ -265,6 +274,18 @@ function _highlightMatchesInElement(rootEl, rawQuery, outMarks) {
       node.parentNode.replaceChild(frag, node);
     }
   }
+  return outMarks;
+}
+
+function _countOccurrences(haystack, needle) {
+  if (!needle || !haystack) return 0;
+  let count = 0;
+  let pos = haystack.indexOf(needle, 0);
+  while (pos !== -1 && count < _MAX_MARKS_PER_CARD) {
+    count++;
+    pos = haystack.indexOf(needle, pos + needle.length);
+  }
+  return count;
 }
 
 export function openChatSearch(focusStarred = false, renderMessagesFn = null) {
@@ -277,17 +298,27 @@ export function openChatSearch(focusStarred = false, renderMessagesFn = null) {
   syncStarFilterButton();
   inp.focus();
   inp.select();
-  runChatSearch(inp.value, renderMessagesFn);
+  if (inp.value.trim() || state.chatSearchStarredOnly) {
+    runChatSearch(inp.value, renderMessagesFn);
+  } else {
+    updateChatSearchCounter();
+  }
 }
 
 export function closeChatSearch() {
+  if (_chatSearchDebounceTimer) {
+    clearTimeout(_chatSearchDebounceTimer);
+    _chatSearchDebounceTimer = null;
+  }
   const bar = document.getElementById("chatSearchBar");
   if (bar) bar.classList.add("hidden");
   state.chatSearchOpen = false;
   state.chatSearchQuery = "";
+  state.chatSearchRawQuery = "";
   state.chatSearchMatches = [];
   state.chatSearchIndex = -1;
   state.chatSearchStarredOnly = false;
+  state._highlightedSearchMsgId = null;
   clearChatSearchHighlights();
 }
 
@@ -297,10 +328,20 @@ export function syncStarFilterButton() {
   btn.classList.toggle("active", Boolean(state.chatSearchStarredOnly));
 }
 
+export function scheduleChatSearch(query, renderMessagesFn = null) {
+  if (_chatSearchDebounceTimer) clearTimeout(_chatSearchDebounceTimer);
+  _chatSearchDebounceTimer = setTimeout(() => {
+    _chatSearchDebounceTimer = null;
+    runChatSearch(query, renderMessagesFn);
+  }, 150);
+}
+
 export function runChatSearch(query, renderMessagesFn = null) {
   const rawQ = String(query || "").trim();
   const q = _normSearch(rawQ);
+  state.chatSearchRawQuery = rawQ;
   state.chatSearchQuery = q;
+  state._highlightedSearchMsgId = null;
   const starredOnly = Boolean(state.chatSearchStarredOnly);
 
   clearChatSearchHighlights();
@@ -312,50 +353,30 @@ export function runChatSearch(query, renderMessagesFn = null) {
     return;
   }
 
-  // Starred-only filter without a search word -> jump between starred message cards
-  if (!rawQ && starredOnly) {
-    const starredIds = (state.messages || []).filter((m) => m.is_starred).map((m) => m.id);
-    state.chatSearchMatches = starredIds.map((id) => ({ type: "card", id }));
-    state.chatSearchIndex = state.chatSearchMatches.length ? state.chatSearchMatches.length - 1 : -1;
-    updateChatSearchCounter();
-    if (state.chatSearchMatches.length) focusChatSearchMatch(renderMessagesFn);
-    return;
-  }
-
-  // Ensure any older matching message outside the 15-message window is rendered into DOM
-  const msgs = state.messages || [];
-  let earliestMatchIdx = -1;
-  const starredIdSet = new Set();
-  for (let i = 0; i < msgs.length; i++) {
-    const m = msgs[i];
-    if (m.is_starred) starredIdSet.add(m.id);
+  // Fast pure-JS scan over state.messages (< 1ms even for 500+ messages; NEVER re-renders DOM upfront!)
+  const matches = [];
+  const rawLower = rawQ.toLowerCase();
+  for (const m of state.messages || []) {
     if (starredOnly && !m.is_starred) continue;
-    if (_normSearch(m.content || "").includes(q) || String(m.content || "").toLowerCase().includes(rawQ.toLowerCase())) {
-      if (earliestMatchIdx === -1) earliestMatchIdx = i;
+    if (!rawQ) {
+      matches.push({ type: "card", id: m.id, occ: 0 });
+      continue;
+    }
+    const content = String(m.content || "");
+    const normHay = _normSearch(content);
+    let cnt = _countOccurrences(normHay, q);
+    if (!cnt) {
+      cnt = _countOccurrences(content.toLowerCase(), rawLower);
+    }
+    for (let occ = 0; occ < cnt; occ++) {
+      matches.push({ type: "word", id: m.id, occ });
     }
   }
 
-  if (earliestMatchIdx >= 0) {
-    const needed = msgs.length - earliestMatchIdx + 2;
-    if (needed > (state.visibleMessageCount || 15)) {
-      state.visibleMessageCount = Math.min(msgs.length, needed);
-      if (typeof renderMessagesFn === "function") renderMessagesFn(false);
-    }
-  }
-
-  // Highlight every matching word directly inside rendered .msg-body elements
-  const marks = [];
-  document.querySelectorAll("#messages .msg-card").forEach((card) => {
-    const mid = card.dataset.msgid;
-    if (starredOnly && mid && !starredIdSet.has(mid)) return;
-    const body = card.querySelector(".msg-body");
-    if (body) _highlightMatchesInElement(body, rawQ, marks);
-  });
-
-  state.chatSearchMatches = marks.map((el) => ({ type: "mark", el }));
-  state.chatSearchIndex = state.chatSearchMatches.length ? state.chatSearchMatches.length - 1 : -1;
+  state.chatSearchMatches = matches;
+  state.chatSearchIndex = matches.length ? matches.length - 1 : -1;
   updateChatSearchCounter();
-  if (state.chatSearchMatches.length) {
+  if (matches.length) {
     focusChatSearchMatch(renderMessagesFn);
   }
 }
@@ -379,31 +400,68 @@ function updateChatSearchCounter() {
   }
 }
 
-function focusChatSearchMatch(renderMessagesFn) {
-  const matches = state.chatSearchMatches || [];
-  const item = matches[state.chatSearchIndex];
-  if (!item) return;
+function _activateMarkInCard(card, rawQ, occIndex) {
+  let marks;
+  if (state._highlightedSearchMsgId === card.dataset.msgid) {
+    marks = Array.from(card.querySelectorAll("mark.chat-search-hit"));
+  } else {
+    clearChatSearchHighlights();
+    marks = _highlightMatchesInCard(card, rawQ);
+    state._highlightedSearchMsgId = card.dataset.msgid;
+  }
 
   document
     .querySelectorAll("mark.chat-search-hit.current")
     .forEach((el) => el.classList.remove("current"));
-  document
-    .querySelectorAll(".msg-card.search-match-active")
-    .forEach((el) => el.classList.remove("search-match-active"));
 
-  if (item.type === "mark" && item.el && item.el.isConnected) {
-    item.el.classList.add("current");
-    item.el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
-    return;
+  if (marks.length) {
+    const target = marks[Math.min(occIndex, marks.length - 1)];
+    target.classList.add("current");
+    target.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+  } else {
+    // Fallback if match only existed inside KaTeX formula / skipped DOM node
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    card.classList.add("search-match-active");
   }
+}
 
-  if (item.type === "card" && item.id) {
+function focusChatSearchMatch(renderMessagesFn) {
+  const matches = state.chatSearchMatches || [];
+  const item = matches[state.chatSearchIndex];
+  if (!item || !item.id) return;
+
+  if (item.type === "card") {
+    clearChatSearchHighlights();
+    state._highlightedSearchMsgId = null;
     jumpToMessageById(item.id, renderMessagesFn);
     requestAnimationFrame(() => {
       const card = document.querySelector(`.msg-card[data-msgid="${CSS.escape(item.id)}"]`);
       if (card) card.classList.add("search-match-active");
     });
+    return;
   }
+
+  const rawQ = state.chatSearchRawQuery || state.chatSearchQuery || "";
+  const existingCard = document.querySelector(`.msg-card[data-msgid="${CSS.escape(item.id)}"]`);
+  if (existingCard) {
+    _activateMarkInCard(existingCard, rawQ, item.occ || 0);
+    return;
+  }
+
+  // Only load older messages into DOM when the user actually navigates to an older message
+  const idx = (state.messages || []).findIndex((m) => m.id === item.id);
+  if (idx >= 0 && typeof renderMessagesFn === "function") {
+    const needed = state.messages.length - idx + 2;
+    if (needed > (state.visibleMessageCount || 15)) {
+      state.visibleMessageCount = Math.min(state.messages.length, needed);
+      state._highlightedSearchMsgId = null;
+      renderMessagesFn(false);
+    }
+  }
+  requestAnimationFrame(() => {
+    const card = document.querySelector(`.msg-card[data-msgid="${CSS.escape(item.id)}"]`);
+    if (card) _activateMarkInCard(card, rawQ, item.occ || 0);
+  });
 }
 
 // ------------------------------------------------------------------

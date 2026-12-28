@@ -8,6 +8,7 @@ import {
   openChatSearch,
   removeQueuedMessage,
   runChatSearch,
+  scheduleChatSearch,
   syncStarFilterButton,
   toggleMessageFlag,
 } from "./chat_tools.js";
@@ -1375,7 +1376,7 @@ export function bindEvents() {
   }
   const chatSearchInput = document.getElementById("chatSearchInput");
   if (chatSearchInput) {
-    chatSearchInput.addEventListener("input", () => runChatSearch(chatSearchInput.value, renderMessages));
+    chatSearchInput.addEventListener("input", () => scheduleChatSearch(chatSearchInput.value, renderMessages));
     chatSearchInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
