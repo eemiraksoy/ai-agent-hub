@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -63,8 +64,9 @@ class QuotaService:
         if not force and self._cache is not None and (now - self._cache_ts) < 20.0:
             return self._cache
 
-        agy_quotas, codex_quota = await asyncio.gather(
+        agy_quotas, claude_direct_quota, codex_quota = await asyncio.gather(
             self._fetch_antigravity_quotas(),
+            self._fetch_claude_direct_quota(),
             self._fetch_codex_quota(),
         )
         # If Antigravity usage timed out on cold start and we have no cached value yet, retry once
@@ -74,7 +76,7 @@ class QuotaService:
 
         fresh_map = {
             "gemini": agy_quotas.get("gemini"),
-            "claude": agy_quotas.get("claude"),
+            "claude": claude_direct_quota or agy_quotas.get("claude"),
             "codex": codex_quota,
         }
         labels = {"gemini": "Gemini", "claude": "Claude", "codex": "ChatGPT"}
@@ -190,6 +192,124 @@ class QuotaService:
                 "weekly": weekly,
             }
         return parsed
+
+    async def _fetch_claude_direct_quota(self) -> dict[str, Any] | None:
+        """Read live 5h & 7d quota directly from Claude Pro/Max OAuth credentials (fallback: live stream snapshot)."""
+        cred_path = self.home / ".claude" / ".credentials.json"
+        if not cred_path.is_file():
+            return None
+
+        live = await asyncio.to_thread(self._read_claude_oauth_usage, cred_path)
+        if live:
+            return live
+        return await asyncio.to_thread(self._read_claude_live_snapshot)
+
+    @staticmethod
+    def _read_claude_oauth_usage(cred_path: Path) -> dict[str, Any] | None:
+        try:
+            cred = json.loads(cred_path.read_text(encoding="utf-8", errors="ignore"))
+            oauth = cred.get("claudeAiOauth") or {}
+            token = str(oauth.get("accessToken") or "").strip()
+            if not token:
+                return None
+            plan = str(oauth.get("subscriptionType") or "").strip() or None
+            req = urllib.request.Request(
+                "https://api.anthropic.com/api/oauth/usage",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "anthropic-beta": "oauth-2025-04-20",
+                    "User-Agent": "claude-code/2.1.353",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if resp.status != 200:
+                    return None
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return None
+
+        def _parse_bucket(b: Any, label: str) -> dict[str, Any] | None:
+            if not isinstance(b, dict):
+                return None
+            util = b.get("utilization")
+            if util is None:
+                util = b.get("utilization_precise")
+            reset_iso = b.get("resets_at") or b.get("resetsAt")
+            if isinstance(reset_iso, (int, float)):
+                reset_iso = _epoch_to_iso(reset_iso)
+            rem = (
+                max(0, min(100, round(100.0 - float(util))))
+                if isinstance(util, (int, float))
+                else None
+            )
+            if rem is not None and _iso_is_past(reset_iso):
+                rem = 100
+            return {
+                "remaining_percent": rem,
+                "reset_at": reset_iso,
+                "window_label": label,
+                "disabled": bool(b.get("locked_reason")),
+            }
+
+        hourly = _parse_bucket(data.get("five_hour"), "5s")
+        weekly = _parse_bucket(data.get("seven_day"), "Haftalık")
+        if not hourly and not weekly:
+            return None
+
+        return {
+            "provider": "claude",
+            "label": "Claude",
+            "plan": plan,
+            "source": "claude_direct",
+            "available": True,
+            "hourly": hourly,
+            "weekly": weekly,
+        }
+
+    @staticmethod
+    def _read_claude_live_snapshot() -> dict[str, Any] | None:
+        snap_path = (
+            Path(__file__).resolve().parent.parent.parent / "data" / "claude_quota_live.json"
+        )
+        if not snap_path.is_file():
+            return None
+        try:
+            data = json.loads(snap_path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            return None
+
+        def _parse_win(w: Any, label: str) -> dict[str, Any] | None:
+            if not isinstance(w, dict):
+                return None
+            util = w.get("utilization")
+            reset_iso = _epoch_to_iso(w.get("resetsAt"))
+            if isinstance(util, (int, float)):
+                # unifiedWindows utilization can be 0..1 fraction or 0..100 percent
+                used_pct = float(util) * 100.0 if 0.0 <= float(util) <= 1.0 else float(util)
+                rem = max(0, min(100, round(100.0 - used_pct)))
+            else:
+                rem = None
+            if rem is not None and _iso_is_past(reset_iso):
+                rem = 100
+            return {
+                "remaining_percent": rem,
+                "reset_at": reset_iso,
+                "window_label": label,
+                "disabled": str(w.get("status") or "").lower() == "rejected",
+            }
+
+        hourly = _parse_win(data.get("five_hour"), "5s")
+        weekly = _parse_win(data.get("seven_day"), "Haftalık")
+        if not hourly and not weekly:
+            return None
+        return {
+            "provider": "claude",
+            "label": "Claude",
+            "source": "claude_stream",
+            "available": True,
+            "hourly": hourly,
+            "weekly": weekly,
+        }
 
     async def _fetch_codex_quota(self) -> dict[str, Any] | None:
         """Önce Codex CLI `app-server` (`account/rateLimits/read`) üzerinden canlı kotaları çeker; başarısız olursa yerel oturum dosyalarına düşer."""

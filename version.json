@@ -1,6 +1,6 @@
 {
-  "version": "1.8.1",
+  "version": "1.8.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Windows bildirim güvenilirliği düzeltildi: 3.5 sn'de otomatik silinme kaldırıldı (Bildirim Merkezi'nde kalır ve sohbete dönünce otomatik kapanır), benzersiz tag ile her yanıtta yeni banner garanti altına alındı, WebSocket kopma/uyku sırasında biten yanıtlar için kaçırılan bildirim kurtarma eklendi"
+  "notes": "Claude Pro tam entegrasyonu: Dinamik Claude model kataloğu (Sonnet 5.6, Opus 5.6, Sonnet 5.5, Opus 5.5, Haiku 5.5), gerçek Claude Pro 5 saatlik & haftalık OAuth kota + reset saati takibi, doğrudan Claude Code için --add-dir dosya/PDF erişimi ve --append-system-prompt ile tam araç koruması"
 }

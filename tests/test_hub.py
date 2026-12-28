@@ -537,9 +537,9 @@ class TestAutopilotEngine(unittest.TestCase):
         self.assertEqual(m_heavy, "gemini-4-neon")
         self.assertEqual(e_heavy, "high")
 
-        # Claude load mapping & reviewer smartest model
+        # Claude load mapping & reviewer smartest model (Opus 5.6 on Claude Pro or Opus 5.5 on bridge)
         m_cl_rev, e_cl_rev = select_model_and_effort("claude", "medium", cl_cat, is_review=True)
-        self.assertEqual(m_cl_rev, "claude-opus-5-5")
+        self.assertIn("opus", m_cl_rev)
         self.assertEqual(e_cl_rev, "high")
 
         # Escalation bumps effort / model

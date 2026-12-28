@@ -30,8 +30,11 @@ BUILTIN_MODEL_RATES_PER_M: dict[str, dict[str, float]] = {
     "o3": {"input": 2.00, "cached_input": 0.50, "cache_write": 2.00, "output": 8.00},
     "o4-mini": {"input": 1.10, "cached_input": 0.275, "cache_write": 1.10, "output": 4.40},
     # Claude
+    "claude-opus-5-6": {"input": 5.00, "cached_input": 0.25, "cache_write": 6.25, "output": 25.00},
+    "claude-sonnet-5-6": {"input": 3.00, "cached_input": 0.15, "cache_write": 3.75, "output": 15.00},
     "claude-opus-5-5": {"input": 4.00, "cached_input": 0.20, "cache_write": 5.00, "output": 20.00},
     "claude-sonnet-5-5": {"input": 2.00, "cached_input": 0.10, "cache_write": 2.50, "output": 10.00},
+    "claude-haiku-5-5": {"input": 1.00, "cached_input": 0.05, "cache_write": 1.25, "output": 5.00},
     "claude-opus-4-6": {"input": 5.00, "cached_input": 0.50, "cache_write": 6.25, "output": 25.00},
     "claude-sonnet-4-6": {"input": 3.00, "cached_input": 0.30, "cache_write": 3.75, "output": 15.00},
     "claude-opus-4-5": {"input": 5.00, "cached_input": 0.50, "cache_write": 6.25, "output": 25.00},

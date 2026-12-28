@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +20,39 @@ from server.providers.gemini_adapter import (
     prepare_agy_prompt_and_dirs,
 )
 
+_CLAUDE_LIVE_QUOTA_PATH = (
+    Path(__file__).resolve().parent.parent.parent / "data" / "claude_quota_live.json"
+)
+
+
+def _persist_claude_rate_limit(obj: dict[str, Any]) -> None:
+    """Save Claude Code stream-json rate_limit_event as a zero-latency fallback quota snapshot."""
+    info = obj.get("rate_limit_info")
+    if not isinstance(info, dict):
+        return
+    uw = info.get("unifiedWindows")
+    if not isinstance(uw, dict):
+        return
+    try:
+        _CLAUDE_LIVE_QUOTA_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "updated_at": time.time(),
+            "five_hour": uw.get("five_hour"),
+            "seven_day": uw.get("seven_day"),
+        }
+        _CLAUDE_LIVE_QUOTA_PATH.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
 
 class ClaudeCLIAdapter(BaseCLIAdapter):
     """
-    1) Doğrudan Anthropic `claude.exe` oturumu açıksa (`loggedIn: true`) onu kullanır.
+    1) Doğrudan Anthropic `claude.exe` oturumu açıksa (`loggedIn: true`) onu kullanır
+       ve `~/.claude/cache/model-catalog/*.json` üzerinden güncel Claude Pro/Max modellerini dinamik okur.
     2) Ayrı Claude aboneliği yoksa, bilgisayardaki Google Antigravity CLI (`agy.exe`)
-       üzerinden `claude-sonnet-5-5` ve `claude-opus-5-5` modellerini doğrudan çalıştırır!
+       üzerinden `claude-sonnet-5-5` ve `claude-opus-5-5` modellerini doğrudan çalıştırır.
     """
 
     provider_id = "claude"
@@ -82,7 +111,127 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
             return exe
         return None
 
+    def _read_claude_subscription_tier(self) -> str:
+        try:
+            cred = Path(os.path.expanduser("~")) / ".claude" / ".credentials.json"
+            if cred.is_file():
+                d = json.loads(cred.read_text(encoding="utf-8", errors="ignore"))
+                sub = str((d.get("claudeAiOauth") or {}).get("subscriptionType") or "").strip()
+                if sub:
+                    return sub.capitalize()
+        except Exception:
+            pass
+        return ""
+
+    @staticmethod
+    def _load_direct_claude_catalog() -> list[dict[str, Any]]:
+        """Read main Claude Pro/Max models dynamically from ~/.claude/cache/model-catalog/*.json."""
+        fallback = [
+            {
+                "id": "claude-sonnet-5-6",
+                "label": "Claude Sonnet 5.6",
+                "efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_effort": "medium",
+            },
+            {
+                "id": "claude-opus-5-6",
+                "label": "Claude Opus 5.6",
+                "efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_effort": "medium",
+            },
+            {
+                "id": "claude-sonnet-5-5",
+                "label": "Claude Sonnet 5.5",
+                "efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_effort": "medium",
+            },
+            {
+                "id": "claude-opus-5-5",
+                "label": "Claude Opus 5.5",
+                "efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_effort": "medium",
+            },
+            {
+                "id": "claude-haiku-5-5",
+                "label": "Claude Haiku 5.5",
+                "efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_effort": "medium",
+            },
+        ]
+        try:
+            cat_dir = Path(os.path.expanduser("~")) / ".claude" / "cache" / "model-catalog"
+            if not cat_dir.is_dir():
+                return fallback
+            files = sorted(cat_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if not files:
+                return fallback
+            data = json.loads(files[0].read_text(encoding="utf-8", errors="ignore"))
+            raw_models = (((data.get("catalog") or {}).get("config") or {}).get("models")) or []
+            if not isinstance(raw_models, list) or not raw_models:
+                return fallback
+
+            out: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for m in raw_models:
+                if not isinstance(m, dict):
+                    continue
+                if str(m.get("section") or "").lower() != "main":
+                    continue
+                mid = str(m.get("id") or "").strip()
+                if not mid or mid in seen:
+                    continue
+                # Fable models require extra paid usage credits on Pro plans
+                if "fable" in mid.lower():
+                    continue
+                seen.add(mid)
+                raw_name = str(m.get("name") or mid).strip()
+                label = raw_name if raw_name.lower().startswith("claude") else f"Claude {raw_name}"
+                rt = m.get("runtime") or {}
+                effs = rt.get("effort_levels")
+                if not isinstance(effs, list) or not effs:
+                    effs = ["low", "medium", "high", "xhigh", "max"]
+                def_eff = str(rt.get("default_effort") or "medium")
+                if def_eff not in effs:
+                    def_eff = effs[0]
+                out.append(
+                    {
+                        "id": mid,
+                        "label": label,
+                        "efforts": [str(e) for e in effs],
+                        "default_effort": def_eff,
+                    }
+                )
+            if not out:
+                return fallback
+
+            # Put newest Sonnet first as comfortable daily default, then Opus, then Haiku
+            def _sort_key(item: dict[str, Any]) -> tuple[int, str]:
+                lid = item["id"].lower()
+                is_56 = "5-6" in lid
+                if "sonnet" in lid:
+                    return (0 if is_56 else 2, lid)
+                if "opus" in lid:
+                    return (1 if is_56 else 3, lid)
+                if "haiku" in lid:
+                    return (4, lid)
+                return (5, lid)
+
+            out.sort(key=_sort_key)
+            return out
+        except Exception:
+            return fallback
+
     def get_model_catalog(self) -> dict[str, Any]:
+        _exe, backend = self.resolve_binary_with_backend()
+        if backend == "claude":
+            models = self._load_direct_claude_catalog()
+            default_id = models[0]["id"] if models else "claude-sonnet-5-6"
+            return {
+                "provider": self.provider_id,
+                "default_model": default_id,
+                "default_effort": "medium",
+                "models": models,
+            }
         return {
             "provider": self.provider_id,
             "default_model": "claude-sonnet-5-5",
@@ -106,13 +255,15 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
     async def check_health(self) -> ProviderHealth:
         exe, backend = self.resolve_binary_with_backend()
         if backend == "claude" and exe:
+            tier = self._read_claude_subscription_tier()
+            ver = f"Claude Code CLI ({tier})" if tier else "Claude Code CLI"
             return ProviderHealth(
                 provider=self.provider_id,
                 label=self.label,
                 installed=True,
                 executable=exe,
-                version="Claude Code CLI",
-                note="Doğrudan Claude Code abonelik oturumu aktif.",
+                version=ver,
+                note=f"Doğrudan Claude {tier or 'Code'} abonelik oturumu aktif.",
             )
 
         if backend == "agy_bridge" and exe:
@@ -158,7 +309,8 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 error="Claude bağlantısı bulunamadı.",
             )
 
-        chosen_model = model or "claude-sonnet-5-5"
+        default_model = "claude-sonnet-5-6" if backend == "claude" else "claude-sonnet-5-5"
+        chosen_model = model or default_model
 
         is_chat_mode = mode != "agent"
         is_internal_task = prompt.lstrip().startswith("SİSTEM GÖREVİ")
@@ -219,10 +371,13 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
             ]
             if reasoning_effort:
                 cmd.extend(["--effort", reasoning_effort])
+            for d in extra_dirs or []:
+                if d and Path(d).exists():
+                    cmd.extend(["--add-dir", str(d)])
             if resume_session_id:
                 cmd.extend(["--resume", resume_session_id])
             if is_chat_mode and not is_internal_task:
-                cmd.extend(["--system-prompt", claude_chat_instructions])
+                cmd.extend(["--append-system-prompt", claude_chat_instructions])
             if approval_policy == "ask":
                 cmd.extend(["--tools", "Read,Glob,Grep"])
             elif approval_policy == "full":
@@ -242,6 +397,11 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
         }
 
         async def _handle_line(line: str) -> None:
+            if '"rate_limit_event"' in line:
+                try:
+                    _persist_claude_rate_limit(json.loads(line))
+                except Exception:
+                    pass
             for ev in parse_gemini_or_agy_jsonl_line(line, state):
                 await on_event(ev)
 
