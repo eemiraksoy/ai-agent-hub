@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -371,6 +373,29 @@ class TurnRunnerMixin:
             effective_prompt = (
                 f"{mem_prefix}\n\n{handoff_used.final_prompt}" if mem_prefix else handoff_used.final_prompt
             )
+            _consult_script = Path(__file__).resolve().parent.parent / "scripts" / "ask_ai.py"
+            _wants_consult = bool(
+                re.search(
+                    r"\b(astra|opus|sonnet|fable|haiku|neon|carbon|hydrogen|claude|gemini|codex|chatgpt)\b",
+                    raw_user_content or "",
+                    re.IGNORECASE,
+                )
+            )
+            if _consult_script.is_file() and (
+                handoff_used.used_resume_session_id is None or _wants_consult
+            ):
+                effective_prompt = (
+                    "<relay_ai_consult>\n"
+                    "Yalnızca kullanıcı açıkça başka bir AI modeline danışmanı, sormanı veya doğrulatmanı "
+                    "istediğinde şu komutu kullan (kullanıcı istemedikçe ASLA çağırma):\n"
+                    f'python "{_consult_script}" <hedef> --effort medium --cwd "{exec_cwd}" "Sorun"\n'
+                    "Hedefler: astra (gpt-6.3-astra), sol (gpt-6.2-sol), opus (claude-opus-5-6), "
+                    "sonnet (claude-sonnet-5-6), fable (claude-fable-5-2), haiku (claude-haiku-5-5), "
+                    "neon (gemini-4-neon), carbon (gemini-4-carbon), hydrogen (gemini-4-hydrogen). "
+                    "Uzun mesajları stdin ('-') ile yolla; gelen cevabı kendi analizinle birleştirip kullanıcıya sun.\n"
+                    "</relay_ai_consult>\n\n"
+                    + effective_prompt
+                )
             if thread.mode == "agent" and approval_policy == "ask":
                 effective_prompt = (
                     "<onay_politikasi>\n"

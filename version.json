@@ -1,6 +1,6 @@
 {
-  "version": "1.8.2",
+  "version": "1.8.3",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Claude Pro tam entegrasyonu: Dinamik Claude model kataloğu (Sonnet 5.6, Opus 5.6, Sonnet 5.5, Opus 5.5, Haiku 5.5), gerçek Claude Pro 5 saatlik & haftalık OAuth kota + reset saati takibi, doğrudan Claude Code için --add-dir dosya/PDF erişimi ve --append-system-prompt ile tam araç koruması"
+  "notes": "Çapraz AI Danışma (ask_ai.py + global ask-ai skill): Relay'deki herhangi bir AI (Gemini Neon/Carbon, Claude Opus/Sonnet/Fable/Haiku, GPT-6.3-Astra) kullanıcının isteğiyle diğer herhangi bir AI modeline salt-okunur danışabilir ve cevabını sentezleyebilir"
 }
