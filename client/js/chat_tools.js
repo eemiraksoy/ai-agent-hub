@@ -222,9 +222,15 @@ function clearChatSearchHighlights() {
 }
 
 function _highlightMatchesInCard(cardEl, rawQuery) {
-  const body = cardEl?.querySelector(".msg-body");
+  const body = cardEl?.querySelector(".msg-content");
   const qNorm = _normSearch(rawQuery);
   if (!body || !qNorm) return [];
+  // Expand collapsed long message so the matched word is visible and scrollable
+  if (body.classList.contains("is-collapsed")) {
+    body.classList.remove("is-collapsed");
+    const expBtn = cardEl.querySelector(".msg-expand-btn");
+    if (expBtn) expBtn.remove();
+  }
 
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
