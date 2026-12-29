@@ -5,6 +5,11 @@ import { escapeHtml, formatTime, state } from "./state.js";
 // Antigravity-style Vertical Turn Navigator Minimap
 // ------------------------------------------------------------------
 let _minimapTurnsCache = [];
+let _minimapThreadId = null;
+let _minimapFocusTurn = -1;
+let _minimapWindowStart = 0;
+let _minimapWindowEnd = 0;
+let _minimapHovering = false;
 
 export function _cleanMinimapSnippet(raw, maxLen = 180) {
   return String(raw || "")
@@ -14,6 +19,93 @@ export function _cleanMinimapSnippet(raw, maxLen = 180) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLen);
+}
+
+function _sampleBars(turns, startIdx, endIdx, maxBars, preferEnd = false) {
+  // Sample evenly from [startIdx, endIdx] inclusive, always keeping boundary turn
+  const count = endIdx - startIdx + 1;
+  if (count <= 0 || maxBars <= 0) return [];
+  if (count <= maxBars) {
+    const res = [];
+    for (let i = startIdx; i <= endIdx; i++) res.push({ turn: turns[i], isBar: true });
+    return res;
+  }
+  const indices = new Set();
+  for (let b = 0; b < maxBars; b++) {
+    const frac = maxBars === 1 ? (preferEnd ? 1 : 0) : b / (maxBars - 1);
+    const idx = startIdx + Math.round(frac * (count - 1));
+    indices.add(Math.max(startIdx, Math.min(endIdx, idx)));
+  }
+  if (preferEnd) indices.add(endIdx);
+  else indices.add(startIdx);
+  return Array.from(indices)
+    .sort((a, b) => a - b)
+    .map((i) => ({ turn: turns[i], isBar: true }));
+}
+
+function _renderMinimapNodes(focusIdx) {
+  const rail = document.getElementById("chatMinimapRail");
+  if (!rail) return;
+  const turns = _minimapTurnsCache;
+  const total = turns.length;
+  if (total < 2) {
+    rail.classList.add("hidden");
+    rail.innerHTML = "";
+    return;
+  }
+
+  const clampedFocus = Math.max(0, Math.min(total - 1, focusIdx < 0 ? total - 1 : focusIdx));
+  _minimapFocusTurn = clampedFocus;
+
+  // Dynamic zoom window of ~11 consecutive crisp dots centered around current turn
+  const dotWindowSize = Math.min(11, total);
+  const half = Math.floor(dotWindowSize / 2);
+  let winStart = clampedFocus - half;
+  let winEnd = winStart + dotWindowSize - 1;
+  if (winStart < 0) {
+    winStart = 0;
+    winEnd = Math.min(total - 1, dotWindowSize - 1);
+  } else if (winEnd >= total) {
+    winEnd = total - 1;
+    winStart = Math.max(0, total - dotWindowSize);
+  }
+  _minimapWindowStart = winStart;
+  _minimapWindowEnd = winEnd;
+
+  const aboveCount = winStart;
+  const belowCount = total - 1 - winEnd;
+  const totalBarBudget = 12;
+
+  let aboveBars = 0;
+  let belowBars = 0;
+  if (aboveCount > 0 && belowCount > 0) {
+    aboveBars = Math.max(2, Math.min(totalBarBudget - 2, Math.round((totalBarBudget * aboveCount) / (aboveCount + belowCount))));
+    belowBars = Math.max(2, totalBarBudget - aboveBars);
+  } else if (aboveCount > 0) {
+    aboveBars = totalBarBudget;
+  } else if (belowCount > 0) {
+    belowBars = totalBarBudget;
+  }
+
+  const displayItems = [];
+  if (aboveCount > 0) {
+    displayItems.push(..._sampleBars(turns, 0, winStart - 1, aboveBars, false));
+  }
+  for (let i = winStart; i <= winEnd; i++) {
+    displayItems.push({ turn: turns[i], isBar: false });
+  }
+  if (belowCount > 0) {
+    displayItems.push(..._sampleBars(turns, winEnd + 1, total - 1, belowBars, true));
+  }
+
+  rail.classList.remove("hidden");
+  rail.innerHTML = displayItems
+    .map(({ turn, isBar }) => {
+      const idx = turn.turnNum - 1;
+      const isActive = idx === clampedFocus;
+      return `<button type="button" class="minimap-node ${isBar ? "is-bar" : "is-dot"} ${isActive ? "active" : ""}" data-mm-turn="${idx}" data-mm-mid="${escapeHtml(turn.msgId)}" aria-label="Mesaj ${turn.turnNum} / ${total}"></button>`;
+    })
+    .join("");
 }
 
 export function renderChatMinimap() {
@@ -45,44 +137,25 @@ export function renderChatMinimap() {
     });
   }
 
+  const curTid = state.activeThread?.id || null;
+  if (curTid !== _minimapThreadId) {
+    _minimapThreadId = curTid;
+    _minimapFocusTurn = -1;
+  }
+
   _minimapTurnsCache = turns;
   const total = turns.length;
   if (total < 2) {
+    _minimapFocusTurn = -1;
     rail.classList.add("hidden");
     rail.innerHTML = "";
     return;
   }
 
-  // Match Antigravity look: older turns as vertical pills, recent ~10 turns as crisp dots
-  const recentCount = Math.min(10, total);
-  const olderCount = total - recentCount;
-  const displayItems = [];
-
-  if (olderCount > 0) {
-    const maxOlderBars = 12;
-    if (olderCount <= maxOlderBars) {
-      for (let i = 0; i < olderCount; i++) {
-        displayItems.push({ turn: turns[i], isBar: true });
-      }
-    } else {
-      for (let b = 0; b < maxOlderBars; b++) {
-        const idx = Math.min(olderCount - 1, Math.floor((b * olderCount) / maxOlderBars));
-        displayItems.push({ turn: turns[idx], isBar: true });
-      }
-    }
-  }
-  for (let i = total - recentCount; i < total; i++) {
-    displayItems.push({ turn: turns[i], isBar: false });
-  }
-
-  rail.classList.remove("hidden");
-  rail.innerHTML = displayItems
-    .map(({ turn, isBar }, pos) => {
-      const isLast = pos === displayItems.length - 1;
-      return `<button type="button" class="minimap-node ${isBar ? "is-bar" : "is-dot"} ${isLast ? "active" : ""}" data-mm-turn="${turn.turnNum - 1}" data-mm-mid="${escapeHtml(turn.msgId)}" aria-label="Mesaj ${turn.turnNum} / ${total}"></button>`;
-    })
-    .join("");
-
+  // Keep current zoom focus if still valid for this thread; otherwise focus latest turn
+  const initialFocus =
+    _minimapFocusTurn >= 0 && _minimapFocusTurn < total ? _minimapFocusTurn : total - 1;
+  _renderMinimapNodes(initialFocus);
   updateActiveMinimapDot();
 }
 
@@ -105,6 +178,17 @@ export function updateActiveMinimapDot() {
     }
   }
 
+  const activeIdx = _minimapTurnsCache.findIndex((t) => t.msgId === activeMid);
+
+  // Dynamically re-center the zoomed dot window when user scrolls outside current window
+  if (
+    activeIdx >= 0 &&
+    !_minimapHovering &&
+    (activeIdx < _minimapWindowStart || activeIdx > _minimapWindowEnd)
+  ) {
+    _renderMinimapNodes(activeIdx);
+  }
+
   const nodes = rail.querySelectorAll(".minimap-node");
   let matched = false;
   nodes.forEach((n) => {
@@ -112,21 +196,17 @@ export function updateActiveMinimapDot() {
     n.classList.toggle("active", isMatch);
     if (isMatch) matched = true;
   });
-  if (!matched && nodes.length) {
-    // Highlight nearest node by turn index
-    const activeIdx = _minimapTurnsCache.findIndex((t) => t.msgId === activeMid);
-    if (activeIdx >= 0) {
-      let bestNode = nodes[0];
-      let bestDist = Infinity;
-      nodes.forEach((n) => {
-        const d = Math.abs(Number(n.dataset.mmTurn) - activeIdx);
-        if (d < bestDist) {
-          bestDist = d;
-          bestNode = n;
-        }
-      });
-      bestNode.classList.add("active");
-    }
+  if (!matched && nodes.length && activeIdx >= 0) {
+    let bestNode = nodes[0];
+    let bestDist = Infinity;
+    nodes.forEach((n) => {
+      const d = Math.abs(Number(n.dataset.mmTurn) - activeIdx);
+      if (d < bestDist) {
+        bestDist = d;
+        bestNode = n;
+      }
+    });
+    bestNode.classList.add("active");
   }
 }
 
@@ -153,11 +233,15 @@ export function scrollMessageCardIntoView(el, align = "start") {
 export function jumpToMinimapTurn(turnIdx) {
   const turn = _minimapTurnsCache[turnIdx];
   if (!turn) return;
+  // Re-center the zoomed dot window around the jumped-to turn so nearby messages (±5) become crisp individual dots!
+  _renderMinimapNodes(turnIdx);
   const totalMsgs = state.messages.length;
   const neededVisible = totalMsgs - turn.msgIndex + 2;
   if (neededVisible > (state.visibleMessageCount || 15)) {
     state.visibleMessageCount = neededVisible;
     renderMessages(false);
+    // Keep zoom centered on the clicked turn after renderMessages re-renders minimap
+    _renderMinimapNodes(turnIdx);
   }
   requestAnimationFrame(() => {
     const el = document.querySelector(`#messagesInner .msg-card[data-msgid="${CSS.escape(turn.msgId)}"]`);
@@ -174,6 +258,10 @@ export function bindChatMinimapEvents() {
   const rail = document.getElementById("chatMinimapRail");
   const tip = document.getElementById("chatMinimapTooltip");
   if (!rail || !tip) return;
+
+  rail.addEventListener("mouseenter", () => {
+    _minimapHovering = true;
+  });
 
   rail.addEventListener("mouseover", (e) => {
     const node = e.target.closest(".minimap-node");
@@ -200,6 +288,7 @@ export function bindChatMinimapEvents() {
   });
 
   rail.addEventListener("mouseleave", () => {
+    _minimapHovering = false;
     tip.classList.add("hidden");
   });
 
