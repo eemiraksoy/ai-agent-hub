@@ -17,7 +17,7 @@ import {
   syncLocalHistory,
   updateSidebarTabUi,
 } from "./js/sidebar.js";
-import { markThreadRead, state } from "./js/state.js";
+import { markThreadRead, state, updateAppUnreadBadge } from "./js/state.js";
 import { closeThreadNotifications } from "./js/notifications.js";
 import { connectWebSocket } from "./js/ws.js";
 
@@ -37,6 +37,7 @@ async function init() {
     });
   }
   applyAppearance(state.theme, state.fontSize);
+  updateAppUnreadBadge();
   bindEvents();
   connectWebSocket();
   renderTopbar();

@@ -124,10 +124,29 @@ export const state = {
 // ------------------------------------------------------------------
 // Helpers & Safe Markdown Renderer
 // ------------------------------------------------------------------
+const _BASE_DOC_TITLE = "Relay — Gemini • Claude • ChatGPT";
+
+export function updateAppUnreadBadge() {
+  const count = state.unreadThreadIds.size;
+  if (typeof document !== "undefined") {
+    document.title = count > 0 ? `(${count}) ${_BASE_DOC_TITLE}` : _BASE_DOC_TITLE;
+  }
+  if (typeof navigator !== "undefined") {
+    try {
+      if (count > 0 && typeof navigator.setAppBadge === "function") {
+        navigator.setAppBadge(count).catch(() => {});
+      } else if (count === 0 && typeof navigator.clearAppBadge === "function") {
+        navigator.clearAppBadge().catch(() => {});
+      }
+    } catch (_e) {}
+  }
+}
+
 export function persistUnreadThreads() {
   try {
     localStorage.setItem("relay_unread_threads", JSON.stringify([...state.unreadThreadIds]));
   } catch (_e) {}
+  updateAppUnreadBadge();
 }
 
 export function markThreadUnread(threadId) {
@@ -135,6 +154,8 @@ export function markThreadUnread(threadId) {
   if (!state.unreadThreadIds.has(threadId)) {
     state.unreadThreadIds.add(threadId);
     persistUnreadThreads();
+  } else {
+    updateAppUnreadBadge();
   }
 }
 
@@ -142,7 +163,22 @@ export function markThreadRead(threadId) {
   if (!threadId) return;
   if (state.unreadThreadIds.delete(threadId)) {
     persistUnreadThreads();
+  } else {
+    updateAppUnreadBadge();
   }
+}
+
+export function pruneUnreadThreads(validThreadIds) {
+  if (!validThreadIds) return;
+  let changed = false;
+  for (const tid of Array.from(state.unreadThreadIds)) {
+    if (!validThreadIds.has(tid)) {
+      state.unreadThreadIds.delete(tid);
+      changed = true;
+    }
+  }
+  if (changed) persistUnreadThreads();
+  else updateAppUnreadBadge();
 }
 
 export function escapeHtml(str) {

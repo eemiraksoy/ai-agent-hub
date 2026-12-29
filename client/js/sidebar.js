@@ -12,7 +12,7 @@ import { closeDiffDrawer, refreshDiff } from "./modals.js";
 import { loadScheduledTasks } from "./multi_schedule.js";
 import { closeMobileSidebar } from "./remote.js";
 import { closeThreadNotifications } from "./notifications.js";
-import { escapeHtml, markThreadRead, state } from "./state.js";
+import { escapeHtml, markThreadRead, pruneUnreadThreads, state } from "./state.js";
 
 export function upsertThreadInList(thread) {
   const idx = state.threads.findIndex((t) => t.id === thread.id);
@@ -156,6 +156,9 @@ export async function loadThreads(query = "") {
   state.projects = data.projects || [];
   state.activeThreadIds = new Set(data.active_thread_ids || []);
   state.interruptedAutopilotPlans = data.interrupted_autopilot_plans || [];
+  if (!search) {
+    pruneUnreadThreads(new Set(state.threads.map((t) => t.id)));
+  }
   renderSidebarList();
   renderInterruptedAutopilotBanner(selectThread);
 }
