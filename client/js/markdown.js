@@ -27,17 +27,79 @@ export function renderLatexExpr(expr, displayMode) {
     : `<code class="inline-code">${safe}</code>`;
 }
 
-export function _buildLocalFileChipHtml(label, rawPath) {
+export function _buildLocalFileChipHtml(label, rawPath, isDir = false) {
   const cleanPath = String(rawPath || "")
     .replace(/^&lt;|&gt;$/g, "")
     .replace(/^<|>$/g, "")
     .trim();
+  const icon = isDir ? "📁" : "📄";
+  const revealTitle = isDir
+    ? `Klasörü Windows Gezgini'nde aç: ${cleanPath}`
+    : `Tıklayınca Windows Gezgini'nde dosya konumu açılır: ${cleanPath}`;
+  const openTitle = isDir ? "Klasörü aç" : "Dosyayı doğrudan aç";
   return (
     `<span class="local-file-wrap">` +
-    `<a href="#" class="local-file-link" data-revealpath="${cleanPath}" title="Tıklayınca Windows Gezgini'nde dosya konumu açılır">📄 ${label}</a>` +
-    `<button class="local-file-open-btn" data-openpath="${cleanPath}" title="Dosyayı doğrudan aç">↗ Aç</button>` +
+    `<a href="#" class="local-file-link" data-revealpath="${cleanPath}" title="${revealTitle}">${icon} ${label}</a>` +
+    `<button class="local-file-open-btn" data-openpath="${cleanPath}" title="${openTitle}">↗ Aç</button>` +
     `</span>`
   );
+}
+
+const _INLINE_DOC_EXT_RE =
+  /^[^\s\\/:*?"<>|][^\r\n\\/:*?"<>|]{0,180}\.(pdf|docx?|xlsx?|pptx?|csv|rtf|odt|ods|odp|png|jpe?g|gif|webp|svg|bmp|tiff?|zip|rar|7z|tar|gz|tex|bib|gds|oas|sp|cir|sch|s[1-4]p|mp3|wav|mp4|mov|mkv|avi)$/i;
+
+const _INLINE_CODE_EXT_RE =
+  /^[^\s\\/:*?"<>|][^\r\n\\/:*?"<>|]{0,180}\.(txt|md|py|m|js|ts|jsx|tsx|html?|css|json|xml|ya?ml|toml|sql|sh|bat|ps1|c|cpp|h|hpp|java|rs|go)$/i;
+
+const _WIN_ABS_PATH_RE = /^[A-Za-z]:[\\/][^\r\n<>|"*?]+$/;
+const _REL_FILE_PATH_RE = /^(?:\.{1,2}[\\/]|[A-Za-z0-9_.\-]+[\\/])[^\r\n<>|"*?]+\.[A-Za-z0-9]{1,8}(?:#L\d+(?:-L\d+)?)?$/;
+
+function _looksLikeWinDirPath(p) {
+  if (/[\\/]$/.test(p)) return true;
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  if (parts.length < 2) return false;
+  const last = parts[parts.length - 1];
+  return !/\.[A-Za-z0-9]{1,8}$/.test(last);
+}
+
+function _tryBuildInlineCodeFileChip(rawCode, ctx) {
+  const clean = String(rawCode || "").trim();
+  if (!clean || clean.length > 420) return null;
+  // Reject shell commands / flags / URLs
+  if (/^(?:https?|mailto|tel|data|javascript):/i.test(clean)) return null;
+  if (/(?:^|\s)--?[A-Za-z]|&&|\|\||[;`$]/.test(clean)) return null;
+
+  // Case A: Absolute Windows path (folder or file)
+  if (_WIN_ABS_PATH_RE.test(clean)) {
+    const isDir = _looksLikeWinDirPath(clean);
+    if (isDir) {
+      ctx.lastFolderPath = clean.replace(/[\\/]+$/, "") + "\\";
+      return _buildLocalFileChipHtml(escapeHtml(clean), escapeHtml(clean), true);
+    }
+    const lastSep = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+    if (lastSep > 2) {
+      ctx.lastFolderPath = clean.slice(0, lastSep + 1);
+    }
+    const baseName = lastSep >= 0 ? clean.slice(lastSep + 1) : clean;
+    return _buildLocalFileChipHtml(escapeHtml(baseName), escapeHtml(clean), false);
+  }
+
+  // Case B: Relative path with directory separator and file extension
+  if (_REL_FILE_PATH_RE.test(clean)) {
+    const resolved =
+      ctx.lastFolderPath && !/^\.{1,2}[\\/]/.test(clean)
+        ? ctx.lastFolderPath + clean.replace(/\//g, "\\")
+        : clean;
+    return _buildLocalFileChipHtml(escapeHtml(clean), escapeHtml(resolved), false);
+  }
+
+  // Case C: Bare filename (always for document/media/EDA extensions; for code/text only when preceded by a folder)
+  if (_INLINE_DOC_EXT_RE.test(clean) || (ctx.lastFolderPath && _INLINE_CODE_EXT_RE.test(clean))) {
+    const resolved = ctx.lastFolderPath ? ctx.lastFolderPath + clean : clean;
+    return _buildLocalFileChipHtml(escapeHtml(clean), escapeHtml(resolved), false);
+  }
+
+  return null;
 }
 
 export function renderInlineFormatting(escapedText) {
@@ -376,10 +438,18 @@ export function renderMarkdown(raw) {
     });
   }
 
-  // 2. Protect inline code spans
-  text = text.replace(/`([^`\n]+)`/g, (_m, code) =>
-    hold(`<code class="inline-code">${escapeHtml(code)}</code>`)
-  );
+  // 2. Protect inline code spans (and turn local file/folder paths into clickable chips)
+  const inlineFileCtx = { lastFolderPath: "" };
+  text = text.replace(/`([^`\n]+)`/g, (match, code, offset, fullStr) => {
+    const before = offset > 0 ? fullStr[offset - 1] : "";
+    const after = fullStr.slice(offset + match.length, offset + match.length + 2);
+    const insideMdLinkLabel = before === "[" && after === "](";
+    if (!insideMdLinkLabel) {
+      const chip = _tryBuildInlineCodeFileChip(code, inlineFileCtx);
+      if (chip) return hold(chip);
+    }
+    return hold(`<code class="inline-code">${escapeHtml(code)}</code>`);
+  });
 
   // 3. Protect Display LaTeX: $$...$$ and \[...\]
   // Use self-healing scanner so a single unmatched $$ never inverts the rest of the message!
