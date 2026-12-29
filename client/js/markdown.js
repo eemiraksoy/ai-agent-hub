@@ -1,4 +1,5 @@
 import {
+  evalSafeDilExpr,
   extractDilBodyDeclarations,
   isSafeDilExpr,
   renderDilWidgetBlock,
@@ -167,19 +168,8 @@ export const SVG_ATTR_MAP = {
 };
 
 export function _evalSafeSvgExpr(expr, scope) {
-  const clean = String(expr || "").trim();
-  if (!isSafeDilExpr(clean)) {
-    return "";
-  }
-  try {
-    const keys = Object.keys(scope);
-    const vals = keys.map((k) => scope[k]);
-    const fn = new Function(...keys, `"use strict"; return (${clean});`);
-    const out = fn(...vals);
-    return out === undefined || out === null ? "" : out;
-  } catch {
-    return "";
-  }
+  const out = evalSafeDilExpr(expr, scope || {});
+  return out === undefined || out === null ? "" : out;
 }
 
 export function _expandSvgSvelteEach(svgMarkup) {
@@ -218,18 +208,111 @@ export function _expandSvgSvelteEach(svgMarkup) {
   return out;
 }
 
+const _ALLOWED_SVG_TAGS = new Set([
+  "svg",
+  "g",
+  "path",
+  "circle",
+  "ellipse",
+  "rect",
+  "line",
+  "polyline",
+  "polygon",
+  "text",
+  "tspan",
+  "defs",
+  "lineargradient",
+  "radialgradient",
+  "stop",
+  "clippath",
+  "mask",
+  "pattern",
+  "marker",
+  "title",
+  "desc",
+  "symbol",
+]);
+
+const _ALLOWED_SVG_ATTRS = new Set([
+  "xmlns",
+  "viewbox",
+  "width",
+  "height",
+  "x",
+  "y",
+  "x1",
+  "y1",
+  "x2",
+  "y2",
+  "cx",
+  "cy",
+  "r",
+  "rx",
+  "ry",
+  "d",
+  "points",
+  "fill",
+  "fill-opacity",
+  "fill-rule",
+  "stroke",
+  "stroke-width",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "stroke-opacity",
+  "stroke-miterlimit",
+  "opacity",
+  "transform",
+  "font-size",
+  "font-weight",
+  "font-family",
+  "font-style",
+  "text-anchor",
+  "dominant-baseline",
+  "alignment-baseline",
+  "letter-spacing",
+  "dx",
+  "dy",
+  "id",
+  "class",
+  "clip-path",
+  "clip-rule",
+  "mask",
+  "marker-end",
+  "marker-start",
+  "marker-mid",
+  "markerwidth",
+  "markerheight",
+  "refx",
+  "refy",
+  "orient",
+  "markerunits",
+  "offset",
+  "stop-color",
+  "stop-opacity",
+  "gradientunits",
+  "gradienttransform",
+  "spreadmethod",
+  "preserveaspectratio",
+  "patternunits",
+  "patterncontentunits",
+  "role",
+  "aria-label",
+  "style",
+]);
+
+function _sanitizeSvgStyleValue(val) {
+  const s = String(val || "");
+  if (/(?:javascript|vbscript|expression|@import|behavior\s*:|url\s*\(\s*['"]?(?!#))/i.test(s)) {
+    return "";
+  }
+  return s;
+}
+
 export function sanitizeAndNormalizeSvg(rawSvg) {
   let svg = _expandSvgSvelteEach(String(rawSvg || ""));
-  // Strip any unsafe tags, animations, external embeds, or event handlers
-  svg = svg
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/<iframe[\s\S]*?(?:<\/iframe>|\/?>)/gi, "")
-    .replace(/<(?:object|embed|animate|animateTransform|animateMotion|set|use)\b[\s\S]*?(?:<\/(?:object|embed|animate|animateTransform|animateMotion|set|use)>|\/>)/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/\b(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|data|vbscript):[^"]*"|'\s*(?:javascript|data|vbscript):[^']*')/gi, "")
-    .replace(/javascript\s*:/gi, "");
-  // Convert JSX camelCase SVG attributes to standard kebab-case
+  // Convert JSX camelCase SVG attributes to standard kebab-case before DOM parsing
   for (const [jsxKey, svgKey] of Object.entries(SVG_ATTR_MAP)) {
     svg = svg.replace(new RegExp(`\\b${jsxKey}=`, "g"), `${svgKey}=`);
   }
@@ -238,7 +321,93 @@ export function sanitizeAndNormalizeSvg(rawSvg) {
     const v = dq ?? sq ?? num ?? "";
     return `${a}="${escapeHtml(String(v))}"`;
   });
-  return svg.trim();
+
+  // Strict DOMParser allowlist sanitization (immune to regex bypasses like <img src="x"/onerror=...>)
+  if (typeof DOMParser !== "undefined") {
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(svg, "text/html");
+      const srcSvg = doc.querySelector("svg");
+      if (!srcSvg) return "";
+
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      const cleanDoc = document.implementation.createDocument(SVG_NS, "svg", null);
+
+      const copyNode = (srcEl, targetDoc) => {
+        const tag = (srcEl.tagName || "").toLowerCase();
+        if (!_ALLOWED_SVG_TAGS.has(tag)) return null;
+        // Preserve canonical SVG camelCase tag names where SVG DOM requires them
+        const canonicalTag =
+          tag === "lineargradient"
+            ? "linearGradient"
+            : tag === "radialgradient"
+            ? "radialGradient"
+            : tag === "clippath"
+            ? "clipPath"
+            : tag;
+        const dst = targetDoc.createElementNS(SVG_NS, canonicalTag);
+        for (const attr of Array.from(srcEl.attributes || [])) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on") || name.includes("href")) continue;
+          if (!_ALLOWED_SVG_ATTRS.has(name)) continue;
+          let val = attr.value || "";
+          if (name === "style") {
+            val = _sanitizeSvgStyleValue(val);
+            if (!val) continue;
+          } else if (/(?:javascript|vbscript|data\s*:)/i.test(val)) {
+            continue;
+          }
+          // Restore camelCase attribute names for SVG DOM
+          const outName =
+            name === "viewbox"
+              ? "viewBox"
+              : name === "preserveaspectratio"
+              ? "preserveAspectRatio"
+              : name === "markerwidth"
+              ? "markerWidth"
+              : name === "markerheight"
+              ? "markerHeight"
+              : name === "refx"
+              ? "refX"
+              : name === "refy"
+              ? "refY"
+              : name === "markerunits"
+              ? "markerUnits"
+              : name === "gradientunits"
+              ? "gradientUnits"
+              : name === "gradienttransform"
+              ? "gradientTransform"
+              : name === "spreadmethod"
+              ? "spreadMethod"
+              : name === "patternunits"
+              ? "patternUnits"
+              : name === "patterncontentunits"
+              ? "patternContentUnits"
+              : attr.name;
+          dst.setAttribute(outName, val);
+        }
+        for (const child of Array.from(srcEl.childNodes || [])) {
+          if (child.nodeType === 3) {
+            dst.appendChild(targetDoc.createTextNode(child.textContent || ""));
+          } else if (child.nodeType === 1) {
+            const cleanChild = copyNode(child, targetDoc);
+            if (cleanChild) dst.appendChild(cleanChild);
+          }
+        }
+        return dst;
+      };
+
+      const cleanRoot = copyNode(srcSvg, cleanDoc);
+      if (!cleanRoot) return "";
+      if (!cleanRoot.getAttribute("xmlns")) {
+        cleanRoot.setAttribute("xmlns", SVG_NS);
+      }
+      return new XMLSerializer().serializeToString(cleanRoot).trim();
+    } catch {
+      return "";
+    }
+  }
+  return "";
 }
 
 export function renderInlineSvgWidget(rawBlock) {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -101,13 +102,17 @@ async def remote_auth_middleware(request: web.Request, handler: Any) -> web.Stre
                 {"error": "Uzaktan erişim kapalı. Ana bilgisayardan Ayarlar > Mobil & Tablet Erişimi'nden açabilirsiniz."},
                 status=403,
             )
-        return web.Response(
+        nonce = secrets.token_urlsafe(16)
+        resp = web.Response(
             text=render_pin_login_html(
-                "Uzaktan erişim şu an kapalı. Ana bilgisayardaki Relay Ayarları'ndan PIN belirleyip açabilirsiniz."
+                "Uzaktan erişim şu an kapalı. Ana bilgisayardaki Relay Ayarları'ndan PIN belirleyip açabilirsiniz.",
+                script_nonce=nonce,
             ),
             content_type="text/html",
             status=403,
         )
+        resp.headers["X-Relay-Script-Nonce"] = nonce
+        return resp
 
     cookie_val = request.cookies.get(COOKIE_NAME)
     if hub.remote_auth.verify_cookie_token(cookie_val):
@@ -115,7 +120,55 @@ async def remote_auth_middleware(request: web.Request, handler: Any) -> web.Stre
 
     if path.startswith("/api/") or path == "/ws":
         return web.json_response({"error": "PIN girişi gerekli."}, status=401)
-    return web.Response(text=render_pin_login_html(), content_type="text/html", status=200)
+    nonce = secrets.token_urlsafe(16)
+    resp = web.Response(
+        text=render_pin_login_html(script_nonce=nonce),
+        content_type="text/html",
+        status=200,
+    )
+    resp.headers["X-Relay-Script-Nonce"] = nonce
+    return resp
+
+
+_BASE_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' https://cdn.jsdelivr.net/npm/katex@0.16.11/ https://cdn.jsdelivr.net/npm/mermaid@11/; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/katex@0.16.11/ https://fonts.googleapis.com; "
+    "font-src 'self' data: https://cdn.jsdelivr.net/npm/katex@0.16.11/ https://fonts.gstatic.com; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' data: blob:; "
+    "connect-src 'self' ws: wss:; "
+    "frame-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'self';"
+)
+
+_PREVIEW_SANDBOX_CSP = (
+    "sandbox allow-scripts; "
+    "default-src 'none'; "
+    "script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; "
+    "img-src data: blob:; "
+    "font-src data:;"
+)
+
+_PREVIEW_SANDBOX_HTML = """<!DOCTYPE html>
+<html lang="tr">
+<head><meta charset="UTF-8" /><title>Relay Önizleme</title></head>
+<body style="margin:0;background:#141414;color:#ececec;font-family:system-ui,sans-serif;">
+<script>
+window.addEventListener("message", function (ev) {
+  var d = ev && ev.data;
+  if (!d || d.type !== "relay_render_artifact" || typeof d.html !== "string") return;
+  document.open();
+  document.write(d.html);
+  document.close();
+});
+</script>
+</body>
+</html>"""
 
 
 @web.middleware
@@ -125,6 +178,20 @@ async def no_cache_middleware(request: web.Request, handler: Any) -> web.StreamR
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         resp.headers["Pragma"] = "no-cache"
         resp.headers["Expires"] = "0"
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        ctype = (resp.content_type or "").lower()
+        if request.path == "/api/preview/sandbox":
+            resp.headers["Content-Security-Policy"] = _PREVIEW_SANDBOX_CSP
+        elif ctype == "text/html" or request.path in ("/", "/index.html"):
+            nonce = resp.headers.pop("X-Relay-Script-Nonce", None)
+            if nonce:
+                resp.headers["Content-Security-Policy"] = _BASE_CSP.replace(
+                    "script-src 'self' ",
+                    f"script-src 'self' 'nonce-{nonce}' ",
+                )
+            else:
+                resp.headers["Content-Security-Policy"] = _BASE_CSP
     return resp
 
 
@@ -132,11 +199,16 @@ def create_app(db: HubDatabase | None = None) -> web.Application:
     hub = OrchestratorHub(db=db)
     app = web.Application(
         client_max_size=128 * 1024 * 1024,
-        middlewares=[csrf_origin_middleware, remote_auth_middleware, no_cache_middleware],
+        middlewares=[no_cache_middleware, csrf_origin_middleware, remote_auth_middleware],
     )
     app[HUB_KEY] = hub
 
     register_all_routes(app, hub)
+
+    async def serve_preview_sandbox(_request: web.Request) -> web.Response:
+        return web.Response(text=_PREVIEW_SANDBOX_HTML, content_type="text/html")
+
+    app.router.add_get("/api/preview/sandbox", serve_preview_sandbox)
 
     # Static UI & PWA Routes
     client_dir = Path(__file__).resolve().parent.parent / "client"

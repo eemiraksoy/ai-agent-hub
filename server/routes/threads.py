@@ -519,6 +519,11 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
 
     async def api_uncompact_thread(request: web.Request) -> web.Response:
         tid = request.match_info["id"]
+        if hub.is_thread_busy(tid):
+            return web.json_response(
+                {"error": "Bu sohbette aktif bir AI yanıtı veya /compact işlemi sürerken sıkıştırma geri alınamaz."},
+                status=409,
+            )
         thread = hub.db.get_thread(tid)
         if not thread:
             return web.json_response({"error": "Sohbet bulunamadı."}, status=404)

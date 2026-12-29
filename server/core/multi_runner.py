@@ -45,10 +45,10 @@ class MultiRunnerMixin:
                 text=json.dumps({"error": "Sohbet bulunamadı."}, ensure_ascii=False),
                 content_type="application/json",
             )
-        if thread_id in self.active_runs:
+        if self.is_thread_busy(thread_id):
             raise web.HTTPConflict(
                 text=json.dumps(
-                    {"error": "Bu sohbette zaten devam eden bir AI yanıtı var."},
+                    {"error": "Bu sohbette zaten devam eden bir AI yanıtı veya /compact işlemi var."},
                     ensure_ascii=False,
                 ),
                 content_type="application/json",
@@ -63,6 +63,50 @@ class MultiRunnerMixin:
                 text=json.dumps({"error": "En az bir geçerli AI seçin."}, ensure_ascii=False),
                 content_type="application/json",
             )
+
+        # Reserve active_runs BEFORE the first await to eliminate race windows with /compact or duplicate sends!
+        self.active_runs[thread_id] = {
+            "multi": True,
+            "preparing": True,
+            "sub_runs": {},
+        }
+        try:
+            return await self._prepare_and_launch_multi_turn(
+                thread_id=thread_id,
+                thread=thread,
+                user_content=user_content,
+                clean_providers=clean_providers,
+                models=models,
+                efforts=efforts,
+                mode=mode,
+                project_path=project_path,
+                handoff_strategy=handoff_strategy,
+                attachment_ids=attachment_ids,
+                approval_policy=approval_policy,
+                done_future=done_future,
+                referenced_thread_ids=referenced_thread_ids,
+            )
+        except Exception:
+            self.active_runs.pop(thread_id, None)
+            raise
+
+    async def _prepare_and_launch_multi_turn(
+        self,
+        *,
+        thread_id: str,
+        thread: Any,
+        user_content: str,
+        clean_providers: list[str],
+        models: dict[str, str] | None,
+        efforts: dict[str, str | None] | None,
+        mode: str | None,
+        project_path: str | None,
+        handoff_strategy: str | None,
+        attachment_ids: list[str] | None,
+        approval_policy: str | None,
+        done_future: asyncio.Future[dict[str, Any]] | None,
+        referenced_thread_ids: list[str] | None,
+    ) -> dict[str, Any]:
 
         updates: dict[str, Any] = {}
         if mode in VALID_MODES:

@@ -1402,5 +1402,288 @@ class TestAuditRemediationV186(unittest.TestCase):
         self.assertEqual(p.returncode, 3)
 
 
+class TestPaket1CriticalReliabilityV189(unittest.IsolatedAsyncioTestCase):
+    """Regression tests for Paket 1 (Opus Audit K1, K2, K3, Y10)."""
+
+    async def test_k3_ai_compact_uses_chosen_model_and_reports_fallback_errors(self) -> None:
+        from types import SimpleNamespace
+        from server.app import HUB_KEY
+
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            th = db.create_thread(title="Compact Test", mode="chat", active_provider="codex")
+            db.add_message(th.id, "user", "Soru 1: LNA frekansı 2.45 GHz")
+            db.add_message(th.id, "assistant", "Cevap 1: BFU730F transistör seçildi.", provider="codex")
+
+            seen_models: list[str | None] = []
+
+            class _FakeCompactAdapter:
+                def resolve_binary(self) -> str:
+                    return "fake-codex"
+
+                async def run_turn(self, **kwargs):
+                    seen_models.append(kwargs.get("model"))
+                    return SimpleNamespace(
+                        provider="codex",
+                        text="### 1) Güncel Aktif Konu\nBFU730F 2.45 GHz LNA özeti.",
+                        session_id=None,
+                    )
+
+            hub.adapters["codex"] = _FakeCompactAdapter()  # type: ignore[assignment]
+            res = await hub.compact_thread(
+                th.id, provider="codex", use_ai=True, model="gpt-6.3-astra"
+            )
+            self.assertTrue(res["compacted"])
+            self.assertEqual(seen_models, ["gpt-6.3-astra"])
+            self.assertIn("BFU730F 2.45 GHz LNA özeti", res["summary"])
+            self.assertIsNone(res["meta"]["fallback_reason"])
+            self.assertIn("ChatGPT • gpt-6.3-astra", res["meta"]["engine"])
+
+            # Now simulate AI error -> must NOT swallow silently; must record fallback_reason
+            db.add_message(th.id, "user", "Soru 2: S11 hedefi -12 dB")
+
+            class _FailingCompactAdapter:
+                def resolve_binary(self) -> str:
+                    return "fake-codex"
+
+                async def run_turn(self, **kwargs):
+                    raise RuntimeError("kota doldu")
+
+            hub.adapters["codex"] = _FailingCompactAdapter()  # type: ignore[assignment]
+            res_err = await hub.compact_thread(th.id, provider="codex", use_ai=True, model="gpt-6.3-astra")
+            self.assertTrue(res_err["compacted"])
+            self.assertIsNotNone(res_err["meta"]["fallback_reason"])
+            self.assertIn("kota doldu", res_err["meta"]["fallback_reason"])
+
+            # Also test AdapterRunResult with error set AND non-empty error/partial text (never accepted as valid summary!)
+            db.add_message(th.id, "user", "Soru 3: Bias noktası")
+
+            class _ErrorResultCompactAdapter:
+                def resolve_binary(self) -> str:
+                    return "fake-codex"
+
+                async def run_turn(self, **kwargs):
+                    return SimpleNamespace(
+                        provider="codex",
+                        text="CLI rate limit error partial text",
+                        error="429 Too Many Requests",
+                        exit_code=1,
+                        cancelled=False,
+                        session_id=None,
+                    )
+
+            hub.adapters["codex"] = _ErrorResultCompactAdapter()  # type: ignore[assignment]
+            res_adapter_err = await hub.compact_thread(th.id, provider="codex", use_ai=True, model="gpt-6.3-astra")
+            self.assertTrue(res_adapter_err["compacted"])
+            self.assertNotIn("CLI rate limit error partial text", res_adapter_err["summary"])
+            self.assertIn("429 Too Many Requests", res_adapter_err["meta"]["fallback_reason"] or "")
+
+    async def test_y10_concurrent_turn_blocked_while_compacting(self) -> None:
+        import asyncio
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from server.app import HUB_KEY
+
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            th = db.create_thread(title="Compact Lock", mode="chat", active_provider="codex")
+            db.add_message(th.id, "user", "Mesaj 1")
+            hub.compacting_threads.add(th.id)
+            try:
+                self.assertTrue(hub.is_thread_busy(th.id))
+                with self.assertRaises(web.HTTPConflict):
+                    await hub.execute_turn(thread_id=th.id, user_content="Yeni mesaj", provider="codex")
+                with self.assertRaises(web.HTTPConflict):
+                    await hub.compact_thread(th.id, provider="codex", use_ai=False)
+                async with TestClient(TestServer(app)) as client:
+                    r_un = await client.post(f"/api/threads/{th.id}/uncompact", headers={"X-Relay-Client": "1"})
+                    self.assertEqual(r_un.status, 409)
+            finally:
+                hub.compacting_threads.discard(th.id)
+
+            # Multi-send preparation race: active_runs must be reserved BEFORE first await
+            import server.core.multi_runner as _mr
+
+            loop = asyncio.get_running_loop()
+            reached_await = asyncio.Event()
+            orig_build = _mr.build_attachment_prompt_block
+
+            def _slow_build(*args, **kwargs):
+                loop.call_soon_threadsafe(reached_await.set)
+                import time as _t
+                _t.sleep(0.15)
+                return orig_build(*args, **kwargs)
+
+            _mr.build_attachment_prompt_block = _slow_build  # type: ignore[assignment]
+            try:
+                hub.adapters["codex"] = type("_Fast", (), {"resolve_binary": lambda s: "x", "get_model_catalog": lambda s: {"models": [{"id": "gpt-6.3-astra", "efforts": []}], "default_model": "gpt-6.3-astra"}, "run_turn": lambda s, **kw: asyncio.sleep(0, result=type("R", (), {"text": "ok", "error": None, "exit_code": 0, "cancelled": False, "session_id": None, "modified_files": [], "tool_events": [], "usage": None})())})()  # type: ignore[assignment]
+                hub.adapters["claude"] = type("_FastC", (), {"resolve_binary": lambda s: "x", "get_model_catalog": lambda s: {"models": [{"id": "claude-sonnet-5-6", "efforts": []}], "default_model": "claude-sonnet-5-6"}, "run_turn": lambda s, **kw: asyncio.sleep(0, result=type("R", (), {"text": "ok", "error": None, "exit_code": 0, "cancelled": False, "session_id": None, "modified_files": [], "tool_events": [], "usage": None})())})()  # type: ignore[assignment]
+                t_multi = asyncio.create_task(
+                    hub.execute_multi_turn(
+                        thread_id=th.id,
+                        user_content="Test",
+                        providers=["codex", "claude"],
+                    )
+                )
+                await asyncio.wait_for(reached_await.wait(), timeout=2.0)
+                self.assertTrue(hub.is_thread_busy(th.id))
+                with self.assertRaises(web.HTTPConflict):
+                    await hub.compact_thread(th.id, provider="codex", use_ai=False)
+                await t_multi
+                await asyncio.sleep(0.05)
+            finally:
+                _mr.build_attachment_prompt_block = orig_build  # type: ignore[assignment]
+
+    def test_k1_checkpoint_case_and_double_slash_path_never_deletes_existing(self) -> None:
+        from server.services.checkpoint_service import CheckpointService
+        from server.services.diff_service import WorkspaceDiffService
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "proj"
+            (root / "src").mkdir(parents=True)
+            app_p = root / "src" / "app.py"
+            app_p.write_text("v = 1\n", encoding="utf-8")
+
+            diff_svc = WorkspaceDiffService()
+            cp_svc = CheckpointService(Path(td) / "data")
+            before_snap = diff_svc.snapshot_single_turn(str(root))
+            app_p.write_text("v = 2\n", encoding="utf-8")
+            after_snap = diff_svc.snapshot_single_turn(str(root))
+
+            cp = cp_svc.save_turn_checkpoint(
+                thread_id="thread_case_test",
+                message_id="msg_case_test",
+                project_path=str(root),
+                before_snap=before_snap,
+                after_snap=after_snap,
+                modified_files=["Src//./App.py"],
+            )
+            self.assertIsNotNone(cp)
+            res = cp_svc.restore_checkpoint("thread_case_test", "msg_case_test", force=True)
+            self.assertTrue(res["restored"])
+            self.assertTrue(app_p.exists())
+            self.assertEqual(app_p.read_text(encoding="utf-8"), "v = 1\n")
+            self.assertEqual(res["deleted_files"], [])
+
+    def test_k1_checkpoint_never_deletes_preexisting_binary_large_or_ignored_and_preserves_dotfiles(self) -> None:
+        from server.services.checkpoint_service import CheckpointService
+        from server.services.diff_service import WorkspaceDiffService
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "proj"
+            root.mkdir()
+            (root / "build").mkdir()
+
+            # Pre-existing files: binary PDF, >384KB text, ignored build file, dotfile .env, non-UTF-8 file
+            pdf_p = root / "report.pdf"
+            pdf_p.write_bytes(b"%PDF-1.4\x00binary-original")
+            big_p = root / "big.txt"
+            big_p.write_bytes(b"X" * (420 * 1024))
+            bld_p = root / "build" / "bundle.js"
+            bld_p.write_text("console.log('orig');\n", encoding="utf-8")
+            env_p = root / ".env"
+            env_p.write_text("SECRET=v1\n", encoding="utf-8")
+            latin_p = root / "latin1.txt"
+            latin_orig = "Türkçe ISO-8859-9: \xfd\xfe\xf0\n".encode("latin-1")
+            latin_p.write_bytes(latin_orig)
+
+            diff_svc = WorkspaceDiffService()
+            cp_svc = CheckpointService(Path(td) / "data")
+            before_snap = diff_svc.snapshot_single_turn(str(root))
+
+            # Simulate AI modifying all of them + creating a brand new file
+            pdf_p.write_bytes(b"%PDF-1.4\x00binary-modified")
+            big_p.write_bytes(b"Y" * (420 * 1024))
+            bld_p.write_text("console.log('ai');\n", encoding="utf-8")
+            env_p.write_text("SECRET=v2_ai\n", encoding="utf-8")
+            latin_p.write_bytes(b"ai_overwrote")
+            created_p = root / "ai_created.py"
+            created_p.write_text("print('new')\n", encoding="utf-8")
+
+            after_snap = diff_svc.snapshot_single_turn(str(root))
+            cp = cp_svc.save_turn_checkpoint(
+                thread_id="thread_k1_test",
+                message_id="msg_k1_test",
+                project_path=str(root),
+                before_snap=before_snap,
+                after_snap=after_snap,
+                modified_files=[
+                    "report.pdf",
+                    "big.txt",
+                    "build/bundle.js",
+                    "./.env",
+                    "latin1.txt",
+                    "ai_created.py",
+                ],
+            )
+            self.assertIsNotNone(cp)
+
+            preview = cp_svc.preview_restore("thread_k1_test", "msg_k1_test")
+            assert preview is not None
+            actions = {item["rel_path"]: item["action"] for item in preview["files"]}
+            self.assertEqual(actions["report.pdf"], "skip_uncaptured")
+            self.assertEqual(actions["big.txt"], "skip_uncaptured")
+            self.assertEqual(actions["build/bundle.js"], "skip_uncaptured")
+            self.assertEqual(actions[".env"], "restore")
+            self.assertEqual(actions["latin1.txt"], "restore")
+            self.assertEqual(actions["ai_created.py"], "delete_created")
+
+            restored = cp_svc.restore_checkpoint("thread_k1_test", "msg_k1_test", force=True)
+            self.assertTrue(restored["restored"])
+            # Pre-existing uncaptured files MUST STILL EXIST (never deleted!)
+            self.assertTrue(pdf_p.exists())
+            self.assertTrue(big_p.exists())
+            self.assertTrue(bld_p.exists())
+            self.assertIn("report.pdf", restored["skipped_files"])
+            self.assertIn("big.txt", restored["skipped_files"])
+            self.assertIn("build/bundle.js", restored["skipped_files"])
+            # Dotfile and non-UTF-8 file restored with EXACT original bytes
+            self.assertEqual(env_p.read_text(encoding="utf-8"), "SECRET=v1\n")
+            self.assertEqual(latin_p.read_bytes(), latin_orig)
+            # Truly AI-created file deleted
+            self.assertFalse(created_p.exists())
+
+    async def test_k2_csp_header_and_no_new_function_in_client(self) -> None:
+        from aiohttp.test_utils import TestClient, TestServer
+        from server.app import HUB_KEY
+
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            async with TestClient(TestServer(app)) as client:
+                r = await client.get("/")
+                self.assertEqual(r.status, 200)
+                csp = r.headers.get("Content-Security-Policy", "")
+                self.assertIn("default-src 'self'", csp)
+                self.assertIn("object-src 'none'", csp)
+                self.assertIn("form-action 'self'", csp)
+                self.assertNotIn("unsafe-eval", csp)
+                self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+
+                # Preview sandbox route has its own opaque sandbox CSP
+                r_sb = await client.get("/api/preview/sandbox")
+                self.assertEqual(r_sb.status, 200)
+                self.assertIn("sandbox allow-scripts", r_sb.headers.get("Content-Security-Policy", ""))
+
+                # PIN login page (simulated remote proxy header) MUST have CSP with nonce and MUST NOT leak X-Relay-Script-Nonce
+                app[HUB_KEY].remote_auth.set_pin("123456")
+                app[HUB_KEY].remote_auth.set_enabled(True)
+                r_pin = await client.get("/", headers={"X-Forwarded-For": "8.8.8.8"})
+                self.assertEqual(r_pin.status, 200)
+                pin_csp = r_pin.headers.get("Content-Security-Policy", "")
+                self.assertIn("'nonce-", pin_csp)
+                self.assertNotIn("X-Relay-Script-Nonce", r_pin.headers)
+                self.assertEqual(r_pin.headers.get("X-Content-Type-Options"), "nosniff")
+
+        client_js = Path(__file__).resolve().parent.parent / "client" / "js"
+        for fname in ("dil_renderer.js", "markdown.js"):
+            src = (client_js / fname).read_text(encoding="utf-8")
+            self.assertNotIn("new Function(", src, f"{fname} must not call new Function(")
+
+
 if __name__ == "__main__":
     unittest.main()

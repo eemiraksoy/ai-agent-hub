@@ -577,8 +577,8 @@ class AutopilotRunnerMixin:
                         is_rework=bool(phase.get("is_rework")),
                     )
 
-                # Wait if another manual turn is somehow active
-                while plan["thread_id"] in self.active_runs and not ctrl.get("cancelled"):
+                # Wait if another manual turn or /compact is active
+                while self.is_thread_busy(plan["thread_id"]) and not ctrl.get("cancelled"):
                     await asyncio.sleep(0.5)
 
                 loop = asyncio.get_running_loop()

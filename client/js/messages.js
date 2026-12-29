@@ -551,6 +551,11 @@ export function renderSingleMessageHtml(msg, isStreaming, multiGroup = null) {
             </span>
           </div>
           ${focusTag}
+          ${
+            meta.fallback_reason
+              ? `<div class="compact-divider-focus" style="color:#fbbf24;">⚠️ AI sıkıştırma hatası: ${escapeHtml(meta.fallback_reason)}</div>`
+              : ""
+          }
           <details class="compact-divider-details">
             <summary>Sıkıştırılan bağlam özetini göster (sonraki mesajlarda AI'a sadece bu gider)</summary>
             <div class="compact-divider-body">${renderMarkdown(msg.content || "")}</div>

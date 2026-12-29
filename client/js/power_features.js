@@ -59,16 +59,29 @@ export function openArtifactPreview(code, lang = "html") {
   if (titleEl) titleEl.textContent = _currentArtifactTitle;
 
   // Strictly isolated sandbox: allow-scripts ONLY (allow-same-origin intentionally omitted!)
+  // Uses dedicated /api/preview/sandbox route with its own sandboxed CSP so inline scripts work
+  // inside the opaque-origin iframe without relaxing the main app's strict CSP.
   frame.setAttribute("sandbox", "allow-scripts");
   frame.classList.toggle("mobile-sim", _artifactMobileMode);
-  frame.srcdoc = _wrapArtifactDoc(_currentArtifactCode, lang);
+  const htmlDoc = _wrapArtifactDoc(_currentArtifactCode, lang);
+  frame.onload = () => {
+    try {
+      frame.contentWindow?.postMessage({ type: "relay_render_artifact", html: htmlDoc }, "*");
+    } catch {}
+  };
+  frame.removeAttribute("srcdoc");
+  frame.src = `/api/preview/sandbox?t=${Date.now()}`;
 }
 
 export function closeArtifactPreview() {
   const drawer = document.getElementById("artifactPreviewDrawer");
   const frame = document.getElementById("artifactPreviewFrame");
   if (drawer) drawer.classList.add("hidden");
-  if (frame) frame.srcdoc = "";
+  if (frame) {
+    frame.onload = null;
+    frame.removeAttribute("srcdoc");
+    frame.src = "about:blank";
+  }
 }
 
 // ------------------------------------------------------------------
@@ -108,8 +121,16 @@ export async function restoreMessageCheckpoint(msgId, { refreshDiff }) {
     const listText = files
       .slice(0, 12)
       .map((f) => {
-        const act = f.action === "delete_created" ? "[yeni dosyayı sil]" : "[önceki hale döndür]";
-        const warn = f.manually_modified ? " ⚠️ (sonradan elle değiştirilmiş!)" : "";
+        const act =
+          f.action === "delete_created"
+            ? "[yeni dosyayı sil]"
+            : f.action === "skip_uncaptured"
+            ? "[geri alınamaz, dokunulmayacak]"
+            : "[önceki hale döndür]";
+        const warn =
+          f.manually_modified && f.action !== "skip_uncaptured"
+            ? " ⚠️ (sonradan elle değiştirilmiş!)"
+            : "";
         return `• ${f.rel_path} ${act}${warn}`;
       })
       .join("\n");
@@ -129,9 +150,14 @@ export async function restoreMessageCheckpoint(msgId, { refreshDiff }) {
     });
     if (res.restored) {
       if (refreshDiff) await refreshDiff();
+      const skipped = Array.isArray(res.skipped_files) ? res.skipped_files : [];
+      const skippedNote = skipped.length
+        ? `\n\nℹ️ ${skipped.length} dosya (binary/büyük/yoksayılan) güvenlik gereği dokunulmadan korundu:\n• ${skipped.slice(0, 6).join("\n• ")}`
+        : "";
       alert(
         `✓ ${res.total || 0} dosya bu adım öncesindeki haline geri döndürüldü.` +
-          (res.deleted_files?.length ? ` (${res.deleted_files.length} yeni dosya kaldırıldı)` : "")
+          (res.deleted_files?.length ? ` (${res.deleted_files.length} yeni dosya kaldırıldı)` : "") +
+          skippedNote
       );
     }
   } catch (err) {

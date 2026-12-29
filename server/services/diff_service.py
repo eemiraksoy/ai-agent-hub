@@ -51,7 +51,23 @@ BINARY_EXTENSIONS = {
 
 MAX_FILE_BYTES = 384 * 1024  # 384 KB per file for fast snapshot
 MAX_TRACKED_FILES = 1200
+MAX_INVENTORY_PATHS = 25000  # Full pre-turn file existence inventory (prevents deleting uncaptured files!)
 MAX_CACHED_BASELINES = 5
+
+
+class TurnSnapshot(dict):
+    """
+    Backward-compatible dict[str, str] snapshot carrying:
+      - existing_paths: set of ALL relative file paths that existed on disk (including binary & >384KB)
+      - raw_bytes: exact raw bytes of captured files (preserves non-UTF-8 files on checkpoint restore)
+      - inventory_complete: True only if the directory walk did not hit MAX_INVENTORY_PATHS
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.existing_paths: set[str] = set()
+        self.raw_bytes: dict[str, bytes] = {}
+        self.inventory_complete: bool = True
 
 
 class WorkspaceDiffService:
@@ -196,20 +212,34 @@ class WorkspaceDiffService:
         except Exception:
             return None
 
-    def _read_workspace_snapshot(self, root: Path) -> dict[str, str]:
-        snapshot: dict[str, str] = {}
-        count = 0
-        for dirpath, dirnames, filenames in os.walk(root):
+    def _read_workspace_snapshot(self, root: Path) -> TurnSnapshot:
+        snapshot = TurnSnapshot()
+        captured_count = 0
+        inventory_count = 0
+        def _on_walk_err(_exc: OSError) -> None:
+            snapshot.inventory_complete = False
+
+        for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_err):
             dirnames[:] = [
                 d for d in dirnames if d not in IGNORED_DIRS and not d.startswith(".git")
             ]
             for fn in filenames:
-                if count >= MAX_TRACKED_FILES:
-                    return snapshot
+                full = Path(dirpath) / fn
+                try:
+                    rel = full.relative_to(root).as_posix()
+                except Exception:
+                    continue
+                if inventory_count < MAX_INVENTORY_PATHS:
+                    snapshot.existing_paths.add(rel)
+                    inventory_count += 1
+                else:
+                    snapshot.inventory_complete = False
+
+                if captured_count >= MAX_TRACKED_FILES:
+                    continue
                 ext = Path(fn).suffix.lower()
                 if ext in BINARY_EXTENSIONS:
                     continue
-                full = Path(dirpath) / fn
                 try:
                     st = full.stat()
                     if st.st_size > MAX_FILE_BYTES:
@@ -217,9 +247,9 @@ class WorkspaceDiffService:
                     raw = full.read_bytes()
                     if b"\x00" in raw[:2048]:
                         continue
-                    rel = full.relative_to(root).as_posix()
+                    snapshot.raw_bytes[rel] = raw
                     snapshot[rel] = raw.decode("utf-8", errors="replace")
-                    count += 1
+                    captured_count += 1
                 except Exception:
                     continue
         return snapshot

@@ -41,10 +41,10 @@ class TurnRunnerMixin:
         done_future: asyncio.Future[dict[str, Any]] | None = None,
         referenced_thread_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        if thread_id in self.active_runs:
+        if thread_id in self.active_runs or thread_id in self.compacting_threads:
             raise web.HTTPConflict(
                 text=json.dumps(
-                    {"error": "Bu sohbette zaten çalışan bir AI yanıtı var."},
+                    {"error": "Bu sohbette zaten çalışan bir AI yanıtı veya /compact işlemi var."},
                     ensure_ascii=False,
                 ),
                 content_type="application/json",

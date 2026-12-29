@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
+from server.services.diff_service import BINARY_EXTENSIONS, IGNORED_DIRS, MAX_FILE_BYTES
+
 MAX_CHECKPOINT_FILE_BYTES = 512 * 1024  # 512 KB per file
+MAX_HASH_FILE_BYTES = 64 * 1024 * 1024  # 64 MB streaming conflict hash cap
 MAX_CHECKPOINTS_PER_THREAD = 40
 
 
@@ -18,6 +24,49 @@ def _sha256_text(text: str | None) -> str | None:
         return None
     norm = text.replace("\r\n", "\n").replace("\r", "\n")
     return hashlib.sha256(norm.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _sha256_bytes(data: bytes | None) -> str | None:
+    if data is None:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str | None:
+    try:
+        st = path.stat()
+        if st.st_size > MAX_HASH_FILE_BYTES:
+            return None
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return None
+
+
+def _normalize_rel_path(raw_f: str, root_dir: Path) -> str | None:
+    p = Path(raw_f)
+    if p.is_absolute():
+        try:
+            rel = p.resolve().relative_to(root_dir).as_posix()
+        except ValueError:
+            return None
+    else:
+        # Preserve leading dots on dotfiles like .env and .gitignore!
+        rel = re.sub(r"^(?:\./)+", "", raw_f.replace("\\", "/"))
+    if not rel or rel == "." or ".." in rel.split("/"):
+        return None
+    return rel
+
+
+def _has_ignored_dir_component(rel: str) -> bool:
+    parts = rel.split("/")[:-1]
+    return any(part in IGNORED_DIRS or part.startswith(".git") for part in parts)
 
 
 def _safe_id(val: str) -> str | None:
@@ -64,50 +113,122 @@ class CheckpointService:
         if not root_dir.is_dir():
             return None
 
+        before_existing: set[str] | None = getattr(before_snap, "existing_paths", None)
+        before_raw_map: dict[str, bytes] = getattr(before_snap, "raw_bytes", None) or {}
+        before_inv_complete: bool = bool(getattr(before_snap, "inventory_complete", False))
+        after_raw_map: dict[str, bytes] = getattr(after_snap, "raw_bytes", None) or {}
+
+        is_win = sys.platform == "win32" or os.name == "nt"
+        _key = (lambda s: s.casefold()) if is_win else (lambda s: s)
+        before_snap_ci = {_key(k): (k, v) for k, v in before_snap.items()}
+        before_raw_ci = {_key(k): v for k, v in before_raw_map.items()}
+        before_existing_ci = {_key(k) for k in before_existing} if before_existing is not None else None
+        after_raw_ci = {_key(k): v for k, v in after_raw_map.items()}
+        after_snap_ci = {_key(k): v for k, v in after_snap.items()}
+
         records: list[dict[str, Any]] = []
         seen_rel: set[str] = set()
         for raw_f in modified_files:
-            p = Path(raw_f)
-            if p.is_absolute():
-                try:
-                    rel = p.resolve().relative_to(root_dir).as_posix()
-                except ValueError:
-                    continue
-            else:
-                rel = raw_f.replace("\\", "/").lstrip("./")
-            if not rel or ".." in rel.split("/") or rel in seen_rel:
+            rel_norm = _normalize_rel_path(raw_f, root_dir)
+            if not rel_norm:
                 continue
-            seen_rel.add(rel)
 
-            before_exists = rel in before_snap
-            before_content = before_snap.get(rel)
-            after_content = after_snap.get(rel)
-
-            # Fallback read from disk if file wasn't in snapshot
-            full_p = (root_dir / rel).resolve()
+            full_p = (root_dir / rel_norm).resolve()
             try:
-                full_p.relative_to(root_dir)
+                rel = full_p.relative_to(root_dir).as_posix()
             except ValueError:
                 continue
-            if after_content is None and full_p.is_file() and full_p.stat().st_size <= MAX_CHECKPOINT_FILE_BYTES:
-                try:
-                    after_content = full_p.read_text(encoding="utf-8", errors="replace")
-                except Exception:
-                    after_content = None
-
-            if before_content is not None and len(before_content.encode("utf-8", errors="ignore")) > MAX_CHECKPOINT_FILE_BYTES:
+            rel_k = _key(rel)
+            if not rel or rel_k in seen_rel:
                 continue
+            seen_rel.add(rel_k)
 
-            if before_content == after_content and before_exists == full_p.is_file():
-                continue
+            after_exists = full_p.is_file()
+            in_ignored_dir = _has_ignored_dir_component(rel)
 
+            # Determine exact pre-turn state:
+            #   "captured"            -> existed before turn & we have exact before content
+            #   "absent"              -> provably did NOT exist before turn (safe to delete on undo)
+            #   "uncaptured_existing" -> existed before turn (or cannot prove absent: binary, >384KB,
+            #                            ignored dir, or inventory cap hit) -> NEVER delete on undo!
+            before_raw = before_raw_ci.get(rel_k)
+            snap_hit = before_snap_ci.get(rel_k)
+            before_content = snap_hit[1] if snap_hit is not None else None
+
+            if snap_hit is not None or before_raw is not None:
+                before_state = "captured"
+                before_exists = True
+            elif in_ignored_dir:
+                before_state = "uncaptured_existing"
+                before_exists = True
+            elif before_existing_ci is not None:
+                if rel_k in before_existing_ci or not before_inv_complete:
+                    before_state = "uncaptured_existing"
+                    before_exists = True
+                else:
+                    before_state = "absent"
+                    before_exists = False
+            else:
+                # Legacy plain-dict caller (no TurnSnapshot inventory):
+                # Only treat as "absent" if it could have been captured by snapshot (non-binary & <= MAX_FILE_BYTES)
+                is_binary_ext = Path(rel).suffix.lower() in BINARY_EXTENSIONS
+                too_large = False
+                if after_exists:
+                    try:
+                        too_large = full_p.stat().st_size > MAX_FILE_BYTES
+                    except Exception:
+                        too_large = True
+                if is_binary_ext or too_large:
+                    before_state = "uncaptured_existing"
+                    before_exists = True
+                else:
+                    before_state = "absent"
+                    before_exists = False
+
+            if before_raw is not None and len(before_raw) > MAX_CHECKPOINT_FILE_BYTES:
+                before_state = "uncaptured_existing"
+                before_raw = None
+                before_content = None
+            elif (
+                before_raw is None
+                and before_content is not None
+                and len(before_content.encode("utf-8", errors="ignore")) > MAX_CHECKPOINT_FILE_BYTES
+            ):
+                before_state = "uncaptured_existing"
+                before_content = None
+
+            after_raw = after_raw_ci.get(rel_k)
+            after_sha_bytes = _sha256_bytes(after_raw) if after_raw is not None else (_sha256_file(full_p) if after_exists else None)
+
+            if before_state == "captured":
+                before_sha = (
+                    _sha256_bytes(before_raw)
+                    if before_raw is not None
+                    else _sha256_text(before_content)
+                )
+                after_cmp = (
+                    after_sha_bytes
+                    if before_raw is not None
+                    else _sha256_text(after_snap_ci.get(rel_k))
+                )
+                if before_sha is not None and before_sha == after_cmp and after_exists:
+                    continue
+
+            before_b64 = (
+                base64.b64encode(before_raw).decode("ascii")
+                if before_state == "captured" and before_raw is not None
+                else None
+            )
             records.append(
                 {
                     "rel_path": rel,
+                    "before_state": before_state,
                     "before_exists": before_exists,
-                    "before_content": before_content,
-                    "after_exists": full_p.is_file(),
-                    "after_sha256": _sha256_text(after_content),
+                    "before_content": before_content if (before_state == "captured" and before_b64 is None) else None,
+                    "before_bytes_b64": before_b64,
+                    "after_exists": after_exists,
+                    "after_sha256": after_sha_bytes,
+                    "hash_mode": "bytes",
                 }
             )
 
@@ -164,16 +285,27 @@ class CheckpointService:
             cur_exists = target.is_file()
             cur_sha = None
             if cur_exists:
-                try:
-                    cur_sha = _sha256_text(target.read_text(encoding="utf-8", errors="replace"))
-                except Exception:
-                    cur_sha = "unreadable"
+                if rec.get("hash_mode") == "bytes":
+                    cur_sha = _sha256_file(target) or "unreadable"
+                else:
+                    try:
+                        cur_sha = _sha256_text(target.read_text(encoding="utf-8", errors="replace"))
+                    except Exception:
+                        cur_sha = "unreadable"
             manually_modified = (cur_exists != bool(rec.get("after_exists"))) or (
                 cur_exists and rec.get("after_sha256") and cur_sha != rec.get("after_sha256")
             )
-            if manually_modified:
+            before_state = rec.get("before_state")
+            if before_state is None:
+                before_state = "captured" if rec.get("before_exists") else "absent"
+            if before_state == "uncaptured_existing":
+                action = "skip_uncaptured"
+            elif before_state == "captured":
+                action = "restore"
+            else:
+                action = "delete_created"
+            if manually_modified and action != "skip_uncaptured":
                 conflicts += 1
-            action = "restore" if rec.get("before_exists") else "delete_created"
             items.append(
                 {
                     "rel_path": rel,
@@ -215,6 +347,7 @@ class CheckpointService:
 
         restored_files: list[str] = []
         deleted_files: list[str] = []
+        skipped_files: list[str] = []
         for rec in cp.get("files") or []:
             rel = str(rec["rel_path"])
             target = (root_dir / rel).resolve()
@@ -222,9 +355,20 @@ class CheckpointService:
                 target.relative_to(root_dir)
             except ValueError:
                 continue
-            if rec.get("before_exists"):
+            before_state = rec.get("before_state")
+            if before_state is None:
+                before_state = "captured" if rec.get("before_exists") else "absent"
+
+            if before_state == "uncaptured_existing":
+                # NEVER delete or overwrite a pre-existing file whose before-bytes weren't captured!
+                skipped_files.append(rel)
+            elif before_state == "captured":
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(str(rec.get("before_content") or ""), encoding="utf-8", newline="")
+                if rec.get("before_bytes_b64") is not None:
+                    raw_bytes = base64.b64decode(rec["before_bytes_b64"].encode("ascii"))
+                    target.write_bytes(raw_bytes)
+                else:
+                    target.write_text(str(rec.get("before_content") or ""), encoding="utf-8", newline="")
                 restored_files.append(rel)
             else:
                 if target.is_file():
@@ -236,6 +380,7 @@ class CheckpointService:
             "needs_force": False,
             "restored_files": restored_files,
             "deleted_files": deleted_files,
+            "skipped_files": skipped_files,
             "total": len(restored_files) + len(deleted_files),
         }
 

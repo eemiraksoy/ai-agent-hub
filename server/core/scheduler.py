@@ -26,7 +26,7 @@ class SchedulerMixin:
                     elif task["scheduled_for"] > now_ms:
                         continue
                     tid = task["thread_id"]
-                    if tid in self.active_runs:
+                    if self.is_thread_busy(tid):
                         continue
                     updated = self.db.update_scheduled_task(
                         task["id"],
@@ -52,7 +52,7 @@ class SchedulerMixin:
             if str(task.get("trigger_type") or "time") != "on_pc_online":
                 continue
             tid = task["thread_id"]
-            if tid in self.active_runs:
+            if self.is_thread_busy(tid):
                 continue
             updated = self.db.update_scheduled_task(task["id"], status="running", executed_at=now_ms)
             if updated:

@@ -624,8 +624,9 @@ class CloudflareTunnelManager:
         return self.get_status()
 
 
-def render_pin_login_html(error_msg: str = "") -> str:
+def render_pin_login_html(error_msg: str = "", script_nonce: str = "") -> str:
     err_html = f'<div class="err">{error_msg}</div>' if error_msg else '<div class="err" id="errBox" style="display:none"></div>'
+    nonce_attr = f' nonce="{script_nonce}"' if script_nonce else ""
     return f"""<!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -674,7 +675,7 @@ def render_pin_login_html(error_msg: str = "") -> str:
     <input id="pinInput" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••" autofocus required />
     <button type="submit" id="btnSubmit">Giriş Yap</button>
   </form>
-  <script>
+  <script{nonce_attr}>
     const f = document.getElementById("loginForm");
     const inp = document.getElementById("pinInput");
     const btn = document.getElementById("btnSubmit");

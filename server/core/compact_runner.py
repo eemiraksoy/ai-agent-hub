@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+logger = logging.getLogger(__name__)
 
 from server.handoff import (
     build_local_structured_summary,
@@ -37,10 +40,10 @@ class CompactRunnerMixin:
         - Sonraki mesajda sıfırdan temiz oturum + sadece sıkıştırılmış özet ile devam edilmesini sağlar.
         - Sohbete görsel bir sistem kartı (role='system') ekler.
         """
-        if thread_id in self.active_runs:
+        if thread_id in self.active_runs or thread_id in self.compacting_threads:
             raise web.HTTPConflict(
                 text=json.dumps(
-                    {"error": "Bu sohbette aktif bir yanıt sürerken /compact çalıştırılamaz."},
+                    {"error": "Bu sohbette aktif bir yanıt veya /compact işlemi sürerken yeni /compact çalıştırılamaz."},
                     ensure_ascii=False,
                 ),
                 content_type="application/json",
@@ -52,6 +55,30 @@ class CompactRunnerMixin:
                 text=json.dumps({"error": "Sohbet bulunamadı."}, ensure_ascii=False),
                 content_type="application/json",
             )
+
+        self.compacting_threads.add(thread_id)
+        try:
+            return await self._run_compact_thread(
+                thread_id=thread_id,
+                thread=thread,
+                provider=provider,
+                use_ai=use_ai,
+                focus_note=focus_note,
+                model=model,
+            )
+        finally:
+            self.compacting_threads.discard(thread_id)
+
+    async def _run_compact_thread(
+        self,
+        *,
+        thread_id: str,
+        thread: Any,
+        provider: str | None = None,
+        use_ai: bool = True,
+        focus_note: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
 
         all_msgs = self.db.list_messages(thread_id)
         clean_msgs = [
@@ -97,6 +124,7 @@ class CompactRunnerMixin:
 
         final_summary = local_fallback
         engine_label = "Yerel Hızlı Sıkıştırma (0 Token)"
+        ai_fallback_error: str | None = None
 
         # Use explicitly requested provider (or current thread's active provider — never force Gemini!)
         chosen_provider = (
@@ -179,9 +207,23 @@ class CompactRunnerMixin:
                                 model=chosen_model,
                                 reasoning_effort="medium" if chosen_provider == "gemini" else None,
                             )
-                            if s1.text.strip():
+                            s1_err = getattr(s1, "error", None)
+                            s1_rc = getattr(s1, "exit_code", 0)
+                            s1_cancel = bool(getattr(s1, "cancelled", False))
+                            if not s1_err and not s1_cancel and (s1_rc in (0, None)) and s1.text.strip():
                                 older_digest = s1.text.strip()[:6500]
-                        except Exception:
+                            else:
+                                logger.warning(
+                                    "AI /compact stage-1 failed for thread=%s provider=%s: err=%s rc=%s cancelled=%s",
+                                    thread_id,
+                                    chosen_provider,
+                                    s1_err,
+                                    s1_rc,
+                                    s1_cancel,
+                                )
+                                older_digest = sampled_text[-5500:]
+                        except Exception as s1_exc:
+                            logger.warning("AI /compact stage-1 exception for thread=%s: %s", thread_id, s1_exc)
                             older_digest = sampled_text[-5500:]
 
                     if older_digest:
@@ -233,18 +275,35 @@ class CompactRunnerMixin:
                         mode="chat",
                         resume_session_id=None,
                         on_event=_noop,
-                        model=fast_model,
+                        model=chosen_model,
                         reasoning_effort="medium" if chosen_provider == "gemini" else None,
                     )
-                    if res.text.strip():
+                    res_err = getattr(res, "error", None)
+                    res_rc = getattr(res, "exit_code", 0)
+                    res_cancel = bool(getattr(res, "cancelled", False))
+                    if res_err or res_cancel or (res_rc not in (0, None)):
+                        err_detail = str(res_err or ("iptal edildi" if res_cancel else f"çıkış kodu {res_rc}"))
+                        logger.warning(
+                            "AI /compact stage-2 adapter error for thread=%s provider=%s: %s",
+                            thread_id,
+                            chosen_provider,
+                            err_detail,
+                        )
+                        ai_fallback_error = f"{chosen_provider} özetleme hatası: {err_detail}"
+                        engine_label = "Yerel Hızlı Sıkıştırma (AI hatası — yedek)"
+                    elif res.text.strip():
                         final_summary = res.text.strip()
                         prov_names = {"gemini": "Gemini", "claude": "Claude", "codex": "ChatGPT"}
                         p_lbl = prov_names.get(chosen_provider, chosen_provider)
                         m_suffix = f" • {chosen_model}" if chosen_model else ""
                         engine_label = f"{p_lbl}{m_suffix} (/compact)"
-                except Exception:
-                    # Fallback silently to local structured summary
-                    pass
+                    else:
+                        ai_fallback_error = "Seçilen AI boş özet döndürdü; yerel özet kullanıldı."
+                        engine_label = "Yerel Hızlı Sıkıştırma (AI boş yanıt — yedek)"
+                except Exception as exc:
+                    logger.warning("AI /compact failed for thread=%s provider=%s: %s", thread_id, chosen_provider, exc)
+                    ai_fallback_error = f"{chosen_provider} özetleme hatası: {exc}"
+                    engine_label = f"Yerel Hızlı Sıkıştırma (AI hatası — yedek)"
 
         after_tokens = estimate_tokens(final_summary)
         saved_pct = (
@@ -262,6 +321,7 @@ class CompactRunnerMixin:
             "after_tokens": after_tokens,
             "saved_pct": saved_pct,
             "focus_note": focus_note.strip() if focus_note and focus_note.strip() else None,
+            "fallback_reason": ai_fallback_error,
         }
         sys_msg = self.db.add_message(
             thread_id=thread_id,

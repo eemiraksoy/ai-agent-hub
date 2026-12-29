@@ -56,6 +56,7 @@ class OrchestratorHub(
         self.worktree_service = WorktreeService(self.db.db_path.parent)
         self.ws_clients: set[web.WebSocketResponse] = set()
         self.active_runs: dict[str, dict[str, Any]] = {}  # thread_id -> run metadata
+        self.compacting_threads: set[str] = set()  # thread_ids currently running /compact
         self.active_autopilots: dict[str, dict[str, Any]] = {}  # plan_id -> runner control
 
         self.adapters: dict[str, BaseCLIAdapter] = {
@@ -70,6 +71,9 @@ class OrchestratorHub(
             ),
         }
         self.pending_approvals: dict[str, asyncio.Future[str]] = {}
+
+    def is_thread_busy(self, thread_id: str) -> bool:
+        return thread_id in self.active_runs or thread_id in self.compacting_threads
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         if not self.ws_clients:

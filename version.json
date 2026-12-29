@@ -1,6 +1,6 @@
 {
-  "version": "1.8.8",
+  "version": "1.8.9",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Çoklu Gönder (Multi-Send) çubuğunda her AI (Gemini, Claude, ChatGPT) için ayrı model ve düşünme seviyesi (think) seçicileri eklendi"
+  "notes": "Paket 1 (Kritik Güvenilirlik): K1 Geri Al veri koruması (.env/binary/büyük dosya), K2 SVG DOMParser whitelist + sıfır new Function + CSP, K3 AI /compact fast_model düzeltmesi & Y10 compact kilidi"
 }
