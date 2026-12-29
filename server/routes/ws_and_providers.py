@@ -23,6 +23,7 @@ def register_ws_and_provider_routes(app: web.Application, hub: OrchestratorHub) 
             json.dumps(
                 {
                     "type": "connected",
+                    "is_local": RemoteAuthService.is_direct_local_request(request),
                     "active_thread_ids": list(hub.active_runs.keys()),
                     "pending_approvals": list(hub._pending_approval_payloads.values()),
                     "bridge": hub.bridge_service.get_status(include_token=False),

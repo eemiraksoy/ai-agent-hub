@@ -162,6 +162,9 @@ export function handleWsEvent(ev) {
     _wsHasConnectedOnce = true;
     _wsNeedsResync = false;
     _wsDisconnectedAtMs = 0;
+    if (typeof ev.is_local === "boolean") {
+      state.isLocalClient = ev.is_local;
+    }
     state.activeThreadIds = new Set(ev.active_thread_ids || []);
     if (ev.bridge) updatePcBridgeUi(ev.bridge);
     updateRunningUi();

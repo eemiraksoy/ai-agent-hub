@@ -2233,5 +2233,79 @@ class TestPaket4SecurityPdfMarkdownV192(unittest.TestCase):
             self.assertNotIn("eski ad.txt", paths)
 
 
+class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
+    """Regression tests for Paket 5 (secure mobile/tablet file preview & download)."""
+
+    async def test_mobile_thread_file_preview_enforces_boundary_and_allowlist(self) -> None:
+        from aiohttp.test_utils import TestClient, TestServer
+        from server.app import HUB_KEY
+
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "proj"
+            proj.mkdir()
+            outside = Path(td) / "secret.pdf"
+            outside.write_bytes(b"%PDF-1.4 outside")
+            ok_pdf = proj / "ders_notu.pdf"
+            ok_pdf.write_bytes(b"%PDF-1.4 inside")
+            ok_svg = proj / "plot.svg"
+            ok_svg.write_text("<svg></svg>", encoding="utf-8")
+            deep_git = proj / ".git" / "a" / "b" / "c.txt"
+            deep_git.parent.mkdir(parents=True)
+            deep_git.write_text("git internal", encoding="utf-8")
+            bad_env = proj / ".env"
+            bad_env.write_text("SECRET=123", encoding="utf-8")
+            bad_bat = proj / "run.bat"
+            bad_bat.write_text("echo hi", encoding="utf-8")
+
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            app[HUB_KEY].remote_auth.set_pin("654321")
+            app[HUB_KEY].remote_auth.set_enabled(True)
+            th = db.create_thread(title="Mobil PDF", mode="agent", project_path=str(proj), active_provider="codex")
+
+            async with TestClient(TestServer(app)) as client:
+                rem_hdr = {"X-Forwarded-For": "8.8.8.8"}
+
+                # 0) Remote unauthenticated request -> 401; after PIN login -> 200!
+                r_unauth = await client.get(f"/api/threads/{th.id}/file", params={"path": "ders_notu.pdf"}, headers=rem_hdr)
+                self.assertEqual(r_unauth.status, 401)
+                r_login = await client.post("/api/remote/login", json={"pin": "654321"}, headers={**rem_hdr, "X-Relay-Client": "1"})
+                self.assertEqual(r_login.status, 200)
+
+                # 1) Authorized PDF via remote auth -> 200 inline, application/pdf, NO sandbox CSP (Chrome PDF viewer!)
+                r_ok = await client.get(f"/api/threads/{th.id}/file", params={"path": "ders_notu.pdf"}, headers=rem_hdr)
+                self.assertEqual(r_ok.status, 200)
+                self.assertEqual(r_ok.headers.get("Content-Type"), "application/pdf")
+                self.assertIn("inline", r_ok.headers.get("Content-Disposition", ""))
+                self.assertNotIn("sandbox", r_ok.headers.get("Content-Security-Policy", ""))
+                self.assertEqual(await r_ok.read(), b"%PDF-1.4 inside")
+
+                # 1b) SVG served as attachment + sandbox CSP (never inline same-origin script!)
+                r_svg = await client.get(f"/api/threads/{th.id}/file", params={"path": "plot.svg"}, headers=rem_hdr)
+                self.assertEqual(r_svg.status, 200)
+                self.assertIn("attachment", r_svg.headers.get("Content-Disposition", ""))
+                self.assertIn("sandbox", r_svg.headers.get("Content-Security-Policy", ""))
+
+                # 2) Deep hidden dir .git/a/b/c.txt -> 403
+                r_git = await client.get(f"/api/threads/{th.id}/file", params={"path": ".git/a/b/c.txt"}, headers=rem_hdr)
+                self.assertEqual(r_git.status, 403)
+
+                # 3) Traversal outside project_path -> 403
+                r_out = await client.get(f"/api/threads/{th.id}/file", params={"path": "../secret.pdf"}, headers=rem_hdr)
+                self.assertEqual(r_out.status, 403)
+
+                # 4) Hidden dotfile .env -> 403
+                r_env = await client.get(f"/api/threads/{th.id}/file", params={"path": ".env"}, headers=rem_hdr)
+                self.assertEqual(r_env.status, 403)
+
+                # 5) Executable .bat -> 403
+                r_bat = await client.get(f"/api/threads/{th.id}/file", params={"path": "run.bat"}, headers=rem_hdr)
+                self.assertEqual(r_bat.status, 403)
+
+                # 6) UNC path -> 403
+                r_unc = await client.get(f"/api/threads/{th.id}/file", params={"path": r"/\evil\share\a.pdf"}, headers=rem_hdr)
+                self.assertEqual(r_unc.status, 403)
+
+
 if __name__ == "__main__":
     unittest.main()

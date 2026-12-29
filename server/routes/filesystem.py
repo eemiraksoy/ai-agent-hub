@@ -335,9 +335,125 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
             status=201,
         )
 
+    async def api_thread_file_preview(request: web.Request) -> web.StreamResponse:
+        """
+        Mobil/tablet (uzaktan PIN oturumlu) veya yerel istemciden, YALNIZCA ilgili sohbetin
+        yetkili proje/çalışma klasöründeki güvenli belge/PDF/görsellerin önizleme veya indirilmesini sağlar.
+        """
+        import html as _html
+        import mimetypes as _mt
+        import re as _re
+
+        tid = request.match_info["id"]
+        thread = hub.db.get_thread(tid)
+        if not thread:
+            return web.json_response({"error": "Sohbet bulunamadı."}, status=404)
+
+        raw_path = _html.unescape(str(request.query.get("path") or "").strip())
+        if not raw_path:
+            return web.json_response({"error": "Dosya yolu gerekli."}, status=400)
+        if (raw_path.startswith("<") and raw_path.endswith(">")) or (
+            raw_path.startswith('"') and raw_path.endswith('"')
+        ):
+            raw_path = raw_path[1:-1].strip()
+        if raw_path.lower().startswith("file:///"):
+            raw_path = unquote(raw_path[8:])
+        elif raw_path.lower().startswith("file://"):
+            raw_path = unquote(raw_path[7:])
+        else:
+            raw_path = unquote(raw_path)
+        raw_path = _re.sub(r"^/+([A-Za-z]:)", r"\1", raw_path)
+        if "#" in raw_path:
+            raw_path = raw_path.split("#", 1)[0]
+
+        if raw_path.replace("/", "\\").startswith("\\\\"):
+            return web.json_response({"error": "Ağ yolları engellendi."}, status=403)
+
+        authorized_bases: list[Path] = []
+        if thread.project_path:
+            authorized_bases.append(Path(thread.project_path).resolve())
+        authorized_bases.append(Path(hub.resolve_execution_cwd(thread.mode, thread.project_path)).resolve())
+        authorized_bases.append(Path(hub.resolve_execution_cwd("chat", None)).resolve())
+
+        req_p = Path(raw_path)
+        matched: Path | None = None
+        matched_base: Path | None = None
+        if req_p.is_absolute():
+            try:
+                cand = req_p.resolve()
+                if cand.is_file():
+                    matching_bases = [b for b in authorized_bases if cand.is_relative_to(b)]
+                    if matching_bases:
+                        # Choose the deepest (most specific) matching base
+                        matched_base = max(matching_bases, key=lambda b: len(b.parts))
+                        matched = cand
+            except Exception:
+                matched = None
+        else:
+            for base in authorized_bases:
+                try:
+                    cand = (base / req_p).resolve()
+                    if cand.is_file() and cand.is_relative_to(base):
+                        matched = cand
+                        matched_base = base
+                        break
+                except Exception:
+                    continue
+
+        if matched is None or matched_base is None:
+            return web.json_response(
+                {"error": "Dosya bu sohbetin yetkili klasöründe bulunamadı veya erişim izni yok."},
+                status=403,
+            )
+
+        # Block hidden dotfiles/dirs at ANY depth inside the authorized base (e.g. .git/a/b/c.txt),
+        # while still allowing legitimate files if the project's own root dir starts with '.'!
+        rel_parts = matched.relative_to(matched_base).parts
+        if any(part.startswith(".") for part in rel_parts):
+            return web.json_response({"error": "Gizli sistem dosyaları paylaşılamaz."}, status=403)
+
+        _SAFE_INLINE_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
+        _SAFE_ATTACH_EXTS = {
+            ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp",
+            ".rtf", ".csv", ".txt", ".md", ".tex", ".bib", ".zip", ".rar", ".7z", ".tar", ".gz",
+            ".bmp", ".tif", ".tiff", ".mp3", ".wav", ".mp4",
+            ".svg", ".gds", ".oas", ".s1p", ".s2p", ".s3p", ".s4p",
+        }
+        ext = matched.suffix.lower()
+        if ext not in _SAFE_INLINE_EXTS and ext not in _SAFE_ATTACH_EXTS:
+            return web.json_response(
+                {"error": f"Bu dosya türü ({ext or 'uzantısız'}) mobil önizleme için izinli değil."},
+                status=403,
+            )
+
+        try:
+            if matched.stat().st_size > 50 * 1024 * 1024:
+                return web.json_response({"error": "Dosya boyutu 50 MB sınırını aşıyor."}, status=413)
+        except Exception:
+            return web.json_response({"error": "Dosya okunamadı."}, status=404)
+
+        from urllib.parse import quote as _quote
+
+        ctype, _ = _mt.guess_type(str(matched))
+        disp = "inline" if ext in _SAFE_INLINE_EXTS else "attachment"
+        safe_fn = _re.sub(r'[^A-Za-z0-9_.\- ]', "_", matched.name)
+        utf8_fn = _quote(matched.name)
+        resp = web.FileResponse(path=matched)
+        if ext == ".pdf":
+            resp.headers["Content-Type"] = "application/pdf"
+        elif ctype:
+            resp.headers["Content-Type"] = ctype
+        resp.headers["Content-Disposition"] = f"{disp}; filename=\"{safe_fn}\"; filename*=UTF-8''{utf8_fn}"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        # Do NOT attach sandbox CSP on PDFs (blocks Chrome's built-in PDF viewer!)
+        if ext != ".pdf":
+            resp.headers["Content-Security-Policy"] = "default-src 'none'; sandbox;"
+        return resp
+
     app.router.add_get("/api/fs/list", api_fs_list)
     app.router.add_post("/api/fs/mkdir", api_fs_mkdir)
     app.router.add_post("/api/fs/open", api_fs_open)
+    app.router.add_get("/api/threads/{id}/file", api_thread_file_preview)
     app.router.add_get("/api/voice/status", api_voice_status)
     app.router.add_post("/api/voice/transcribe", api_voice_transcribe)
     app.router.add_get("/api/external-sessions", api_external_list)

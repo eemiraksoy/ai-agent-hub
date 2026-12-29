@@ -1,6 +1,6 @@
 {
-  "version": "1.9.2",
+  "version": "1.9.3",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Paket 4 (Güvenlik, Tam PDF, Markdown & UX Cilası): Y12 min 6 hane PIN, zip-bomb ön boyut kontrolü, git status -z Türkçe/boşluklu yollar, PDF çıktısında tüm mesajlar, Markdown iç içe listeler & start=N, WS kopma uyarısı & 401 giriş yönlendirme, onay 410 uyarısı"
+  "notes": "Paket 5 (Mobil Güvenli Dosya Önizleme & Final Onay): Telefon/tabletten yalnızca ilgili sohbetin yetkili klasöründeki PDF, görsel ve belgeler için güvenli önizleme/indirme (/api/threads/{id}/file)"
 }

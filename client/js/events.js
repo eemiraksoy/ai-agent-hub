@@ -584,14 +584,31 @@ export function bindEvents() {
       }
       return;
     }
+    const _openRemoteFileSync = (targetPath) => {
+      if (!state.activeThread?.id || !targetPath) return false;
+      const isLocal =
+        typeof state.isLocalClient === "boolean"
+          ? state.isLocalClient
+          : ["localhost", "127.0.0.1", "::1", "[::1]"].includes((location.hostname || "").toLowerCase());
+      if (isLocal) return false;
+      // Open synchronously inside click gesture so iOS/Safari never blocks the popup!
+      window.open(
+        `/api/threads/${encodeURIComponent(state.activeThread.id)}/file?path=${encodeURIComponent(targetPath)}`,
+        "_blank",
+        "noopener"
+      );
+      return true;
+    };
     const revealLink = e.target.closest("[data-revealpath]");
     if (revealLink) {
       e.preventDefault();
+      const targetPath = revealLink.getAttribute("data-revealpath");
+      if (_openRemoteFileSync(targetPath)) return;
       try {
         await apiFetch("/api/fs/open", {
           method: "POST",
           body: {
-            path: revealLink.getAttribute("data-revealpath"),
+            path: targetPath,
             action: "reveal",
             thread_id: state.activeThread?.id || null,
             project_path: state.activeThread?.project_path || null,
@@ -605,11 +622,13 @@ export function bindEvents() {
     const openLink = e.target.closest("[data-openpath]");
     if (openLink) {
       e.preventDefault();
+      const targetPath = openLink.getAttribute("data-openpath");
+      if (_openRemoteFileSync(targetPath)) return;
       try {
         await apiFetch("/api/fs/open", {
           method: "POST",
           body: {
-            path: openLink.getAttribute("data-openpath"),
+            path: targetPath,
             action: "open",
             thread_id: state.activeThread?.id || null,
             project_path: state.activeThread?.project_path || null,
