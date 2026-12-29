@@ -156,7 +156,7 @@ export async function loadThreads(query = "") {
   state.projects = data.projects || [];
   state.activeThreadIds = new Set(data.active_thread_ids || []);
   state.interruptedAutopilotPlans = data.interrupted_autopilot_plans || [];
-  if (!search) {
+  if (!query) {
     pruneUnreadThreads(new Set(state.threads.map((t) => t.id)));
   }
   renderSidebarList();
