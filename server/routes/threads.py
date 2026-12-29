@@ -505,12 +505,14 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         body = await request.json() if request.can_read_body else {}
         use_ai = bool(body.get("use_ai", True))
         provider = body.get("provider")
+        model = body.get("model")
         focus_note = body.get("focus_note")
         res = await hub.compact_thread(
             thread_id=tid,
             provider=provider,
             use_ai=use_ai,
             focus_note=focus_note,
+            model=model,
         )
         status = 200 if res.get("compacted") else 400
         return web.json_response(res, status=status)

@@ -845,6 +845,42 @@
     </div>
   </div>
 
+  <!-- COMPACT PROVIDER & MODEL MODAL -->
+  <div id="compactModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="modal-header">
+        <h3>🗜️ Bağlamı Sıkıştır (/compact)</h3>
+        <button id="btnCloseCompactModal" type="button" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="muted-note" style="margin:0;">
+          Sohbeti hangi yapay zekanın özetleyip sıkıştıracağını seçin. Seçtiğiniz AI özeti oluşturur ve sonraki mesajda temiz oturumla devam edilir.
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label style="font-size:12px;font-weight:600;color:var(--text-secondary);">Sıkıştırmayı yapacak AI</label>
+          <div id="compactProviderGroup" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;">
+            <button type="button" class="btn btn-sm compact-prov-btn" data-compact-prov="codex">◉ ChatGPT</button>
+            <button type="button" class="btn btn-sm compact-prov-btn" data-compact-prov="claude">◈ Claude</button>
+            <button type="button" class="btn btn-sm compact-prov-btn" data-compact-prov="gemini">✦ Gemini</button>
+            <button type="button" class="btn btn-sm compact-prov-btn" data-compact-prov="local">⚡ Yerel (0 Token)</button>
+          </div>
+        </div>
+        <div id="compactModelRow" style="display:flex;flex-direction:column;gap:6px;">
+          <label for="compactModelSelect" style="font-size:12px;font-weight:600;color:var(--text-secondary);">Model</label>
+          <select id="compactModelSelect" class="model-select" style="width:100%;max-width:100%;padding:7px 10px;"></select>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label for="compactFocusInput" style="font-size:12px;font-weight:600;color:var(--text-secondary);">Özel odak notu (isteğe bağlı)</label>
+          <input id="compactFocusInput" type="text" class="text-input" placeholder="Örn: 10. hafta formüllerini ve kararlılık örneklerini koru" />
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button id="btnCancelCompactModal" type="button" class="btn btn-sm">İptal</button>
+          <button id="btnConfirmCompact" type="button" class="btn btn-sm btn-primary">🗜️ Sıkıştır</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- AUTOPILOT FULL-SIZE PLAN REVIEW & EDIT MODAL -->
   <div id="autopilotPlanModal" class="modal-backdrop hidden">
     <div id="autopilotPlanModalBox" class="modal-card autopilot-modal-box"></div>
@@ -861,6 +897,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261229b"></script>
+  <script type="module" src="/app.js?v=20261229c"></script>
 </body>
 </html>

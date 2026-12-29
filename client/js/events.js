@@ -14,12 +14,16 @@ import {
 } from "./chat_tools.js";
 import {
   applyPluginToPendingAttachments,
+  closeCompactModal,
   ensureActiveThread,
+  getCompactModalSelection,
+  openCompactModal,
   openMarkdownPreview,
   renderPendingAttachments,
   renderPluginToolbar,
   runCompact,
   sendMessage,
+  setCompactModalProvider,
   startNewChatFlow,
   startNewProjectFlow,
   uploadSelectedFiles,
@@ -1045,7 +1049,7 @@ export function bindEvents() {
 
   // Quick Compact Suggestion & Voice & Slash Menu
   const quickCompactBtn = document.getElementById("btnQuickCompact");
-  if (quickCompactBtn) quickCompactBtn.onclick = () => runCompact("", true);
+  if (quickCompactBtn) quickCompactBtn.onclick = () => openCompactModal("");
 
   const voiceBtn = document.getElementById("btnVoiceInput");
   if (voiceBtn) voiceBtn.onclick = toggleVoiceInput;
@@ -1236,7 +1240,7 @@ export function bindEvents() {
       const a = act.getAttribute("data-pal-action");
       if (a === "cmd:new_chat") startNewChatFlow();
       else if (a === "cmd:new_proj") startNewProjectFlow();
-      else if (a === "cmd:compact") runCompact("", true);
+      else if (a === "cmd:compact") openCompactModal("");
       else if (a === "cmd:export") document.getElementById("exportModal").classList.remove("hidden");
       else if (a === "cmd:settings") openHealthModal();
     }
@@ -1256,7 +1260,7 @@ export function bindEvents() {
       startNewChatFlow();
     } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      runCompact("", true);
+      openCompactModal("");
     } else if (e.altKey && ["1", "2", "3"].includes(e.key)) {
       e.preventDefault();
       const map = { "1": "gemini", "2": "claude", "3": "codex" };
@@ -1267,7 +1271,7 @@ export function bindEvents() {
         closeChatSearch();
       }
       document.querySelectorAll(".mini-ai-popover").forEach((p) => p.classList.add("hidden"));
-      ["cmdPaletteModal", "exportModal", "moveProjectModal", "projectModal", "mdPreviewModal", "autopilotPlanModal", "memoryModal"].forEach((id) => {
+      ["cmdPaletteModal", "exportModal", "moveProjectModal", "projectModal", "mdPreviewModal", "autopilotPlanModal", "memoryModal", "compactModal"].forEach((id) => {
         const m = document.getElementById(id);
         if (m) m.classList.add("hidden");
       });
@@ -1434,10 +1438,25 @@ export function bindEvents() {
     };
   }
 
-  // Compact Button
+  // Compact Button & Provider/Model Selection Modal
   const compactBtn = document.getElementById("btnCompactThread");
   if (compactBtn) {
-    compactBtn.onclick = () => runCompact("", true);
+    compactBtn.onclick = () => openCompactModal("");
+  }
+  const btnCloseCompact = document.getElementById("btnCloseCompactModal");
+  const btnCancelCompact = document.getElementById("btnCancelCompactModal");
+  const btnConfirmCompact = document.getElementById("btnConfirmCompact");
+  if (btnCloseCompact) btnCloseCompact.onclick = () => closeCompactModal();
+  if (btnCancelCompact) btnCancelCompact.onclick = () => closeCompactModal();
+  document.querySelectorAll("#compactProviderGroup .compact-prov-btn").forEach((b) => {
+    b.onclick = () => setCompactModalProvider(b.dataset.compactProv);
+  });
+  if (btnConfirmCompact) {
+    btnConfirmCompact.onclick = async () => {
+      const sel = getCompactModalSelection();
+      closeCompactModal();
+      await runCompact(sel.focusNote, sel.useAi, sel.provider, sel.model);
+    };
   }
 
   // Summary Modal

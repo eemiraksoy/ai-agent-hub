@@ -231,23 +231,96 @@ export async function openMarkdownPreview(uploadId) {
   }
 }
 
-export async function runCompact(focusNote = "", useAi = true) {
+let _compactModalProvider = "codex";
+
+export function populateCompactModalModels(prov) {
+  const row = document.getElementById("compactModelRow");
+  const sel = document.getElementById("compactModelSelect");
+  if (!row || !sel) return;
+  if (prov === "local") {
+    row.classList.add("hidden");
+    sel.innerHTML = "";
+    return;
+  }
+  row.classList.remove("hidden");
+  const cat = state.catalogs?.[prov] || { models: [], default_model: "" };
+  const models = cat.models || [];
+  const preferred =
+    prov === state.selectedProvider && state.selectedModel
+      ? state.selectedModel
+      : prov === "gemini"
+      ? (models.find((m) => String(m.id).includes("hydrogen"))?.id || cat.default_model)
+      : cat.default_model || models[0]?.id || "";
+  sel.innerHTML = models
+    .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`)
+    .join("");
+  if (preferred && models.some((m) => m.id === preferred)) {
+    sel.value = preferred;
+  }
+}
+
+export function setCompactModalProvider(prov) {
+  _compactModalProvider = prov || state.selectedProvider || "codex";
+  document.querySelectorAll("#compactProviderGroup .compact-prov-btn").forEach((b) => {
+    const active = b.dataset.compactProv === _compactModalProvider;
+    b.classList.toggle("btn-primary", active);
+  });
+  populateCompactModalModels(_compactModalProvider);
+}
+
+export function openCompactModal(prefillFocus = "") {
   if (!state.activeThread || !state.messages.length) {
     alert("Sıkıştırılacak bir sohbet mesajı bulunmuyor.");
     return;
   }
+  const modal = document.getElementById("compactModal");
+  const focusInp = document.getElementById("compactFocusInput");
+  if (!modal) {
+    runCompact(prefillFocus, true);
+    return;
+  }
+  const defaultProv = state.selectedProvider || state.activeThread?.active_provider || "codex";
+  setCompactModalProvider(defaultProv);
+  if (focusInp) focusInp.value = prefillFocus || "";
+  modal.classList.remove("hidden");
+  if (focusInp) focusInp.focus();
+}
+
+export function closeCompactModal() {
+  const modal = document.getElementById("compactModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+export async function runCompact(
+  focusNote = "",
+  useAi = true,
+  providerOverride = null,
+  modelOverride = null
+) {
+  if (!state.activeThread || !state.messages.length) {
+    alert("Sıkıştırılacak bir sohbet mesajı bulunmuyor.");
+    return;
+  }
+  const chosenProv = providerOverride || state.selectedProvider || "gemini";
   const btn = document.getElementById("btnCompactThread");
+  const qBtn = document.getElementById("btnQuickCompact");
   const prevText = btn ? btn.textContent : "";
+  const prevQText = qBtn ? qBtn.textContent : "";
   if (btn) {
     btn.disabled = true;
     btn.textContent = "🗜️ Sıkıştırılıyor...";
+  }
+  if (qBtn) {
+    qBtn.disabled = true;
+    qBtn.textContent = "🗜️ Sıkıştırılıyor...";
   }
   try {
     const data = await apiFetch(`/api/threads/${state.activeThread.id}/compact`, {
       method: "POST",
       body: {
         use_ai: useAi,
-        provider: state.selectedProvider || "gemini",
+        provider: chosenProv,
+        model: modelOverride || null,
         focus_note: focusNote || null,
       },
     });
@@ -268,7 +341,22 @@ export async function runCompact(focusNote = "", useAi = true) {
       btn.disabled = false;
       btn.textContent = prevText || "🗜️ /compact";
     }
+    if (qBtn) {
+      qBtn.disabled = false;
+      qBtn.textContent = prevQText || "🗜️ /compact";
+    }
   }
+}
+
+export function getCompactModalSelection() {
+  const sel = document.getElementById("compactModelSelect");
+  const focusInp = document.getElementById("compactFocusInput");
+  return {
+    provider: _compactModalProvider,
+    useAi: _compactModalProvider !== "local",
+    model: _compactModalProvider === "local" ? null : (sel?.value || null),
+    focusNote: (focusInp?.value || "").trim(),
+  };
 }
 
 export async function sendMessage(overrideText = null, overrideProvider = null, opts = null) {
@@ -293,15 +381,27 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
       : []
     : (state.referencedThreads || []).map((t) => t.id);
 
-  // Slash command: /compact [optional focus note] or /compact local
+  // Slash command: /compact [gpt|claude|gemini|local] [optional focus note]
   if (/^\/compact(\s|$)/i.test(text) && !readyAtts.length) {
     const arg = text.replace(/^\/compact\s*/i, "").trim();
-    const isLocal = /^local$/i.test(arg);
     if (!hasOverride) {
       input.value = "";
       input.style.height = "auto";
     }
-    await runCompact(isLocal ? "" : arg, !isLocal);
+    if (!arg) {
+      openCompactModal("");
+      return;
+    }
+    const parts = arg.split(/\s+/);
+    const first = parts[0].toLowerCase();
+    const provAliases = { gpt: "codex", chatgpt: "codex", codex: "codex", claude: "claude", gemini: "gemini" };
+    if (first === "local" || first === "yerel") {
+      await runCompact(parts.slice(1).join(" "), false);
+    } else if (provAliases[first]) {
+      await runCompact(parts.slice(1).join(" "), true, provAliases[first], null);
+    } else {
+      await runCompact(arg, true, state.selectedProvider || "gemini", state.selectedModel || null);
+    }
     return;
   }
 

@@ -28,6 +28,7 @@ class CompactRunnerMixin:
         provider: str | None = None,
         use_ai: bool = True,
         focus_note: str | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
         """
         Gemini / Antigravity benzeri /compact işlemi:
@@ -97,15 +98,26 @@ class CompactRunnerMixin:
         final_summary = local_fallback
         engine_label = "Yerel Hızlı Sıkıştırma (0 Token)"
 
-        # Prefer Gemini (or requested provider) for high-quality /compact summary
-        chosen_provider = provider if provider in VALID_PROVIDERS else "gemini"
+        # Use explicitly requested provider (or current thread's active provider — never force Gemini!)
+        chosen_provider = (
+            provider
+            if provider in VALID_PROVIDERS
+            else (thread.active_provider if thread.active_provider in VALID_PROVIDERS else "gemini")
+        )
         if use_ai:
             adapter = self.adapters.get(chosen_provider)
             if not adapter or not adapter.resolve_binary():
                 chosen_provider = thread.active_provider
                 adapter = self.adapters.get(chosen_provider)
             if adapter and adapter.resolve_binary():
-                fast_model = "gemini-4-hydrogen" if chosen_provider == "gemini" else None
+                if model and str(model).strip():
+                    chosen_model = str(model).strip()
+                elif chosen_provider == "gemini":
+                    chosen_model = "gemini-4-hydrogen"
+                elif chosen_provider == thread.active_provider and thread.active_model:
+                    chosen_model = thread.active_model
+                else:
+                    chosen_model = None
 
                 async def _noop(_ev: dict[str, Any]) -> None:
                     return None
@@ -164,7 +176,7 @@ class CompactRunnerMixin:
                                 mode="chat",
                                 resume_session_id=None,
                                 on_event=_noop,
-                                model=fast_model,
+                                model=chosen_model,
                                 reasoning_effort="medium" if chosen_provider == "gemini" else None,
                             )
                             if s1.text.strip():
@@ -227,7 +239,9 @@ class CompactRunnerMixin:
                     if res.text.strip():
                         final_summary = res.text.strip()
                         prov_names = {"gemini": "Gemini", "claude": "Claude", "codex": "ChatGPT"}
-                        engine_label = f"{prov_names.get(chosen_provider, chosen_provider)} (/compact)"
+                        p_lbl = prov_names.get(chosen_provider, chosen_provider)
+                        m_suffix = f" • {chosen_model}" if chosen_model else ""
+                        engine_label = f"{p_lbl}{m_suffix} (/compact)"
                 except Exception:
                     # Fallback silently to local structured summary
                     pass

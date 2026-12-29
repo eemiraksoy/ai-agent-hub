@@ -1,6 +1,6 @@
 {
-  "version": "1.8.6",
+  "version": "1.8.7",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "GPT-6.3-Astra denetim düzeltmeleri: Dosya açma dizin sınırı koruması, ask_ai.py izole geçici klasör + read-only resume + approval_policy=never + parse_intermixed_args, handoff dev mesaj bütçe koruması, bildirim race-condition & prefix düzeltmesi, WS reconnect zaman damgası doğrulaması, Türkçe I/İ arama tutarlılığı ve atomik/TTL'li Claude kota snapshot'ı"
+  "notes": "Seçilebilir /compact Motoru: Bağlam sıkıştırmasını ChatGPT (Codex), Claude, Gemini veya Yerel (0 Token) arasından model seçerek yapabilme + dinamik yakınlaşan (zoom) dikey sohbet minimap'i"
 }
