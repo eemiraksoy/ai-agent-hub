@@ -114,6 +114,7 @@ class QuotaService:
         if not exe:
             return {}
 
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 exe,
@@ -130,6 +131,19 @@ class QuotaService:
             data = json.loads(raw)
         except Exception:
             return {}
+        finally:
+            if proc is not None and proc.returncode is None:
+                try:
+                    from server.providers.base import kill_process_tree
+
+                    if proc.pid:
+                        kill_process_tree(proc.pid)
+                except Exception:
+                    pass
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
 
         groups = (
             (data.get("command") or {}).get("data") or {}
@@ -384,6 +398,13 @@ class QuotaService:
             return None
         finally:
             if proc is not None and proc.returncode is None:
+                try:
+                    from server.providers.base import kill_process_tree
+
+                    if proc.pid:
+                        kill_process_tree(proc.pid)
+                except Exception:
+                    pass
                 try:
                     proc.terminate()
                 except Exception:

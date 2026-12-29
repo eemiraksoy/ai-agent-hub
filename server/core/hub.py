@@ -71,9 +71,26 @@ class OrchestratorHub(
             ),
         }
         self.pending_approvals: dict[str, asyncio.Future[str]] = {}
+        self._thread_approvals: dict[str, set[str]] = {}
 
     def is_thread_busy(self, thread_id: str) -> bool:
         return thread_id in self.active_runs or thread_id in self.compacting_threads
+
+    def decline_thread_approvals(self, thread_id: str) -> int:
+        aids = list(self._thread_approvals.pop(thread_id, set()))
+        count = 0
+        for aid in aids:
+            fut = self.pending_approvals.pop(aid, None)
+            if fut and not fut.done():
+                fut.set_result("decline")
+                count += 1
+            try:
+                asyncio.create_task(
+                    self.broadcast({"type": "approval_resolved", "approval_id": aid, "decision": "decline"})
+                )
+            except RuntimeError:
+                pass
+        return count
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         if not self.ws_clients:

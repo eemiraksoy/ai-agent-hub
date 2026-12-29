@@ -1,6 +1,6 @@
 {
-  "version": "1.8.9",
+  "version": "1.9.0",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Paket 1 (Kritik Güvenilirlik): K1 Geri Al veri koruması (.env/binary/büyük dosya), K2 SVG DOMParser whitelist + sıfır new Function + CSP, K3 AI /compact fast_model düzeltmesi & Y10 compact kilidi"
+  "notes": "Paket 2 (Sağlayıcılar, İptal/Onay & Otopilot): Y1 Gemini ask sandbox, Y2 retry bağlam koruma, Y3-Y4 Codex ask read-only & iptal/çökme hata kodu, Y5-Y7 Otopilot durdur/duraklat/başarısız faz düzeltmeleri, Y11 Claude auth cache, quota agy süreç temizliği"
 }

@@ -310,6 +310,15 @@ class CodexCLIAdapter(BaseCLIAdapter):
         ):
             env.pop(_k, None)
 
+        if run_id in self._cancelled_runs:
+            self._cancelled_runs.discard(run_id)
+            return AdapterRunResult(
+                text="",
+                native_session_id=resume_session_id,
+                exit_code=1,
+                cancelled=True,
+            )
+
         proc = await asyncio.create_subprocess_exec(
             exe,
             "app-server",
@@ -322,6 +331,17 @@ class CodexCLIAdapter(BaseCLIAdapter):
             **hidden_subprocess_kwargs(),
         )
         self._active_procs[run_id] = proc
+        if run_id in self._cancelled_runs:
+            self._active_procs.pop(run_id, None)
+            self._cancelled_runs.discard(run_id)
+            if proc.pid:
+                kill_process_tree(proc.pid)
+            return AdapterRunResult(
+                text="",
+                native_session_id=resume_session_id,
+                exit_code=1,
+                cancelled=True,
+            )
         assert proc.stdin is not None and proc.stdout is not None
 
         req_counter = 0
@@ -390,14 +410,15 @@ class CodexCLIAdapter(BaseCLIAdapter):
         cancelled = False
 
         is_chat_mode = mode != "agent"
-        sandbox_mode = (
-            "danger-full-access"
-            if approval_policy == "full"
-            else "workspace-write"
-        )
-        # Always use "on-request" so MCP tools (like gmail.send_email) ask for approval
-        # instead of being rejected with "approval policy is never"!
-        rpc_approval_policy = "on-request"
+        if approval_policy == "full":
+            sandbox_mode = "danger-full-access"
+            rpc_approval_policy = "on-request"
+        elif approval_policy == "ask":
+            sandbox_mode = "read-only"
+            rpc_approval_policy = "untrusted"
+        else:
+            sandbox_mode = "workspace-write"
+            rpc_approval_policy = "on-request"
 
         chat_base_instructions = (
             "Sen OpenAI'ın ChatGPT sohbet ve ders çalışma asistanısın (Web ChatGPT deneyimi).\n\n"
@@ -443,6 +464,13 @@ class CodexCLIAdapter(BaseCLIAdapter):
                     thread_id = str(t_obj.get("id") or resume_session_id)
                     started_ok = True
 
+            if resume_session_id and not started_ok:
+                # Never silently start a fresh Codex thread with a resume-only prompt (loses history)!
+                # Return error + exit_code=1 so turn_runner rebuilds full handoff history cleanly.
+                raise RuntimeError(
+                    "Codex oturumu zaman aşımına uğradı veya bulunamadı; tam geçmişle yeniden deneniyor."
+                )
+
             if not started_ok:
                 st_params: dict[str, Any] = {
                     "cwd": cwd,
@@ -483,6 +511,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
             tid_req = await _send_request("turn/start", turn_params)
 
             # Main event loop until turn/completed
+            turn_completed = False
             while True:
                 line_b = await proc.stdout.readline()
                 if not line_b:
@@ -515,8 +544,10 @@ class CodexCLIAdapter(BaseCLIAdapter):
                         "execCommandApproval",
                     ):
                         title, detail = _describe_approval(method, params)
-                        if approval_policy == "full" or approval_callback is None:
+                        if approval_policy == "full":
                             decision = "accept"
+                        elif approval_callback is None:
+                            decision = "decline"
                         else:
                             decision = await approval_callback(
                                 {
@@ -601,6 +632,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
                     continue
 
                 if method == "turn/completed":
+                    turn_completed = True
                     turn_obj = params.get("turn") or {}
                     if turn_obj.get("status") == "failed":
                         err_obj = turn_obj.get("error") or {}
@@ -609,13 +641,33 @@ class CodexCLIAdapter(BaseCLIAdapter):
                         cancelled = True
                     break
 
+            if not turn_completed and not error_msg and not cancelled:
+                if run_id in self._cancelled_runs:
+                    cancelled = True
+                else:
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    except Exception:
+                        pass
+                    error_msg = (
+                        f"Codex oturumu yanıt tamamlanmadan sonlandı (çıkış kodu: {proc.returncode})."
+                    )
+
         except asyncio.CancelledError:
             cancelled = True
         except Exception as exc:
-            error_msg = str(exc)
+            if run_id in self._cancelled_runs:
+                cancelled = True
+            else:
+                error_msg = str(exc).strip() or f"Codex zaman aşımı veya bağlantı hatası ({type(exc).__name__})"
         finally:
             self._active_procs.pop(run_id, None)
+            if run_id in self._cancelled_runs:
+                cancelled = True
+                self._cancelled_runs.discard(run_id)
             if proc.returncode is None:
+                if proc.pid:
+                    kill_process_tree(proc.pid)
                 try:
                     proc.terminate()
                 except Exception:
@@ -623,11 +675,10 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=2.0)
                 except Exception:
-                    if proc.pid:
-                        kill_process_tree(proc.pid)
+                    pass
 
         final_text = "".join(text_parts).strip()
-        rc = 0 if (final_text or not error_msg) else 1
+        rc = 1 if (error_msg is not None or cancelled) else 0
         return AdapterRunResult(
             text=final_text,
             native_session_id=thread_id,

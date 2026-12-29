@@ -1685,5 +1685,288 @@ class TestPaket1CriticalReliabilityV189(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("new Function(", src, f"{fname} must not call new Function(")
 
 
+class TestPaket2ProvidersAutopilotV190(unittest.IsolatedAsyncioTestCase):
+    """Regression tests for Paket 2 (Opus Audit Y1-Y7, Y11)."""
+
+    async def test_y1_gemini_ask_policy_keeps_sandbox_on_large_prompt(self) -> None:
+        from server.providers.gemini_adapter import GeminiCLIAdapter
+
+        adapter = GeminiCLIAdapter()
+        captured_cmds: list[list[str]] = []
+
+        adapter.resolve_binary_with_flavor = lambda: ("agy.exe", "agy")  # type: ignore[method-assign]
+
+        async def _fake_spawn(*, run_id, cmd, cwd, stdin_text, on_stdout_line):
+            captured_cmds.append(list(cmd))
+            return 0, "", False
+
+        adapter._spawn_and_stream_lines = _fake_spawn  # type: ignore[method-assign]
+
+        async def _noop(_ev):
+            pass
+
+        with tempfile.TemporaryDirectory() as td:
+            res = await adapter.run_turn(
+                run_id="r-y1",
+                prompt="X" * 30_000,
+                cwd=td,
+                mode="agent",
+                resume_session_id=None,
+                on_event=_noop,
+                approval_policy="ask",
+            )
+            self.assertEqual(res.exit_code, 0)
+            self.assertEqual(len(captured_cmds), 1)
+            self.assertIn("--sandbox", captured_cmds[0])
+            self.assertNotIn("--mode", captured_cmds[0])
+
+    async def test_y2_expired_resume_retry_preserves_approval_memory_and_consult(self) -> None:
+        import asyncio
+        from server.app import HUB_KEY
+        from server.providers.base import AdapterRunResult
+
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            db.add_memory("Kullanıcı RF mühendisliği çalışıyor.", scope="global", category="fact")
+            th = db.create_thread(title="Y2 Retry", mode="agent", project_path=td, active_provider="claude")
+            db.add_message(th.id, "user", "İlk mesaj")
+            db.add_message(th.id, "assistant", "İlk yanıt", provider="claude")
+            db.upsert_provider_session(th.id, "claude", "expired-sess-123", last_synced_seq=2)
+
+            seen_prompts: list[str] = []
+
+            class _RetryAdapter:
+                def resolve_binary(self) -> str:
+                    return "claude.exe"
+
+                def get_model_catalog(self):
+                    return {"models": [{"id": "claude-sonnet-5-6", "efforts": []}], "default_model": "claude-sonnet-5-6"}
+
+                async def run_turn(self, **kwargs):
+                    seen_prompts.append(kwargs["prompt"])
+                    if kwargs.get("resume_session_id"):
+                        return AdapterRunResult(text="", exit_code=1, error="session expired")
+                    return AdapterRunResult(text="Yeniden deneme başarılı", exit_code=0, native_session_id="new-sess")
+
+            hub.adapters["claude"] = _RetryAdapter()  # type: ignore[assignment]
+            loop = asyncio.get_running_loop()
+            done_fut = loop.create_future()
+            await hub.execute_turn(
+                thread_id=th.id,
+                user_content="Dosyayı incele",
+                provider="claude",
+                mode="agent",
+                project_path=td,
+                approval_policy="ask",
+                done_future=done_fut,
+            )
+            res = await asyncio.wait_for(done_fut, timeout=5.0)
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(seen_prompts), 2)
+            retried = seen_prompts[1]
+            self.assertIn("<onay_politikasi>", retried)
+            self.assertIn("<relay_ai_consult>", retried)
+            self.assertIn("RF mühendisliği", retried)
+
+    def test_y3_y4_codex_ask_sandbox_and_cancel_crash_never_success(self) -> None:
+        src = (Path(__file__).resolve().parent.parent / "server" / "providers" / "codex_adapter.py").read_text(encoding="utf-8")
+        self.assertIn('sandbox_mode = "read-only"', src)
+        self.assertIn('rpc_approval_policy = "untrusted"', src)
+        self.assertIn("rc = 1 if (error_msg is not None or cancelled) else 0", src)
+        self.assertIn("turn_completed = False", src)
+
+    async def test_y5_y6_y7_autopilot_cancel_pause_resume_and_failed_phase(self) -> None:
+        from server.app import HUB_KEY
+
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            th = db.create_thread(title="AP Y5-Y7", mode="agent", project_path=td, active_provider="codex")
+            plan = db.create_autopilot_plan(
+                thread_id=th.id,
+                goal="Test plan",
+                phases=[
+                    {"index": 1, "title": "Faz 1", "description": "desc", "provider": "codex", "model": "gpt-6.3-astra", "status": "failed"},
+                ],
+                provider_order=["codex"],
+                quota_threshold=10,
+                approval_policy="auto",
+            )
+            assert plan is not None
+
+            # Y7: Pause then Resume while plan is still in active_autopilots MUST clear ctrl["paused"]
+            ctrl = {"paused": True, "cancelled": False, "skip_requested": False}
+            hub.active_autopilots[plan["id"]] = ctrl
+            resumed = await hub.start_autopilot_plan(plan["id"])
+            self.assertFalse(ctrl["paused"])
+            self.assertEqual(resumed["status"], "running")
+            hub.active_autopilots.pop(plan["id"], None)
+
+            # Y6: Resuming a paused plan with a failed phase re-queues failed -> pending
+            db.update_autopilot_plan(plan["id"], status="paused")
+            # Prevent actual background loop execution by stubbing _run_autopilot_loop
+            async def _noop_loop(_pid, _c):
+                hub.active_autopilots.pop(_pid, None)
+
+            hub._run_autopilot_loop = _noop_loop  # type: ignore[method-assign]
+            restarted = await hub.start_autopilot_plan(plan["id"])
+            self.assertEqual(restarted["phases"][0]["status"], "pending")
+
+    def test_y11_claude_auth_cache_preserves_state_on_timeout(self) -> None:
+        import subprocess as _sp
+        from server.providers.claude_adapter import ClaudeCLIAdapter
+
+        adapter = ClaudeCLIAdapter()
+        adapter._has_local_claude_credentials = lambda: False  # type: ignore[method-assign]
+        adapter._auth_cache = (0.0, "claude.exe", True)  # expired cache with True
+
+        orig_run = _sp.run
+
+        def _timeout_run(*args, **kwargs):
+            raise _sp.TimeoutExpired(cmd="claude", timeout=3)
+
+        _sp.run = _timeout_run  # type: ignore[assignment]
+        try:
+            self.assertTrue(adapter._is_direct_claude_logged_in("claude.exe"))
+        finally:
+            _sp.run = orig_run  # type: ignore[assignment]
+
+    async def test_early_cancel_and_pending_approval_unblock_and_partial_error(self) -> None:
+        import asyncio
+        from server.app import HUB_KEY
+        from server.providers.base import AdapterRunResult
+        from server.providers.gemini_adapter import GeminiCLIAdapter
+
+        # 1) Early cancel before spawn returns cancelled=True immediately without spawning
+        g = GeminiCLIAdapter()
+        g.cancel_run("pre-cancelled-run")
+        rc, _err, cancelled = await g._spawn_and_stream_lines(
+            run_id="pre-cancelled-run",
+            cmd=["python", "-c", "print('should never run')"],
+            cwd=str(Path(__file__).resolve().parent),
+            stdin_text=None,
+            on_stdout_line=lambda _l: asyncio.sleep(0),
+        )
+        self.assertTrue(cancelled)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("pre-cancelled-run", g._cancelled_runs)
+
+        # 2) Pending approval is immediately declined when cancel_thread_run is called
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            th = db.create_thread(title="Cancel Approval", mode="agent", project_path=td, active_provider="codex")
+            loop = asyncio.get_running_loop()
+            fut = loop.create_future()
+            hub.pending_approvals["ap-1"] = fut
+            hub._thread_approvals[th.id] = {"ap-1"}
+            hub.active_runs[th.id] = {"run_id": "r-ap", "provider": "codex"}
+            hub.cancel_thread_run(th.id)
+            self.assertTrue(fut.done())
+            self.assertEqual(fut.result(), "decline")
+
+            # 3) Partial response with error MUST append warning marker
+            class _PartialErrAdapter:
+                label = "Codex"
+
+                def resolve_binary(self) -> str:
+                    return "codex.exe"
+
+                def get_model_catalog(self):
+                    return {"models": [{"id": "gpt-6.3-astra", "efforts": []}], "default_model": "gpt-6.3-astra"}
+
+                async def run_turn(self, **kwargs):
+                    return AdapterRunResult(
+                        text="İlk kısım yazıldı",
+                        exit_code=1,
+                        error="bağlantı koptu",
+                        cancelled=False,
+                    )
+
+            hub.active_runs.pop(th.id, None)
+            hub.adapters["codex"] = _PartialErrAdapter()  # type: ignore[assignment]
+            done_f = loop.create_future()
+            await hub.execute_turn(
+                thread_id=th.id,
+                user_content="Analiz et",
+                provider="codex",
+                done_future=done_f,
+            )
+            res = await asyncio.wait_for(done_f, timeout=5.0)
+            self.assertFalse(res["ok"])
+            self.assertIn("İlk kısım yazıldı", res["text"])
+            self.assertIn("Yanıt yarım kaldı", res["text"])
+            self.assertIn("bağlantı koptu", res["text"])
+
+    async def test_unc_path_blocked_in_fs_open(self) -> None:
+        from aiohttp.test_utils import TestClient, TestServer
+
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            async with TestClient(TestServer(app)) as client:
+                for unc in (r"\\evil-server\share\run.bat", r"/\evil-server\share\a.pdf", "//evil-server/share/a.pdf"):
+                    r = await client.post(
+                        "/api/fs/open",
+                        json={"path": unc, "action": "open"},
+                        headers={"X-Relay-Client": "1"},
+                    )
+                    self.assertEqual(r.status, 403, f"UNC path must be blocked: {unc}")
+
+    async def test_codex_timeout_and_multi_resume_retry_and_prep_cancel(self) -> None:
+        import asyncio
+        from server.app import HUB_KEY
+        from server.providers.base import AdapterRunResult
+
+        # 1) Codex TimeoutError produces non-empty error and rc=1
+        src_codex = (Path(__file__).resolve().parent.parent / "server" / "providers" / "codex_adapter.py").read_text(encoding="utf-8")
+        self.assertIn('error_msg = str(exc).strip() or f"Codex zaman aşımı', src_codex)
+        self.assertIn("rc = 1 if (error_msg is not None or cancelled) else 0", src_codex)
+
+        # 2) Multi-Send resume retry works when resume_session_id fails
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            th = db.create_thread(title="Multi Retry", mode="chat", active_provider="codex")
+            db.add_message(th.id, "user", "Önceki soru")
+            db.add_message(th.id, "assistant", "Önceki cevap", provider="codex")
+            db.upsert_provider_session(th.id, "codex", "dead-codex-sess", last_synced_seq=2)
+
+            calls: list[str | None] = []
+
+            class _MultiRetryCodex:
+                label = "Codex"
+
+                def resolve_binary(self) -> str:
+                    return "codex.exe"
+
+                def get_model_catalog(self):
+                    return {"models": [{"id": "gpt-6.3-astra", "efforts": []}], "default_model": "gpt-6.3-astra"}
+
+                async def run_turn(self, **kwargs):
+                    calls.append(kwargs.get("resume_session_id"))
+                    if kwargs.get("resume_session_id"):
+                        return AdapterRunResult(text="", exit_code=1, error="session expired")
+                    return AdapterRunResult(text="Multi retry başarılı", exit_code=0)
+
+            hub.adapters["codex"] = _MultiRetryCodex()  # type: ignore[assignment]
+            loop = asyncio.get_running_loop()
+            done_f = loop.create_future()
+            await hub.execute_multi_turn(
+                thread_id=th.id,
+                user_content="Devam et",
+                providers=["codex"],
+                done_future=done_f,
+            )
+            res = await asyncio.wait_for(done_f, timeout=5.0)
+            self.assertTrue(res["ok"])
+            self.assertEqual(calls, ["dead-codex-sess", None])
+
+
 if __name__ == "__main__":
     unittest.main()

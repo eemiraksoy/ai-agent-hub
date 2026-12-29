@@ -86,7 +86,7 @@ class MultiRunnerMixin:
                 done_future=done_future,
                 referenced_thread_ids=referenced_thread_ids,
             )
-        except Exception:
+        except BaseException:
             self.active_runs.pop(thread_id, None)
             raise
 
@@ -227,8 +227,42 @@ class MultiRunnerMixin:
                     "effort": chosen_e,
                     "assistant_msg": a_msg,
                     "handoff": handoff,
+                    "retry_ctx": {
+                        "prior_messages": prior_messages,
+                        "user_content": prompt_with_attachments,
+                        "workspace_changed": workspace_changed,
+                        "project_instructions": proj_instructions,
+                        "mem_prefix": mem_prefix,
+                    },
                 }
             )
+
+        if self.active_runs.get(thread_id, {}).get("cancel_requested"):
+            # Mark any placeholder assistant messages as cancelled and notify UI cleanly
+            for spec in tasks_to_spawn:
+                am = spec["assistant_msg"]
+                self.db.update_message(
+                    message_id=am.id,
+                    content="*(Yanıt kullanıcı tarafından durduruldu.)*",
+                )
+            self.active_runs.pop(thread_id, None)
+            refreshed = self.db.get_thread(thread_id)
+            await self.broadcast(
+                {
+                    "type": "multi_turn_finished",
+                    "thread_id": thread_id,
+                    "thread": refreshed.to_dict() if refreshed else thread.to_dict(),
+                    "cancelled": True,
+                }
+            )
+            if done_future and not done_future.done():
+                done_future.set_result({"ok": False, "error": None, "cancelled": True})
+            return {
+                "thread": refreshed.to_dict() if refreshed else thread.to_dict(),
+                "user_message": user_msg.to_dict(),
+                "assistant_messages": assistant_msgs,
+                "cancelled": True,
+            }
 
         updated_thread = self.db.get_thread(thread_id)
         self.active_runs[thread_id] = {
@@ -343,6 +377,7 @@ class MultiRunnerMixin:
                 loop = asyncio.get_running_loop()
                 fut: asyncio.Future[str] = loop.create_future()
                 self.pending_approvals[aid] = fut
+                self._thread_approvals.setdefault(thread_id, set()).add(aid)
                 await self.broadcast(
                     {
                         "type": "approval_request",
@@ -358,6 +393,9 @@ class MultiRunnerMixin:
                     return "decline"
                 finally:
                     self.pending_approvals.pop(aid, None)
+                    t_set = self._thread_approvals.get(thread_id)
+                    if t_set:
+                        t_set.discard(aid)
 
             try:
                 result = await adapter.run_turn(
@@ -374,6 +412,48 @@ class MultiRunnerMixin:
                     approval_policy=approval_policy,
                     approval_callback=_on_approval,
                 )
+                # Automatic expired-session fallback retry for multi-send
+                if (
+                    handoff.used_resume_session_id
+                    and result.exit_code != 0
+                    and not result.cancelled
+                    and not result.text.strip()
+                ):
+                    self.db.clear_provider_session(thread_id, prov)
+                    accumulated_text.clear()
+                    accumulated_tools.clear()
+                    rctx = spec.get("retry_ctx") or {}
+                    retry_hoff = await asyncio.to_thread(
+                        build_handoff_prompt,
+                        thread=thread,
+                        prior_messages=rctx.get("prior_messages") or [],
+                        current_user_message=rctx.get("user_content") or "",
+                        target_provider=prov,
+                        provider_session=None,
+                        strategy_override=thread.handoff_strategy,
+                        workspace_modified_files=rctx.get("workspace_changed") or [],
+                        project_instructions=rctx.get("project_instructions"),
+                        force_no_resume=True,
+                    )
+                    handoff = retry_hoff
+                    retry_mem = str(rctx.get("mem_prefix") or "")
+                    retry_prompt = (
+                        f"{retry_mem}\n\n{retry_hoff.final_prompt}" if retry_mem else retry_hoff.final_prompt
+                    )
+                    result = await adapter.run_turn(
+                        run_id=run_id,
+                        prompt=retry_prompt,
+                        cwd=exec_cwd,
+                        mode=thread.mode,
+                        resume_session_id=None,
+                        on_event=_on_ev,
+                        model=spec["model"],
+                        reasoning_effort=spec["effort"],
+                        image_paths=image_paths,
+                        extra_dirs=extra_dirs,
+                        approval_policy=approval_policy,
+                        approval_callback=_on_approval,
+                    )
                 outcomes.append(
                     {
                         "provider": prov,
@@ -410,6 +490,8 @@ class MultiRunnerMixin:
                     )
                 elif not final_content and result.error:
                     final_content = f"**Hata ({adapter.label}):** {result.error}"
+                elif final_content and result.error:
+                    final_content = f"{final_content}\n\n---\n⚠️ **Yanıt yarım kaldı ({adapter.label}):** {result.error}"
 
                 completed_at_ms = int(time.time() * 1000)
                 final_meta = dict(handoff.to_meta() or {})

@@ -306,6 +306,7 @@ class TurnRunnerMixin:
             loop = asyncio.get_running_loop()
             fut: asyncio.Future[str] = loop.create_future()
             self.pending_approvals[aid] = fut
+            self._thread_approvals.setdefault(thread_id, set()).add(aid)
             await self.broadcast(
                 {
                     "type": "approval_request",
@@ -322,6 +323,9 @@ class TurnRunnerMixin:
                 return "decline"
             finally:
                 self.pending_approvals.pop(aid, None)
+                t_set = self._thread_approvals.get(thread_id)
+                if t_set:
+                    t_set.discard(aid)
 
         try:
             # Heavy workspace diff / attachment extraction / handoff compilation runs OFF the
@@ -370,9 +374,6 @@ class TurnRunnerMixin:
                 await asyncio.to_thread(_prepare_turn_context)
             )
 
-            effective_prompt = (
-                f"{mem_prefix}\n\n{handoff_used.final_prompt}" if mem_prefix else handoff_used.final_prompt
-            )
             _consult_script = Path(__file__).resolve().parent.parent / "scripts" / "ask_ai.py"
             _wants_consult = bool(
                 re.search(
@@ -381,40 +382,46 @@ class TurnRunnerMixin:
                     re.IGNORECASE,
                 )
             )
-            if _consult_script.is_file() and (
-                handoff_used.used_resume_session_id is None or _wants_consult
-            ):
-                effective_prompt = (
-                    "<relay_ai_consult>\n"
-                    "Yalnızca kullanıcı açıkça başka bir AI modeline danışmanı, sormanı veya doğrulatmanı "
-                    "istediğinde şu komutu kullan (kullanıcı istemedikçe ASLA çağırma):\n"
-                    f'python "{_consult_script}" <hedef> --effort medium --cwd "{exec_cwd}" "Sorun"\n'
-                    "Hedefler: astra (gpt-6.3-astra), sol (gpt-6.2-sol), opus (claude-opus-5-6), "
-                    "sonnet (claude-sonnet-5-6), fable (claude-fable-5-2), haiku (claude-haiku-5-5), "
-                    "neon (gemini-4-neon), carbon (gemini-4-carbon), hydrogen (gemini-4-hydrogen). "
-                    "Uzun mesajları stdin ('-') ile yolla; gelen cevabı kendi analizinle birleştirip kullanıcıya sun.\n"
-                    "</relay_ai_consult>\n\n"
-                    + effective_prompt
-                )
-            if thread.mode == "agent" and approval_policy == "ask":
-                effective_prompt = (
-                    "<onay_politikasi>\n"
-                    "Kullanıcı 'Onay iste' modunu seçti. Dosyaları değiştirmeden, silmeden, "
-                    "terminal komutu çalıştırmadan veya internete çıkmadan önce yapacağın işlemleri "
-                    "madde madde planlayıp kullanıcıdan onay iste; onay almadan yazma işlemi yapma.\n"
-                    "</onay_politikasi>\n\n"
-                    + effective_prompt
-                )
+
+            def _compose_effective_prompt(hoff_obj: Any, mem_pref: str) -> str:
+                eff = f"{mem_pref}\n\n{hoff_obj.final_prompt}" if mem_pref else hoff_obj.final_prompt
+                if _consult_script.is_file() and (
+                    hoff_obj.used_resume_session_id is None or _wants_consult
+                ):
+                    eff = (
+                        "<relay_ai_consult>\n"
+                        "Yalnızca kullanıcı açıkça başka bir AI modeline danışmanı, sormanı veya doğrulatmanı "
+                        "istediğinde şu komutu kullan (kullanıcı istemedikçe ASLA çağırma):\n"
+                        f'python "{_consult_script}" <hedef> --effort medium --cwd "{exec_cwd}" "Sorun"\n'
+                        "Hedefler: astra (gpt-6.3-astra), sol (gpt-6.2-sol), opus (claude-opus-5-6), "
+                        "sonnet (claude-sonnet-5-6), fable (claude-fable-5-2), haiku (claude-haiku-5-5), "
+                        "neon (gemini-4-neon), carbon (gemini-4-carbon), hydrogen (gemini-4-hydrogen). "
+                        "Uzun mesajları stdin ('-') ile yolla; gelen cevabı kendi analizinle birleştirip kullanıcıya sun.\n"
+                        "</relay_ai_consult>\n\n"
+                        + eff
+                    )
+                if thread.mode == "agent" and approval_policy == "ask":
+                    eff = (
+                        "<onay_politikasi>\n"
+                        "Kullanıcı 'Onay iste' modunu seçti. Dosyaları değiştirmeden, silmeden, "
+                        "terminal komutu çalıştırmadan veya internete çıkmadan önce yapacağın işlemleri "
+                        "madde madde planlayıp kullanıcıdan onay iste; onay almadan yazma işlemi yapma.\n"
+                        "</onay_politikasi>\n\n"
+                        + eff
+                    )
+                return eff
+
+            effective_prompt = _compose_effective_prompt(handoff_used, mem_prefix)
 
             local_cli_missing = self.bridge_service.is_cloud_mode() and (adapter.resolve_binary() is None)
             use_pc_bridge = self.bridge_service.is_cloud_mode() and (
                 thread.mode == "agent" or local_cli_missing
             )
+            bridge_atts: list[dict[str, str]] = []
             if use_pc_bridge:
                 import base64 as _b64
                 from pathlib import Path as _Path
 
-                bridge_atts: list[dict[str, str]] = []
                 for p_str in image_paths or []:
                     try:
                         fp = _Path(p_str)
@@ -428,27 +435,32 @@ class TurnRunnerMixin:
                             )
                     except Exception:
                         pass
-                result = await self.bridge_service.execute_remote_turn(
+
+            async def _dispatch_turn(prompt_to_send: str, resume_sid: str | None) -> Any:
+                if self.active_runs.get(thread_id, {}).get("cancel_requested"):
+                    from server.providers.base import AdapterRunResult as _AR
+                    return _AR(text="", native_session_id=resume_sid, exit_code=1, cancelled=True)
+                if use_pc_bridge:
+                    return await self.bridge_service.execute_remote_turn(
+                        run_id=run_id,
+                        provider=provider,
+                        prompt=prompt_to_send,
+                        cwd=thread.project_path,
+                        mode=thread.mode,
+                        resume_session_id=resume_sid,
+                        on_event=_on_stream_event,
+                        model=model,
+                        reasoning_effort=reasoning_effort,
+                        approval_policy=approval_policy,
+                        approval_callback=_on_approval_request,
+                        attachment_files=bridge_atts,
+                    )
+                return await adapter.run_turn(
                     run_id=run_id,
-                    provider=provider,
-                    prompt=effective_prompt,
-                    cwd=thread.project_path,
-                    mode=thread.mode,
-                    resume_session_id=handoff_used.used_resume_session_id,
-                    on_event=_on_stream_event,
-                    model=model,
-                    reasoning_effort=reasoning_effort,
-                    approval_policy=approval_policy,
-                    approval_callback=_on_approval_request,
-                    attachment_files=bridge_atts,
-                )
-            else:
-                result = await adapter.run_turn(
-                    run_id=run_id,
-                    prompt=effective_prompt,
+                    prompt=prompt_to_send,
                     cwd=exec_cwd,
                     mode=thread.mode,
-                    resume_session_id=handoff_used.used_resume_session_id,
+                    resume_session_id=resume_sid,
                     on_event=_on_stream_event,
                     model=model,
                     reasoning_effort=reasoning_effort,
@@ -458,10 +470,11 @@ class TurnRunnerMixin:
                     approval_callback=_on_approval_request,
                 )
 
-            # Automatic fallback if --resume session expired or belonged to another folder
+            result = await _dispatch_turn(effective_prompt, handoff_used.used_resume_session_id)
+
+            # Automatic fallback if --resume session expired or belonged to another folder (works on BOTH local & PC bridge!)
             if (
-                not use_pc_bridge
-                and handoff_used.used_resume_session_id
+                handoff_used.used_resume_session_id
                 and result.exit_code != 0
                 and not result.cancelled
                 and not result.text.strip()
@@ -469,32 +482,30 @@ class TurnRunnerMixin:
                 self.db.clear_provider_session(thread_id, provider)
                 accumulated_text.clear()
                 accumulated_tools.clear()
-                handoff_used = await asyncio.to_thread(
-                    build_handoff_prompt,
-                    thread=thread,
-                    prior_messages=prior_messages,
-                    current_user_message=user_content,
-                    target_provider=provider,
-                    provider_session=None,
-                    strategy_override=thread.handoff_strategy,
-                    workspace_modified_files=workspace_changed,
-                    project_instructions=project_instructions,
-                    force_no_resume=True,
-                )
-                result = await adapter.run_turn(
-                    run_id=run_id,
-                    prompt=handoff_used.final_prompt,
-                    cwd=exec_cwd,
-                    mode=thread.mode,
-                    resume_session_id=None,
-                    on_event=_on_stream_event,
-                    model=model,
-                    reasoning_effort=reasoning_effort,
-                    image_paths=image_paths,
-                    extra_dirs=extra_dirs,
-                    approval_policy=approval_policy,
-                    approval_callback=_on_approval_request,
-                )
+                def _rebuild_retry_context() -> tuple[Any, str]:
+                    hoff_retry = build_handoff_prompt(
+                        thread=thread,
+                        prior_messages=prior_messages,
+                        current_user_message=user_content,
+                        target_provider=provider,
+                        provider_session=None,
+                        strategy_override=thread.handoff_strategy,
+                        workspace_modified_files=workspace_changed,
+                        project_instructions=project_instructions,
+                        force_no_resume=True,
+                    )
+                    retry_mem_prefix, _ = build_shared_memory_context(
+                        db=self.db,
+                        thread=thread,
+                        user_message=raw_user_content,
+                        referenced_thread_ids=referenced_thread_ids,
+                        include_memory_profile=True,
+                    )
+                    return hoff_retry, retry_mem_prefix
+
+                handoff_used, retry_mem_prefix = await asyncio.to_thread(_rebuild_retry_context)
+                retry_effective_prompt = _compose_effective_prompt(handoff_used, retry_mem_prefix)
+                result = await _dispatch_turn(retry_effective_prompt, None)
 
             def _compute_fs_changed_and_checkpoint() -> tuple[list[str], dict[str, Any] | None]:
                 if thread.mode == "agent" and thread.project_path:
@@ -543,6 +554,8 @@ class TurnRunnerMixin:
                 )
             elif not final_content and result.error:
                 final_content = f"**Hata ({adapter.label}):** {result.error}"
+            elif final_content and result.error:
+                final_content = f"{final_content}\n\n---\n⚠️ **Yanıt yarım kaldı ({adapter.label}):** {result.error}"
 
             completed_at_ms = int(time.time() * 1000)
             duration_ms = max(0, completed_at_ms - turn_started_ms)
@@ -646,17 +659,21 @@ class TurnRunnerMixin:
         info = self.active_runs.get(thread_id)
         if not info:
             return False
+        # Immediately unblock any pending approval prompts so Stop never hangs 3-5 minutes
+        self.decline_thread_approvals(thread_id)
         if info.get("multi"):
+            info["cancel_requested"] = True
             any_ok = False
             for sub in (info.get("sub_runs") or {}).values():
                 ad = self.adapters.get(sub.get("provider", ""))
                 if ad and sub.get("run_id"):
                     any_ok = ad.cancel_run(sub["run_id"]) or any_ok
-            return any_ok
+            return any_ok or bool(info.get("preparing"))
+        info["cancel_requested"] = True
         if info["run_id"] in self.bridge_service._pending_runs:
             asyncio.create_task(self.bridge_service.cancel_remote_turn(info["run_id"]))
             return True
         adapter = self.adapters.get(info["provider"])
         if not adapter:
-            return False
-        return adapter.cancel_run(info["run_id"])
+            return True
+        return adapter.cancel_run(info["run_id"]) or True

@@ -137,7 +137,10 @@ class CompactRunnerMixin:
             if not adapter or not adapter.resolve_binary():
                 chosen_provider = thread.active_provider
                 adapter = self.adapters.get(chosen_provider)
-            if adapter and adapter.resolve_binary():
+            if not (adapter and adapter.resolve_binary()):
+                ai_fallback_error = f"Seçilen AI CLI aracı ({chosen_provider}) bulunamadı; yerel özet kullanıldı."
+                engine_label = "Yerel Hızlı Sıkıştırma (AI CLI bulunamadı — yedek)"
+            else:
                 if model and str(model).strip():
                     chosen_model = str(model).strip()
                 elif chosen_provider == "gemini":
@@ -206,6 +209,7 @@ class CompactRunnerMixin:
                                 on_event=_noop,
                                 model=chosen_model,
                                 reasoning_effort="medium" if chosen_provider == "gemini" else None,
+                                approval_policy="ask",
                             )
                             s1_err = getattr(s1, "error", None)
                             s1_rc = getattr(s1, "exit_code", 0)
@@ -277,6 +281,7 @@ class CompactRunnerMixin:
                         on_event=_noop,
                         model=chosen_model,
                         reasoning_effort="medium" if chosen_provider == "gemini" else None,
+                        approval_policy="ask",
                     )
                     res_err = getattr(res, "error", None)
                     res_rc = getattr(res, "exit_code", 0)

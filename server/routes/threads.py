@@ -488,6 +488,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
                     mode="chat",
                     resume_session_id=None,
                     on_event=_noop,
+                    approval_policy="ask",
                 )
                 if res.text.strip():
                     final_summary = res.text.strip()

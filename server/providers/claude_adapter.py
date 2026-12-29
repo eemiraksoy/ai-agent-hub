@@ -75,7 +75,33 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
         "agy.exe",
     ]
 
+    _auth_cache: tuple[float, str, bool] | None = None
+    _AUTH_CACHE_TTL_SEC: float = 120.0
+
+    def _has_local_claude_credentials(self) -> bool:
+        try:
+            cred = Path(os.path.expanduser("~")) / ".claude" / ".credentials.json"
+            if not cred.is_file():
+                return False
+            data = json.loads(cred.read_text(encoding="utf-8", errors="ignore"))
+            oauth = data.get("claudeAiOauth") or {}
+            return bool(str(oauth.get("accessToken") or "").strip())
+        except Exception:
+            return False
+
     def _is_direct_claude_logged_in(self, exe: str) -> bool:
+        import time as _t
+
+        now = _t.monotonic()
+        cached = self._auth_cache
+        if cached and cached[1] == exe and (now - cached[0]) < self._AUTH_CACHE_TTL_SEC:
+            return cached[2]
+
+        # Fast non-blocking check via local OAuth credentials file (avoids 3s event-loop stall)
+        if self._has_local_claude_credentials():
+            self._auth_cache = (now, exe, True)
+            return True
+
         try:
             proc = subprocess.run(
                 [exe, "auth", "status"],
@@ -87,7 +113,14 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 **hidden_subprocess_kwargs(),
             )
             data = json.loads(proc.stdout or "{}")
-            return bool(data.get("loggedIn"))
+            logged_in = bool(data.get("loggedIn"))
+            self._auth_cache = (now, exe, logged_in)
+            return logged_in
+        except subprocess.TimeoutExpired:
+            # On transient CLI slowdown, preserve last known auth state instead of silently falling back
+            if cached and cached[1] == exe:
+                return cached[2]
+            return False
         except Exception:
             return False
 
@@ -423,7 +456,7 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
             final_text = "\n".join(state["plain_lines"]).strip()
 
         err = state["error"]
-        if rc != 0 and not cancelled and not final_text:
+        if rc != 0 and not cancelled:
             err = err or stderr_text or f"Claude hata kodu ile kapandı ({rc})."
 
         return AdapterRunResult(

@@ -110,6 +110,7 @@ class BaseCLIAdapter(ABC):
     def __init__(self, get_custom_path: Callable[[], str | None] | None = None) -> None:
         self._get_custom_path = get_custom_path
         self._active_procs: dict[str, asyncio.subprocess.Process] = {}
+        self._cancelled_runs: set[str] = set()
 
     def get_custom_binary(self) -> str | None:
         return self._get_custom_path() if self._get_custom_path else None
@@ -145,6 +146,7 @@ class BaseCLIAdapter(ABC):
         raise NotImplementedError
 
     def cancel_run(self, run_id: str) -> bool:
+        self._cancelled_runs.add(run_id)
         proc = self._active_procs.pop(run_id, None)
         if not proc:
             return False
@@ -190,6 +192,10 @@ class BaseCLIAdapter(ABC):
             if add_paths:
                 env["PATH"] = ";".join(add_paths) + ";" + existing_path
 
+        if run_id in self._cancelled_runs:
+            self._cancelled_runs.discard(run_id)
+            return 1, "", True
+
         proc = await asyncio.create_subprocess_exec(
             *spawn_cmd,
             cwd=cwd,
@@ -201,6 +207,12 @@ class BaseCLIAdapter(ABC):
             **hidden_subprocess_kwargs(),
         )
         self._active_procs[run_id] = proc
+        if run_id in self._cancelled_runs:
+            self._active_procs.pop(run_id, None)
+            self._cancelled_runs.discard(run_id)
+            if proc.pid:
+                kill_process_tree(proc.pid)
+            return 1, "", True
         cancelled = False
 
         try:
@@ -231,7 +243,8 @@ class BaseCLIAdapter(ABC):
 
             await asyncio.gather(_read_stdout(), _read_stderr())
             rc = await proc.wait()
-            cancelled = run_id not in self._active_procs
+            cancelled = (run_id not in self._active_procs) or (run_id in self._cancelled_runs)
             return rc, "".join(stderr_chunks).strip(), cancelled
         finally:
             self._active_procs.pop(run_id, None)
+            self._cancelled_runs.discard(run_id)

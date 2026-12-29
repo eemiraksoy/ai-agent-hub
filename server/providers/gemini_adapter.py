@@ -382,7 +382,7 @@ class GeminiCLIAdapter(BaseCLIAdapter):
                 cmd.extend(["--resume", resume_session_id])
             if approval_policy == "full":
                 cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
-            elif approval_policy == "ask" and not used_handoff_file:
+            elif approval_policy == "ask":
                 cmd.append("--sandbox")
             else:
                 cmd.extend(["--mode", "auto"])
@@ -431,7 +431,7 @@ class GeminiCLIAdapter(BaseCLIAdapter):
             final_text = "\n".join(state["plain_lines"]).strip()
 
         err = state["error"]
-        if rc != 0 and not cancelled and not final_text:
+        if rc != 0 and not cancelled:
             err = err or stderr_text or f"Gemini CLI hata kodu ile kapandı ({rc})."
 
         return AdapterRunResult(

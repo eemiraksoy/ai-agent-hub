@@ -287,6 +287,7 @@ class AutopilotRunnerMixin:
                 reasoning_effort=plan_effort,
                 image_paths=image_paths or None,
                 extra_dirs=extra_dirs or None,
+                approval_policy="ask",
             )
             parsed = extract_json_block(res.text or "")
             if parsed and isinstance(parsed.get("phases"), list) and parsed["phases"]:
@@ -346,16 +347,41 @@ class AutopilotRunnerMixin:
                 content_type="application/json",
             )
         if plan_id in self.active_autopilots:
+            # Y7: If user clicked Pause then Resume before the active phase finished,
+            # clear the pending pause flag and restore "running" status!
+            ctrl_existing = self.active_autopilots[plan_id]
+            if ctrl_existing.get("paused"):
+                ctrl_existing["paused"] = False
+                resumed = self.db.update_autopilot_plan(
+                    plan_id,
+                    status="running",
+                    status_note="Duraklatma iptal edildi — yürütmeye devam ediliyor...",
+                    wait_until_iso=None,
+                )
+                if resumed:
+                    await self.broadcast({"type": "autopilot_plan_updated", "plan": resumed})
+                    return resumed
             return plan
+
+        # Y6: When resuming after a failed phase, re-queue failed phases as pending so Resume retries them
+        phases_list: list[dict[str, Any]] = list(plan.get("phases") or [])
+        requeued_failed = False
+        for ph in phases_list:
+            if ph.get("status") == "failed":
+                ph["status"] = "pending"
+                ph["escalated"] = False
+                requeued_failed = True
 
         ctrl = {"paused": False, "cancelled": False, "skip_requested": False}
         self.active_autopilots[plan_id] = ctrl
-        updated = self.db.update_autopilot_plan(
-            plan_id,
-            status="running",
-            status_note="Otopilot yürütme başladı...",
-            wait_until_iso=None,
-        )
+        update_kw: dict[str, Any] = {
+            "status": "running",
+            "status_note": "Başarısız faz tekrar kuyruğa alındı — Otopilot devam ediyor..." if requeued_failed else "Otopilot yürütme başladı...",
+            "wait_until_iso": None,
+        }
+        if requeued_failed:
+            update_kw["phases"] = phases_list
+        updated = self.db.update_autopilot_plan(plan_id, **update_kw)
         assert updated is not None
         await self.broadcast({"type": "autopilot_plan_updated", "plan": updated})
         asyncio.create_task(self._run_autopilot_loop(plan_id, ctrl))
@@ -447,8 +473,20 @@ class AutopilotRunnerMixin:
                     None,
                 )
                 if next_idx is None:
-                    # All phases completed or skipped!
+                    # Y6: Never report "all succeeded" if any phase ended in failed status
+                    failed_phases = [p for p in phases if p.get("status") == "failed"]
                     summary = build_plan_summary(plan)
+                    if failed_phases:
+                        plan = self.db.update_autopilot_plan(
+                            plan_id,
+                            status="failed",
+                            status_note=f"❌ {len(failed_phases)} faz başarısız oldu. İnceleyip Devam Et ile tekrar deneyebilir veya Atla diyebilirsiniz.",
+                            summary=summary,
+                            wait_until_iso=None,
+                        )
+                        if plan:
+                            await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
+                        return
                     plan = self.db.update_autopilot_plan(
                         plan_id,
                         status="completed",
@@ -497,6 +535,18 @@ class AutopilotRunnerMixin:
                     )
                 except Exception:
                     quotas = await self.quota_service.get_all_quotas(force=False)
+
+                if ctrl.get("cancelled"):
+                    return
+                if ctrl.get("paused"):
+                    plan = self.db.update_autopilot_plan(
+                        plan_id,
+                        status="paused",
+                        status_note="Duraklatıldı — Devam Et ile kaldığı fazdan sürdürebilirsiniz.",
+                    ) or plan
+                    await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
+                    return
+
                 rem_pct, reset_at = get_provider_5h_quota(quotas, provider)
 
                 if rem_pct is not None and rem_pct <= threshold:
@@ -578,8 +628,21 @@ class AutopilotRunnerMixin:
                     )
 
                 # Wait if another manual turn or /compact is active
-                while self.is_thread_busy(plan["thread_id"]) and not ctrl.get("cancelled"):
+                while self.is_thread_busy(plan["thread_id"]) and not ctrl.get("cancelled") and not ctrl.get("paused"):
                     await asyncio.sleep(0.5)
+
+                if ctrl.get("cancelled"):
+                    return
+                if ctrl.get("paused"):
+                    phase["status"] = "pending"
+                    plan = self.db.update_autopilot_plan(
+                        plan_id,
+                        status="paused",
+                        phases=phases,
+                        status_note="Duraklatıldı — Devam Et ile kaldığı fazdan sürdürebilirsiniz.",
+                    ) or plan
+                    await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
+                    return
 
                 loop = asyncio.get_running_loop()
                 done_fut: asyncio.Future[dict[str, Any]] = loop.create_future()
@@ -636,6 +699,18 @@ class AutopilotRunnerMixin:
                     ) or plan
                     await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
                     continue
+
+                # Y5: User explicitly stopped the active turn -> pause cleanly, NEVER escalate!
+                if turn_res.get("cancelled"):
+                    phase["status"] = "pending"
+                    plan = self.db.update_autopilot_plan(
+                        plan_id,
+                        status="paused",
+                        phases=phases,
+                        status_note=f"⏸️ Faz {phase['index']} kullanıcı tarafından durduruldu. Devam Et ile kaldığı yerden sürdürebilirsiniz.",
+                    ) or plan
+                    await self.broadcast({"type": "autopilot_plan_updated", "plan": plan})
+                    return
 
                 # 3) Handle failure with Auto-Escalation (1 automatic retry)
                 if not turn_res.get("ok"):

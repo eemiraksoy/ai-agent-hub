@@ -108,6 +108,13 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
         if "#" in raw_path:
             raw_path = raw_path.split("#", 1)[0]
 
+        # Block UNC network paths (including mixed-slash /\server\... and \/server/...) BEFORE any filesystem stat!
+        if raw_path.replace("/", "\\").startswith("\\\\"):
+            return web.json_response(
+                {"error": "Ağ (UNC) yolları güvenlik gereği doğrudan açılamaz."},
+                status=403,
+            )
+
         target = Path(raw_path)
         if not target.is_absolute():
             # Only trust server-authorized bases (thread's DB project_path & chat_sandbox),
@@ -152,7 +159,19 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
                 status=404,
             )
 
+        # Allowlist of safe non-executable document/media/data extensions for direct "open";
+        # ALL other files (.py, .bat, .exe, .jar, .url, .msc, .cpl, .chm, etc.) safely reveal in Explorer!
+        _SAFE_DIRECT_OPEN_EXTS = {
+            ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff",
+            ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".rtf",
+            ".csv", ".txt", ".md", ".log", ".json", ".yaml", ".yml", ".toml", ".tex", ".bib",
+            ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".mov", ".mkv", ".avi", ".webm",
+            ".zip", ".rar", ".7z", ".tar", ".gz",
+            ".gds", ".oas", ".s1p", ".s2p", ".s3p", ".s4p",
+        }
         resolved_target = target.resolve()
+        if action == "open" and resolved_target.is_file() and resolved_target.suffix.lower() not in _SAFE_DIRECT_OPEN_EXTS:
+            action = "reveal"
 
         def _open_or_reveal_sync(t: Path, act: str) -> None:
             if sys.platform == "win32":

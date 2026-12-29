@@ -204,7 +204,15 @@ function _buildSafeBuiltins() {
     Number,
     String,
     Boolean,
-    Array: { isArray: Array.isArray, from: Array.from },
+    Array: {
+      isArray: Array.isArray,
+      from: (arg, mapFn) => {
+        if (arg && typeof arg === "object" && "length" in arg && Number(arg.length) > 5000) {
+          throw new Error("Array.from length cap exceeded");
+        }
+        return Array.from(arg, mapFn);
+      },
+    },
     Object: { keys: Object.keys, values: Object.values, entries: Object.entries },
     JSON: { parse: JSON.parse, stringify: JSON.stringify },
     parseInt,
@@ -564,6 +572,7 @@ export function evalSafeDilExpr(expr, scope = {}) {
     };
 
     const result = parseExpr(scope || {});
+    if (peek().type !== "eof") return undefined;
     return result;
   } catch {
     return undefined;
