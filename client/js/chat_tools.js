@@ -221,10 +221,31 @@ function clearChatSearchHighlights() {
     .forEach((el) => el.classList.remove("search-match-active"));
 }
 
+function _findTextMatchPositions(orig, rawQuery) {
+  if (!orig || !rawQuery) return [];
+  const qNorm = _normSearch(rawQuery);
+  const trLow = _normSearch(orig);
+  let useLow = trLow;
+  let useQ = qNorm;
+  if (trLow.length !== orig.length || !trLow.includes(qNorm)) {
+    const stdLow = orig.toLowerCase();
+    const stdQ = rawQuery.toLowerCase();
+    if (!stdLow.includes(stdQ)) return [];
+    useLow = stdLow;
+    useQ = stdQ;
+  }
+  const positions = [];
+  let pos = useLow.indexOf(useQ, 0);
+  while (pos !== -1 && positions.length < _MAX_MARKS_PER_CARD) {
+    positions.push([pos, useQ.length]);
+    pos = useLow.indexOf(useQ, pos + useQ.length);
+  }
+  return positions;
+}
+
 function _highlightMatchesInCard(cardEl, rawQuery) {
   const body = cardEl?.querySelector(".msg-content");
-  const qNorm = _normSearch(rawQuery);
-  if (!body || !qNorm) return [];
+  if (!body || !rawQuery) return [];
   // Expand collapsed long message so the matched word is visible and scrollable
   if (body.classList.contains("is-collapsed")) {
     body.classList.remove("is-collapsed");
@@ -248,30 +269,25 @@ function _highlightMatchesInCard(cardEl, rawQuery) {
   }
 
   const outMarks = [];
-  const rawLower = rawQuery.toLowerCase();
-
   for (const node of textNodes) {
     if (outMarks.length >= _MAX_MARKS_PER_CARD) break;
     const orig = node.nodeValue || "";
-    const low = _normSearch(orig);
-    const useLow = low.length === orig.length ? low : orig.toLowerCase();
-    const useQ = low.length === orig.length ? qNorm : rawLower;
-    if (!useLow.includes(useQ)) continue;
+    const hits = _findTextMatchPositions(orig, rawQuery);
+    if (!hits.length) continue;
 
     const frag = document.createDocumentFragment();
     let lastIdx = 0;
-    let pos = useLow.indexOf(useQ, 0);
-    while (pos !== -1 && outMarks.length < _MAX_MARKS_PER_CARD) {
+    for (const [pos, len] of hits) {
+      if (outMarks.length >= _MAX_MARKS_PER_CARD) break;
       if (pos > lastIdx) {
         frag.appendChild(document.createTextNode(orig.slice(lastIdx, pos)));
       }
       const mark = document.createElement("mark");
       mark.className = "chat-search-hit";
-      mark.textContent = orig.slice(pos, pos + useQ.length);
+      mark.textContent = orig.slice(pos, pos + len);
       frag.appendChild(mark);
       outMarks.push(mark);
-      lastIdx = pos + useQ.length;
-      pos = useLow.indexOf(useQ, lastIdx);
+      lastIdx = pos + len;
     }
     if (lastIdx < orig.length) {
       frag.appendChild(document.createTextNode(orig.slice(lastIdx)));
@@ -359,7 +375,7 @@ export function runChatSearch(query, renderMessagesFn = null) {
     return;
   }
 
-  // Fast pure-JS scan over state.messages (< 1ms even for 500+ messages; NEVER re-renders DOM upfront!)
+  // Fast pure-JS scan over state.messages (NEVER re-renders DOM upfront!)
   const matches = [];
   const rawLower = rawQ.toLowerCase();
   for (const m of state.messages || []) {
@@ -369,13 +385,13 @@ export function runChatSearch(query, renderMessagesFn = null) {
       continue;
     }
     const content = String(m.content || "");
-    const normHay = _normSearch(content);
-    let cnt = _countOccurrences(normHay, q);
-    if (!cnt) {
-      cnt = _countOccurrences(content.toLowerCase(), rawLower);
-    }
-    for (let occ = 0; occ < cnt; occ++) {
-      matches.push({ type: "word", id: m.id, occ });
+    const cnt = _findTextMatchPositions(content, rawQ).length;
+    if (cnt > 0) {
+      for (let occ = 0; occ < cnt; occ++) {
+        matches.push({ type: "word", id: m.id, occ });
+      }
+    } else if (String(m.provider || "").toLowerCase().includes(rawLower)) {
+      matches.push({ type: "card", id: m.id, occ: 0 });
     }
   }
 

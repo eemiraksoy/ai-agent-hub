@@ -255,15 +255,17 @@ def build_handoff_prompt(
         if strategy == "smart":
             recent_count = min(len(unseen), 3)
         else:
+            # Always keep at least the latest 1 message verbatim; add older messages
+            # strictly within RECENT_VERBATIM_BUDGET_CHARS so huge messages never overflow!
             recent_count = 0
             acc_chars = 0
             for m in reversed(unseen):
                 mlen = len(m.content or "")
-                if recent_count >= 3 and (acc_chars + mlen) > RECENT_VERBATIM_BUDGET_CHARS:
+                if recent_count >= 1 and (acc_chars + mlen) > RECENT_VERBATIM_BUDGET_CHARS:
                     break
                 acc_chars += mlen
                 recent_count += 1
-            recent_count = max(3, min(len(unseen), recent_count))
+            recent_count = max(1, min(len(unseen), recent_count))
 
         older = unseen[:-recent_count] if recent_count < len(unseen) else []
         recent = unseen[-recent_count:]

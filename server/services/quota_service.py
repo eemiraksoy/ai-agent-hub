@@ -267,15 +267,20 @@ class QuotaService:
         }
 
     @staticmethod
-    def _read_claude_live_snapshot() -> dict[str, Any] | None:
-        snap_path = (
-            Path(__file__).resolve().parent.parent.parent / "data" / "claude_quota_live.json"
-        )
+    def _read_claude_live_snapshot(snap_path: Path | None = None, max_age_sec: float = 21600.0) -> dict[str, Any] | None:
+        if snap_path is None:
+            snap_path = (
+                Path(__file__).resolve().parent.parent.parent / "data" / "claude_quota_live.json"
+            )
         if not snap_path.is_file():
             return None
         try:
             data = json.loads(snap_path.read_text(encoding="utf-8", errors="ignore"))
         except Exception:
+            return None
+
+        updated_at = data.get("updated_at")
+        if not isinstance(updated_at, (int, float)) or (time.time() - float(updated_at)) > max_age_sec:
             return None
 
         def _parse_win(w: Any, label: str) -> dict[str, Any] | None:

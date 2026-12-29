@@ -140,6 +140,10 @@ def run_codex(
                 model,
                 "-c",
                 f'model_reasoning_effort="{cx_effort}"',
+                "-c",
+                'approval_policy="never"',
+                "-c",
+                'sandbox_mode="read-only"',
                 "--skip-git-repo-check",
                 "-o",
                 str(out_file),
@@ -153,6 +157,8 @@ def run_codex(
                 model,
                 "-c",
                 f'model_reasoning_effort="{cx_effort}"',
+                "-c",
+                'approval_policy="never"',
                 "--sandbox",
                 "read-only",
                 "--skip-git-repo-check",
@@ -321,16 +327,14 @@ def run_gemini(
     if resume:
         cmd.extend(["--resume", resume])
 
-    # Avoid Windows 32KB command-line overflow for long prompts
-    tmp_prompt_file: Path | None = None
+    # Avoid Windows 32KB command-line overflow for long prompts using an isolated per-call temp dir
+    tmp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
     try:
         if len(prompt) > 6000:
-            with tempfile.NamedTemporaryFile(
-                prefix="relay_gem_prompt_", suffix=".md", delete=False, mode="w", encoding="utf-8"
-            ) as tf:
-                tf.write(prompt)
-                tmp_prompt_file = Path(tf.name)
-            cmd.extend(["--add-dir", str(tmp_prompt_file.parent)])
+            tmp_dir_obj = tempfile.TemporaryDirectory(prefix="relay_gem_prompt_")
+            tmp_prompt_file = Path(tmp_dir_obj.name) / "prompt.md"
+            tmp_prompt_file.write_text(prompt, encoding="utf-8")
+            cmd.extend(["--add-dir", tmp_dir_obj.name])
             cmd.extend(
                 [
                     "-p",
@@ -357,9 +361,9 @@ def run_gemini(
             reply = (proc.stderr or proc.stdout or "").strip()
         return proc.returncode, reply, sid or resume
     finally:
-        if tmp_prompt_file:
+        if tmp_dir_obj is not None:
             try:
-                tmp_prompt_file.unlink(missing_ok=True)
+                tmp_dir_obj.cleanup()
             except OSError:
                 pass
 
@@ -402,7 +406,7 @@ def main() -> int:
     parser.add_argument("--add-dir", action="append", default=[], help="Extra readable directories")
     parser.add_argument("--resume", default=None, help="Previous session_id to continue")
     parser.add_argument("--timeout", type=int, default=240, help="Timeout in seconds (default: 240)")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
 
     if args.prompt == "-":
         if hasattr(sys.stdin, "reconfigure"):

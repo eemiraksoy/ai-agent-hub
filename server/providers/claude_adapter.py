@@ -40,9 +40,9 @@ def _persist_claude_rate_limit(obj: dict[str, Any]) -> None:
             "five_hour": uw.get("five_hour"),
             "seven_day": uw.get("seven_day"),
         }
-        _CLAUDE_LIVE_QUOTA_PATH.write_text(
-            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
-        )
+        tmp_path = _CLAUDE_LIVE_QUOTA_PATH.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, _CLAUDE_LIVE_QUOTA_PATH)
     except Exception:
         pass
 

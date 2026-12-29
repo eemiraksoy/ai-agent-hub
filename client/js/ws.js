@@ -32,6 +32,7 @@ import { getProviderMeta, markThreadUnread, state } from "./state.js";
 // ------------------------------------------------------------------
 let _wsHasConnectedOnce = false;
 let _wsNeedsResync = false;
+let _wsDisconnectedAtMs = 0;
 
 async function _resyncActiveThreadAfterWake() {
   const tid = state.activeThread?.id;
@@ -70,7 +71,10 @@ export function connectWebSocket() {
   };
 
   ws.onclose = () => {
-    if (_wsHasConnectedOnce) _wsNeedsResync = true;
+    if (_wsHasConnectedOnce) {
+      _wsNeedsResync = true;
+      if (!_wsDisconnectedAtMs) _wsDisconnectedAtMs = Date.now();
+    }
     setTimeout(connectWebSocket, 2000);
   };
 }
@@ -87,12 +91,15 @@ if (typeof document !== "undefined") {
   });
 }
 
-async function _notifyFinishedThreadAfterReconnect(tid) {
+async function _notifyFinishedThreadAfterReconnect(tid, disconnectedAtMs) {
   try {
     const data = await apiFetch(`/api/threads/${tid}?limit=5`);
     const msgs = Array.isArray(data.messages) ? data.messages : [];
-    const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant" && m.content);
-    if (!lastAssistant) return;
+    const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+    if (!lastMsg || lastMsg.role !== "assistant" || !String(lastMsg.content || "").trim()) return;
+    // Skip cancelled/error placeholders or stale messages created before disconnect
+    if (String(lastMsg.content).includes("iptal edildi")) return;
+    if (disconnectedAtMs && Number(lastMsg.created_at || 0) < disconnectedAtMs - 5000) return;
     if (data.thread) upsertThreadInList(data.thread);
     const isViewingNow =
       state.activeThread &&
@@ -105,7 +112,7 @@ async function _notifyFinishedThreadAfterReconnect(tid) {
       showReplyNotification({
         thread_id: tid,
         thread: data.thread,
-        message: lastAssistant,
+        message: lastMsg,
       });
     }
   } catch (_e) {}
@@ -115,8 +122,10 @@ export function handleWsEvent(ev) {
   if (ev.type === "connected") {
     const wasReconnecting = _wsHasConnectedOnce && _wsNeedsResync;
     const prevActiveIds = new Set(state.activeThreadIds);
+    const disconnectedAt = _wsDisconnectedAtMs;
     _wsHasConnectedOnce = true;
     _wsNeedsResync = false;
+    _wsDisconnectedAtMs = 0;
     state.activeThreadIds = new Set(ev.active_thread_ids || []);
     if (ev.bridge) updatePcBridgeUi(ev.bridge);
     updateRunningUi();
@@ -124,7 +133,7 @@ export function handleWsEvent(ev) {
       // Recover notifications for any thread that finished while WS was disconnected
       for (const oldTid of prevActiveIds) {
         if (!state.activeThreadIds.has(oldTid)) {
-          _notifyFinishedThreadAfterReconnect(oldTid);
+          _notifyFinishedThreadAfterReconnect(oldTid, disconnectedAt);
         }
       }
       if (state.activeThread) {

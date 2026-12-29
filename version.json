@@ -1,6 +1,6 @@
 {
-  "version": "1.8.5",
+  "version": "1.8.6",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Göreli yerel dosya linkleri (./klasor/dosya.pdf) artık tüm AI cevaplarında tıklanabilir 'Dosya Konumu + ↗ Aç' çipine dönüşür + v1.8.4 Tam Sohbet Hafızası canlıya alındı"
+  "notes": "GPT-6.3-Astra denetim düzeltmeleri: Dosya açma dizin sınırı koruması, ask_ai.py izole geçici klasör + read-only resume + approval_policy=never + parse_intermixed_args, handoff dev mesaj bütçe koruması, bildirim race-condition & prefix düzeltmesi, WS reconnect zaman damgası doğrulaması, Türkçe I/İ arama tutarlılığı ve atomik/TTL'li Claude kota snapshot'ı"
 }

@@ -1327,6 +1327,80 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r_wt_rm.status, 200)
                     self.assertFalse(wt_path.exists())
 
+                # 5) v1.8.6: Relative path traversal in /api/fs/open must be blocked (404)
+                r_trav = await client.post(
+                    "/api/fs/open",
+                    json={"path": "../../../Windows/System32/cmd.exe", "action": "reveal", "project_path": "C:/Windows/System32"},
+                )
+                self.assertEqual(r_trav.status, 404)
+
+
+class TestAuditRemediationV186(unittest.TestCase):
+    def test_handoff_mega_messages_respect_budget(self) -> None:
+        from server.types import Message, Thread
+
+        th = Thread(
+            id="t-mega",
+            title="Mega",
+            mode="chat",
+            project_path=None,
+            active_provider="codex",
+            handoff_strategy="auto",
+        )
+        # 4 huge messages (200K chars each = 800K > 480K)
+        msgs = [
+            Message(id=f"m{i}", thread_id="t-mega", seq=i + 1, role="assistant", provider="gemini", content="A" * 200_000)
+            for i in range(4)
+        ]
+        res = build_handoff_prompt(th, msgs, "Özetle", "codex", None)
+        self.assertEqual(res.strategy_used, "smart")
+        # Only latest 1 mega-message fits inside 360K budget (never 3*200K=600K overflow!)
+        self.assertIn("Son 1 Mesaj (Eksiksiz Tam Metin)", res.final_prompt)
+
+    def test_stale_claude_live_snapshot_rejected(self) -> None:
+        import json as _json
+        import time as _time
+        from server.services.quota_service import QuotaService
+
+        with tempfile.TemporaryDirectory() as td:
+            snap = Path(td) / "claude_quota_live.json"
+            # 10 hours old -> stale (> 6h)
+            snap.write_text(
+                _json.dumps({
+                    "updated_at": _time.time() - 36000,
+                    "five_hour": {"utilization": 0.2, "resetsAt": int(_time.time()) + 3600},
+                }),
+                encoding="utf-8",
+            )
+            self.assertIsNone(QuotaService._read_claude_live_snapshot(snap_path=snap))
+            # Fresh (10 sec old) -> accepted
+            snap.write_text(
+                _json.dumps({
+                    "updated_at": _time.time() - 10,
+                    "five_hour": {"utilization": 0.2, "resetsAt": int(_time.time()) + 3600},
+                }),
+                encoding="utf-8",
+            )
+            fresh = QuotaService._read_claude_live_snapshot(snap_path=snap)
+            self.assertIsNotNone(fresh)
+            assert fresh is not None
+            self.assertEqual(fresh["hourly"]["remaining_percent"], 80)
+
+    def test_ask_ai_recursion_guard_and_intermixed_args(self) -> None:
+        import os as _os
+        import subprocess as _sp
+
+        script = Path(__file__).resolve().parent.parent / "server" / "scripts" / "ask_ai.py"
+        env = _os.environ.copy()
+        env["RELAY_CONSULT_DEPTH"] = "1"
+        p = _sp.run(
+            ["python", str(script), "opus", "--effort", "low", "Merhaba"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(p.returncode, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

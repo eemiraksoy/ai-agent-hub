@@ -110,10 +110,9 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
 
         target = Path(raw_path)
         if not target.is_absolute():
+            # Only trust server-authorized bases (thread's DB project_path & chat_sandbox),
+            # never arbitrary client-supplied project_path, and enforce directory boundary!
             candidate_bases: list[Path] = []
-            req_proj = str(body.get("project_path") or "").strip()
-            if req_proj:
-                candidate_bases.append(Path(req_proj))
             req_tid = str(body.get("thread_id") or "").strip()
             if req_tid:
                 th = hub.db.get_thread(req_tid)
@@ -122,12 +121,25 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
                 if th:
                     candidate_bases.append(Path(hub.resolve_execution_cwd(th.mode, th.project_path)))
             candidate_bases.append(Path(hub.resolve_execution_cwd("chat", None)))
-            candidate_bases.append(Path.cwd())
+
+            matched_target: Path | None = None
             for base in candidate_bases:
-                cand = base / target
-                if cand.exists():
-                    target = cand
-                    break
+                try:
+                    resolved_base = base.resolve()
+                    cand = (resolved_base / target).resolve()
+                    if not cand.is_relative_to(resolved_base):
+                        continue
+                    if cand.exists():
+                        matched_target = cand
+                        break
+                except Exception:
+                    continue
+            if matched_target is None:
+                return web.json_response(
+                    {"error": f"Göreli dosya yolu proje/çalışma klasöründe bulunamadı: {raw_path}"},
+                    status=404,
+                )
+            target = matched_target
         # Strip optional trailing :line or :line:col (e.g. file.py:42) if path doesn't exist verbatim
         if not target.exists():
             stripped = _re.sub(r":\d+(?::\d+)?$", "", raw_path)

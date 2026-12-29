@@ -85,8 +85,10 @@ export function closeTrackedNotification(key) {
   }
 }
 
-export function closeThreadNotifications(threadId) {
+export async function closeThreadNotifications(threadId) {
   if (!threadId) return;
+  const replyPrefix = `relay-reply-${threadId}-`;
+  const replyExact = `relay-reply-${threadId}`;
   for (const [k, n] of Array.from(_activeOsNotifications.entries())) {
     if (k === `reply-${threadId}` || k.startsWith(`reply-${threadId}-`)) {
       try {
@@ -96,25 +98,25 @@ export function closeThreadNotifications(threadId) {
     }
   }
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker
-      .getRegistration("/")
-      .then((reg) => reg || navigator.serviceWorker.getRegistration())
-      .then((reg) => {
-        if (!reg || !reg.getNotifications) return;
-        return reg.getNotifications().then((list) => {
-          list.forEach((item) => {
-            const matchesThread =
-              item.data?.thread_id === threadId ||
-              String(item.tag || "").startsWith(`relay-reply-${threadId}`);
-            if (matchesThread) {
-              try {
-                item.close();
-              } catch (_e) {}
-            }
-          });
-        });
-      })
-      .catch(() => {});
+    try {
+      const reg =
+        (await navigator.serviceWorker.getRegistration("/")) ||
+        (await navigator.serviceWorker.getRegistration());
+      if (!reg || !reg.getNotifications) return;
+      const list = await reg.getNotifications();
+      list.forEach((item) => {
+        const tag = String(item.tag || "");
+        const isReplyForThread =
+          tag === replyExact ||
+          tag.startsWith(replyPrefix) ||
+          (item.data?.kind === "reply" && item.data?.thread_id === threadId);
+        if (isReplyForThread) {
+          try {
+            item.close();
+          } catch (_e) {}
+        }
+      });
+    } catch (_e) {}
   }
 }
 
@@ -136,6 +138,7 @@ export async function dispatchOsNotification({
   tag,
   trackKey,
   threadId,
+  kind = "general",
   replaceThreadReplies = false,
   autoCloseMs = 0,
 }) {
@@ -154,11 +157,11 @@ export async function dispatchOsNotification({
     tag: cleanTag,
     renotify: true,
     silent: false,
-    data: { thread_id: threadId || null },
+    data: { thread_id: threadId || null, kind },
   };
 
   if (replaceThreadReplies && threadId) {
-    closeThreadNotifications(threadId);
+    await closeThreadNotifications(threadId);
   }
 
   // Prefer ServiceWorker showNotification so clicking focuses the EXISTING Relay window
@@ -283,14 +286,6 @@ export async function showReplyNotification(ev, force = false) {
     return { ok: false, error: "focused" };
   }
 
-  if (msgId) {
-    _notifiedMessageIds.add(msgId);
-    if (_notifiedMessageIds.size > 200) {
-      const first = _notifiedMessageIds.values().next().value;
-      _notifiedMessageIds.delete(first);
-    }
-  }
-
   const provId = ev.message?.provider || ev.thread?.active_provider || "gemini";
   const provLabel = getProviderMeta(provId, ev.thread?.mode || "chat").label;
   const threadTitle = ev.thread?.title || "Relay Sohbeti";
@@ -303,13 +298,23 @@ export async function showReplyNotification(ev, force = false) {
   const uniqueSuffix = msgId || String(Date.now());
   const tid = ev.thread_id || "chat";
 
-  return dispatchOsNotification({
+  const res = await dispatchOsNotification({
     title: `Relay • ${provLabel} yanıtladı`,
     body: `${threadTitle}\n${preview}`,
     tag: `relay-reply-${tid}-${uniqueSuffix}`,
     trackKey: `reply-${tid}-${uniqueSuffix}`,
     threadId: ev.thread_id || null,
+    kind: "reply",
     replaceThreadReplies: !ev.multi_still_running,
     autoCloseMs: 0,
   });
+
+  if (res && res.ok && msgId) {
+    _notifiedMessageIds.add(msgId);
+    if (_notifiedMessageIds.size > 200) {
+      const first = _notifiedMessageIds.values().next().value;
+      _notifiedMessageIds.delete(first);
+    }
+  }
+  return res;
 }
