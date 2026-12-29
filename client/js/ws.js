@@ -56,10 +56,33 @@ async function _resyncActiveThreadAfterWake() {
   } catch (_e) {}
 }
 
+function _setWsDisconnectedBanner(disconnected) {
+  if (typeof document === "undefined") return;
+  let el = document.getElementById("wsDisconnectBanner");
+  if (!disconnected) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "wsDisconnectBanner";
+    el.style.cssText =
+      "position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9999;" +
+      "background:#7c2d12;color:#ffedd5;border:1px solid #ea580c;border-radius:999px;" +
+      "padding:6px 14px;font-size:12px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,0.45);";
+    el.textContent = "⚡ Sunucu bağlantısı koptu — yeniden bağlanılıyor...";
+    document.body.appendChild(el);
+  }
+}
+
 export function connectWebSocket() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${location.host}/ws`);
   state.ws = ws;
+
+  ws.onopen = () => {
+    _setWsDisconnectedBanner(false);
+  };
 
   ws.onmessage = (ev) => {
     try {
@@ -70,11 +93,24 @@ export function connectWebSocket() {
     }
   };
 
-  ws.onclose = () => {
+  ws.onclose = async () => {
     if (_wsHasConnectedOnce) {
       _wsNeedsResync = true;
       if (!_wsDisconnectedAtMs) _wsDisconnectedAtMs = Date.now();
+      _setWsDisconnectedBanner(true);
     }
+    // Check if PIN session expired (HTTP 401) -> redirect cleanly to login instead of infinite WS retry
+    try {
+      const probeOpts = { cache: "no-store" };
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+        probeOpts.signal = AbortSignal.timeout(4000);
+      }
+      const probe = await fetch("/api/threads?limit=1", probeOpts);
+      if (probe.status === 401) {
+        location.reload();
+        return;
+      }
+    } catch (_e) {}
     setTimeout(connectWebSocket, 2000);
   };
 }

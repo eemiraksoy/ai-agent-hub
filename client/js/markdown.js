@@ -537,7 +537,7 @@ export function renderMarkdown(raw) {
     return `@@HOLD_${idx}@@`;
   };
 
-  let text = String(raw).replace(/\r\n/g, "\n");
+  let text = String(raw).replace(/\r\n?|[\u2028\u2029]/g, "\n");
   // Clean ChatGPT raw web-citation markers (e.g. citeturn0search0 and <Cite refs={[...]}/>)
   text = text
     .replace(/\ue200[^\ue201]*\ue201/g, "")
@@ -714,27 +714,44 @@ export function renderMarkdown(raw) {
       continue;
     }
 
-    // Unordered list
-    if (/^[-*•]\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-        const itemText = lines[i].replace(/^\s*[-*•]\s+/, "");
-        items.push(`<li>${renderInlineFormatting(itemText)}</li>`);
-        i++;
-      }
-      out.push(`<ul>${items.join("")}</ul>`);
-      continue;
-    }
-
-    // Ordered list
-    if (/^\d+[.)]\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-        const itemText = lines[i].replace(/^\s*\d+[.)]\s+/, "");
-        items.push(`<li>${renderInlineFormatting(itemText)}</li>`);
-        i++;
-      }
-      out.push(`<ol>${items.join("")}</ol>`);
+    // Unordered or Ordered list (supports start="N" and nested indented sub-items!)
+    if (/^[-*•]\s+/.test(trimmed) || /^\d+[.)]\s+/.test(trimmed)) {
+      const renderListBlock = (baseIndent) => {
+        const isOrdered = /^\s*\d+[.)]\s+/.test(lines[i]);
+        let startAttr = "";
+        if (isOrdered) {
+          const mStart = lines[i].match(/^\s*(\d+)[.)]\s+/);
+          const startNum = mStart ? parseInt(mStart[1], 10) : 1;
+          if (startNum !== 1 && Number.isFinite(startNum)) {
+            startAttr = ` start="${startNum}"`;
+          }
+        }
+        const items = [];
+        while (i < lines.length) {
+          const ln = lines[i];
+          const mItem = ln.match(/^(\s*)(?:([-*•])|(\d+)[.)])\s+(.*)$/);
+          if (!mItem) break;
+          const indent = mItem[1].replace(/\t/g, "  ").length;
+          if (indent < baseIndent) break;
+          if (indent > baseIndent) {
+            // Nested sub-list belongs inside the previous <li>
+            const nestedHtml = renderListBlock(indent);
+            if (items.length) {
+              items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, () => `${nestedHtml}</li>`);
+            } else {
+              items.push(`<li>${nestedHtml}</li>`);
+            }
+            continue;
+          }
+          const itemOrdered = Boolean(mItem[3]);
+          if (itemOrdered !== isOrdered) break;
+          items.push(`<li>${renderInlineFormatting(mItem[4])}</li>`);
+          i++;
+        }
+        return isOrdered ? `<ol${startAttr}>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`;
+      };
+      const firstIndent = (lines[i].match(/^(\s*)/)?.[1] || "").replace(/\t/g, "  ").length;
+      out.push(renderListBlock(firstIndent));
       continue;
     }
 

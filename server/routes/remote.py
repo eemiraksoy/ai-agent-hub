@@ -61,7 +61,7 @@ def register_remote_routes(app: web.Application, hub: OrchestratorHub) -> None:
             want_on = bool(body["enabled"])
             if want_on and not hub.remote_auth.has_pin():
                 return web.json_response(
-                    {"error": "Uzaktan erişimi açmak için önce en az 4 haneli bir PIN belirleyin."},
+                    {"error": "Uzaktan erişimi açmak için önce en az 6 haneli bir PIN belirleyin."},
                     status=400,
                 )
             hub.remote_auth.set_enabled(want_on)
@@ -81,7 +81,7 @@ def register_remote_routes(app: web.Application, hub: OrchestratorHub) -> None:
             )
         if not hub.remote_auth.has_pin():
             return web.json_response(
-                {"error": "İnternet tünelini açmadan önce güvenlik için en az 4 haneli bir PIN belirleyin."},
+                {"error": "İnternet tünelini açmadan önce güvenlik için en az 6 haneli bir PIN belirleyin."},
                 status=400,
             )
         if not hub.remote_auth.is_enabled():

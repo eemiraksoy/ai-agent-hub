@@ -253,18 +253,28 @@ class AttachmentService:
     def _extract_archive_to_dir(archive_path: Path, tmp_root: Path) -> None:
         ext = archive_path.suffix.lower()
         if ext == ".zip":
+            resolved_root = tmp_root.resolve()
+            max_file = 25 * 1024 * 1024
+            max_total = 100 * 1024 * 1024
+            total_written = 0
             with zipfile.ZipFile(archive_path, "r") as zf:
                 for info in zf.infolist():
                     if info.is_dir():
                         continue
-                    target = (tmp_root / info.filename).resolve()
-                    if not str(target).startswith(str(tmp_root)):
+                    # Pre-check declared uncompressed size BEFORE reading into memory (zip-bomb guard)
+                    if info.file_size > max_file or (total_written + info.file_size) > max_total:
                         continue
-                    data = zf.read(info)
-                    if len(data) > 25 * 1024 * 1024:
+                    target = (resolved_root / info.filename).resolve()
+                    if not target.is_relative_to(resolved_root):
+                        continue
+                    # Stream-read with hard cap so forged ZipInfo.file_size headers cannot bypass limit
+                    with zf.open(info, "r") as src_f:
+                        data = src_f.read(max_file + 1)
+                    if len(data) > max_file or (total_written + len(data)) > max_total:
                         continue
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(data)
+                    total_written += len(data)
             return
 
         # Try external extractors for .rar / .7z / .tar / .tgz

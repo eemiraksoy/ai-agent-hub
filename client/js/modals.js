@@ -1,4 +1,5 @@
 import { apiFetch } from "./api.js";
+import { renderMessages } from "./messages.js";
 import { loadRemoteStatus } from "./remote.js";
 import { loadHealth } from "./sidebar.js";
 import { escapeHtml, getProviderMeta, state } from "./state.js";
@@ -401,7 +402,30 @@ export function exportThreadPdf() {
     return;
   }
   document.getElementById("exportModal").classList.add("hidden");
-  setTimeout(() => window.print(), 150);
+  const printTid = state.activeThread.id;
+  const prevVisible = state.visibleMessageCount;
+  const needExpand = state.messages.length > prevVisible;
+  if (needExpand) {
+    state.visibleMessageCount = state.messages.length;
+    renderMessages(false);
+  }
+  let restored = false;
+  let fallbackTimer = null;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    if (fallbackTimer) clearTimeout(fallbackTimer);
+    window.removeEventListener("afterprint", restore);
+    if (needExpand && state.activeThread?.id === printTid) {
+      state.visibleMessageCount = prevVisible;
+      renderMessages(false);
+    }
+  };
+  window.addEventListener("afterprint", restore);
+  setTimeout(() => {
+    window.print();
+    fallbackTimer = setTimeout(restore, 60000);
+  }, 180);
 }
 
 export async function loadVoiceStatus() {

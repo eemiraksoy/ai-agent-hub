@@ -245,7 +245,7 @@ export function renderRemoteSettingsCard(data) {
         inputmode="numeric"
         class="search-input"
         style="flex:1;min-width:150px;font-size:12.5px;padding:6px 10px;"
-        placeholder="${data.has_pin ? "Yeni PIN gir (değiştirmek için)" : "En az 4 haneli erişim PIN'i belirle (örn: 4829)"}"
+        placeholder="${data.has_pin ? "Yeni PIN gir (en az 6 karakter)" : "En az 6 haneli erişim PIN'i belirle (örn: 482915)"}"
       />
       <button type="button" id="btnSaveRemotePin" class="btn btn-sm btn-primary">${data.has_pin ? "PIN Güncelle" : "PIN Kaydet & Aç"}</button>
       ${
@@ -318,7 +318,7 @@ export function renderRemoteSettingsCard(data) {
         renderRemoteSettingsCard(res);
       } catch (err) {
         chk.checked = !chk.checked;
-        showHint(err.message || "Önce en az 4 haneli PIN belirleyin.", true);
+        showHint(err.message || "Önce en az 6 haneli PIN belirleyin.", true);
       }
     };
   }
@@ -328,8 +328,8 @@ export function renderRemoteSettingsCard(data) {
     btnPin.onclick = async () => {
       const inp = document.getElementById("remotePinInput");
       const pin = (inp?.value || "").trim();
-      if (pin.length < 4) {
-        showHint("PIN en az 4 karakter olmalıdır.", true);
+      if (pin.length < 6) {
+        showHint("PIN güvenlik gereği en az 6 karakter olmalıdır.", true);
         return;
       }
       btnPin.disabled = true;

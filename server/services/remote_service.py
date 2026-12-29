@@ -353,8 +353,8 @@ class RemoteAuthService:
 
     def set_pin(self, pin: str) -> None:
         clean = str(pin or "").strip()
-        if len(clean) < 4:
-            raise ValueError("PIN en az 4 karakter olmalıdır.")
+        if len(clean) < 6:
+            raise ValueError("PIN güvenlik gereği en az 6 karakter olmalıdır.")
         salt = os.urandom(16)
         dk = hashlib.pbkdf2_hmac("sha256", clean.encode("utf-8"), salt, 200_000)
         self.db.set_setting(

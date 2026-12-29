@@ -917,7 +917,7 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r_no_pin.status, 400)
 
                 # 3) Local host sets PIN + enables remote access -> QR SVG generated
-                r_cfg = await client.post("/api/remote/config", json={"pin": "4829", "enabled": True})
+                r_cfg = await client.post("/api/remote/config", json={"pin": "482915", "enabled": True})
                 self.assertEqual(r_cfg.status, 200)
                 cfg_data = await r_cfg.json()
                 self.assertTrue(cfg_data["enabled"] and cfg_data["has_pin"])
@@ -933,7 +933,7 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 # 5) Wrong PIN -> 401; Right PIN -> 200 + HttpOnly cookie -> remote API works!
                 r_bad = await client.post("/api/remote/login", json={"pin": "0000"}, headers=rem_hdr)
                 self.assertEqual(r_bad.status, 401)
-                r_ok = await client.post("/api/remote/login", json={"pin": "4829"}, headers=rem_hdr)
+                r_ok = await client.post("/api/remote/login", json={"pin": "482915"}, headers=rem_hdr)
                 self.assertEqual(r_ok.status, 200)
                 r_authed = await client.get("/api/threads", headers=rem_hdr)
                 self.assertEqual(r_authed.status, 200)
@@ -1192,7 +1192,7 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r_funnel_unauth.status, 401)
 
                 # 3) Remote authenticated device CANNOT call host-only RCE/management routes (403)
-                r_ok_again = await client.post("/api/remote/login", json={"pin": "4829"}, headers=rem_hdr)
+                r_ok_again = await client.post("/api/remote/login", json={"pin": "482915"}, headers=rem_hdr)
                 self.assertEqual(r_ok_again.status, 200)
                 for path, payload in (
                     ("/api/fs/open", {"path": "C:\\Windows\\notepad.exe", "action": "open"}),
@@ -1214,7 +1214,7 @@ class TestMultiSendAndSchedules(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r_bf.status, 401)
                 r_bf_locked = await client.post(
                     "/api/remote/login",
-                    json={"pin": "4829"},
+                    json={"pin": "482915"},
                     headers={"CF-Connecting-IP": "203.0.113.200"},
                 )
                 self.assertEqual(r_bf_locked.status, 401)
@@ -2150,6 +2150,87 @@ class TestPaket3ReliabilityDataSafetyV191(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(r2["ok"])
             self.assertIn("Önemli ara hesap: K=1.42", r2["text"])
             self.assertIn("Beklenmeyen Sunucu Hatası", r2["text"])
+
+
+class TestPaket4SecurityPdfMarkdownV192(unittest.TestCase):
+    """Regression tests for Paket 4 (Y12 6-char PIN, zip-bomb/traversal guard, git -z)."""
+
+    def test_y12_pin_requires_at_least_6_chars_and_legacy_4_digit_still_verifies(self) -> None:
+        import base64 as _b64
+        import hashlib as _hl
+        import os as _os
+        from server.services.remote_service import RemoteAuthService
+
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            auth = RemoteAuthService(db)
+            with self.assertRaises(ValueError):
+                auth.set_pin("1234")
+            with self.assertRaises(ValueError):
+                auth.set_pin("12345")
+            auth.set_pin("123456")
+            ok, err = auth.verify_pin("123456", client_ip="1.2.3.4")
+            self.assertTrue(ok)
+            self.assertIsNone(err)
+
+            # Legacy 4-digit PIN hash already stored in DB must continue verifying
+            salt = _os.urandom(16)
+            dk = _hl.pbkdf2_hmac("sha256", b"4829", salt, 200_000)
+            db.set_setting(
+                "remote_pin_hash",
+                {"salt": _b64.b64encode(salt).decode("ascii"), "hash": _b64.b64encode(dk).decode("ascii")},
+            )
+            ok_leg, err_leg = auth.verify_pin("4829", client_ip="1.2.3.5")
+            self.assertTrue(ok_leg)
+            self.assertIsNone(err_leg)
+
+    def test_zip_extract_blocks_traversal_and_oversize_entries(self) -> None:
+        import zipfile as _zf
+        from server.services.attachment_service import AttachmentService
+
+        with tempfile.TemporaryDirectory() as td:
+            zpath = Path(td) / "test.zip"
+            out_dir = Path(td) / "out"
+            out_dir.mkdir()
+            with _zf.ZipFile(zpath, "w", _zf.ZIP_DEFLATED) as z:
+                z.writestr("safe.txt", "hello safe")
+                z.writestr("../escape.txt", "should never escape")
+                # 26 MB compressible entry (>25 MB per-file cap)
+                z.writestr("bomb_26mb.txt", b"A" * (26 * 1024 * 1024))
+            AttachmentService._extract_archive_to_dir(zpath, out_dir)
+            self.assertTrue((out_dir / "safe.txt").is_file())
+            self.assertFalse((Path(td) / "escape.txt").exists())
+            self.assertFalse((out_dir / "bomb_26mb.txt").exists())
+
+    def test_git_status_porcelain_z_handles_spaces_turkish_and_renames(self) -> None:
+        import shutil as _sh
+        import subprocess as _sp
+        from server.services.diff_service import WorkspaceDiffService
+
+        git_exe = _sh.which("git")
+        if not git_exe:
+            self.skipTest("git not installed")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            root.mkdir()
+            _sp.run([git_exe, "init"], cwd=str(root), check=True, capture_output=True)
+            _sp.run([git_exe, "config", "user.email", "t@t.local"], cwd=str(root), check=True, capture_output=True)
+            _sp.run([git_exe, "config", "user.name", "Tester"], cwd=str(root), check=True, capture_output=True)
+            (root / "eski ad.txt").write_text("merhaba\n", encoding="utf-8")
+            _sp.run([git_exe, "add", "."], cwd=str(root), check=True, capture_output=True)
+            _sp.run([git_exe, "commit", "-m", "init"], cwd=str(root), check=True, capture_output=True)
+
+            # Rename with spaces + add Turkish filename
+            _sp.run([git_exe, "mv", "eski ad.txt", "yeni ad.txt"], cwd=str(root), check=True, capture_output=True)
+            (root / "ğüşöçı notu.txt").write_text("içerik\n", encoding="utf-8")
+
+            svc = WorkspaceDiffService()
+            diff = svc.get_workspace_diff("tid-git-z", str(root))
+            self.assertEqual(diff["engine"], "git")
+            paths = {f["path"] for f in diff["files"]}
+            self.assertIn("yeni ad.txt", paths)
+            self.assertIn("ğüşöçı notu.txt", paths)
+            self.assertNotIn("eski ad.txt", paths)
 
 
 if __name__ == "__main__":

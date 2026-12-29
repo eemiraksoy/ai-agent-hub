@@ -174,7 +174,7 @@ class WorkspaceDiffService:
             branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else None
 
             status_proc = subprocess.run(
-                [git_exe, "-c", "core.quotepath=false", "status", "--porcelain"],
+                [git_exe, "-c", "core.quotepath=false", "status", "--porcelain", "-z"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -199,11 +199,19 @@ class WorkspaceDiffService:
             unified = diff_proc.stdout if diff_proc.returncode == 0 else ""
 
             files: list[dict[str, Any]] = []
-            for ln in status_proc.stdout.splitlines():
-                if len(ln) < 4:
+            entries = status_proc.stdout.split("\0")
+            idx = 0
+            while idx < len(entries):
+                ent = entries[idx]
+                idx += 1
+                if len(ent) < 4:
                     continue
-                code = ln[:2].strip()
-                rel_path = ln[3:].strip()
+                xy = ent[:2]
+                code = xy.strip()
+                rel_path = ent[3:]
+                # In -z mode, renames/copies ('R'/'C') emit a second NUL-delimited old path entry
+                if ("R" in xy or "C" in xy) and idx < len(entries):
+                    idx += 1
                 st = "added" if "?" in code or "A" in code else ("deleted" if "D" in code else "modified")
                 files.append({"path": rel_path, "status": st, "additions": 0, "deletions": 0})
 

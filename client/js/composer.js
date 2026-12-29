@@ -15,6 +15,7 @@ import {
   clearThreadDraft,
   getCurrentDraftKey,
   getThreadAttachmentsRef,
+  invalidatePendingThreadSelect,
   renderQuotas,
   renderSidebarList,
   renderTopbar,
@@ -29,6 +30,7 @@ import { escapeHtml, formatBytes, state } from "./state.js";
 // Flows: Start New Chat vs Start New Project (Agent)
 // ------------------------------------------------------------------
 export function startNewChatFlow() {
+  invalidatePendingThreadSelect();
   saveCurrentThreadDraft();
   state.activeThread = null;
   state.messages = [];

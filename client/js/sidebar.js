@@ -307,6 +307,10 @@ export function setThreadAttachments(ownerKey, list) {
   }
 }
 
+export function invalidatePendingThreadSelect() {
+  _selectThreadReqSeq++;
+}
+
 export async function selectThread(threadId) {
   const reqSeq = ++_selectThreadReqSeq;
   closeMobileSidebar();

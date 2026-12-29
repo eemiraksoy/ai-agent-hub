@@ -65,6 +65,14 @@ export function enqueueMessageForThread(threadId, item) {
   renderMessageQueueBar();
 }
 
+export function clearThreadQueue(threadId) {
+  if (!threadId) return;
+  _loadPersistedQueues();
+  delete state.messageQueueByThread[threadId];
+  _persistQueues();
+  renderMessageQueueBar();
+}
+
 export function removeQueuedMessage(threadId, queueId) {
   if (!threadId) return;
   _loadPersistedQueues();

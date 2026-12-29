@@ -2,6 +2,7 @@ import { apiFetch, syncModelAndEffortForProvider } from "./api.js";
 import { bindAutopilotEvents, renderAutopilotConfigBar, renderAutopilotPlanCard } from "./autopilot.js";
 import {
   buildSynthesisPrompt,
+  clearThreadQueue,
   closeChatSearch,
   jumpToMessageById,
   navigateChatSearch,
@@ -85,6 +86,8 @@ import {
   toggleSidebarResponsive,
 } from "./remote.js";
 import {
+  clearThreadDraft,
+  invalidatePendingThreadSelect,
   loadQuotas,
   loadThreads,
   renderQuotas,
@@ -115,6 +118,7 @@ export function bindEvents() {
   const btnNewAgent = document.getElementById("btnNewAgent");
   if (btnNewAgent) {
     btnNewAgent.onclick = () => {
+      invalidatePendingThreadSelect();
       closeMobileSidebar();
       saveCurrentThreadDraft();
       state.activeThread = null;
@@ -237,6 +241,7 @@ export function bindEvents() {
     const addProjChatBtn = e.target.closest("[data-new-proj-name]");
     if (addProjChatBtn) {
       e.stopPropagation();
+      invalidatePendingThreadSelect();
       const pName = addProjChatBtn.getAttribute("data-new-proj-name");
       const pPath = addProjChatBtn.getAttribute("data-new-proj-path") || null;
       state.activeThread = null;
@@ -291,7 +296,10 @@ export function bindEvents() {
       const tid = delBtn.getAttribute("data-del-tid");
       if (confirm("Bu oturumu silmek istediğinize emin misiniz?")) {
         await apiFetch(`/api/threads/${tid}`, { method: "DELETE" });
+        clearThreadQueue(tid);
+        clearThreadDraft(tid);
         if (state.activeThread && state.activeThread.id === tid) {
+          invalidatePendingThreadSelect();
           state.activeThread = null;
           state.messages = [];
           renderMessages();
@@ -837,7 +845,16 @@ export function bindEvents() {
           method: "POST",
           body: { decision: dec },
         });
-      } catch (_e) {}
+      } catch (err) {
+        const msg = String(err?.message || "");
+        if (msg.includes("410") || msg.includes("süresi dolmuş")) {
+          alert("Bu onay isteğinin süresi dolmuş veya zaten yanıtlanmış.");
+        } else {
+          btn.disabled = false;
+          alert(`Onay gönderilemedi: ${msg || "Bağlantı hatası"}`);
+          return;
+        }
+      }
       state.pendingApprovals = state.pendingApprovals.filter((a) => a.id !== aid);
       closeTrackedNotification(`approval-${aid}`);
       renderPendingApprovals();
@@ -1009,6 +1026,7 @@ export function bindEvents() {
         body: { name: folderName, path: chosenPath },
       });
       await loadThreads();
+      invalidatePendingThreadSelect();
       state.activeThread = null;
       state.messages = [];
       state.selectedMode = "agent";

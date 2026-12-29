@@ -1,6 +1,6 @@
 {
-  "version": "1.9.1",
+  "version": "1.9.2",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Paket 3 (Multi-Send Agent Koruması, Veri Kaybı Önleme & DB/Diff/WS): Y8 Agent Multi-Send sıralı+checkpoint, akış sırasında 4sn DB kaydı, taslak & kuyruk localStorage kalıcılığı, zamanlayıcı çakışma yeniden kuyruklama, hafıza sürüm farkı, proje ad/yol ayrımı, Türkçe git diff, WS onay kartı geri yükleme & 410 Gone"
+  "notes": "Paket 4 (Güvenlik, Tam PDF, Markdown & UX Cilası): Y12 min 6 hane PIN, zip-bomb ön boyut kontrolü, git status -z Türkçe/boşluklu yollar, PDF çıktısında tüm mesajlar, Markdown iç içe listeler & start=N, WS kopma uyarısı & 401 giriş yönlendirme, onay 410 uyarısı"
 }
