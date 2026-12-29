@@ -5,6 +5,46 @@ import { escapeHtml, getProviderMeta, state } from "./state.js";
 // ------------------------------------------------------------------
 // 1. Mesaj Kuyruğu (Message Queue while AI is running)
 // ------------------------------------------------------------------
+const _QUEUE_STORAGE_KEY = "relay_msg_queue_v1";
+
+function _loadPersistedQueues() {
+  try {
+    const raw = localStorage.getItem(_QUEUE_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const fresh = {};
+    if (parsed && typeof parsed === "object") {
+      for (const [tid, arr] of Object.entries(parsed)) {
+        if (Array.isArray(arr) && arr.length) {
+          fresh[tid] = arr;
+        }
+      }
+    }
+    state.messageQueueByThread = fresh;
+  } catch {}
+}
+
+function _persistQueues() {
+  try {
+    const slim = {};
+    for (const [tid, arr] of Object.entries(state.messageQueueByThread || {})) {
+      if (Array.isArray(arr) && arr.length) slim[tid] = arr;
+    }
+    localStorage.setItem(_QUEUE_STORAGE_KEY, JSON.stringify(slim));
+  } catch {}
+}
+
+if (typeof localStorage !== "undefined") {
+  _loadPersistedQueues();
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === _QUEUE_STORAGE_KEY) {
+      _loadPersistedQueues();
+      renderMessageQueueBar();
+    }
+  });
+}
+
 export function getThreadQueue(threadId) {
   if (!threadId) return [];
   if (!state.messageQueueByThread[threadId]) {
@@ -15,18 +55,22 @@ export function getThreadQueue(threadId) {
 
 export function enqueueMessageForThread(threadId, item) {
   if (!threadId || !item) return;
+  _loadPersistedQueues();
   const q = getThreadQueue(threadId);
   q.push({
     id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     ...item,
   });
+  _persistQueues();
   renderMessageQueueBar();
 }
 
 export function removeQueuedMessage(threadId, queueId) {
   if (!threadId) return;
+  _loadPersistedQueues();
   const q = getThreadQueue(threadId);
   state.messageQueueByThread[threadId] = q.filter((x) => x.id !== queueId);
+  _persistQueues();
   renderMessageQueueBar();
 }
 
@@ -68,48 +112,92 @@ export function renderMessageQueueBar() {
 
 export async function flushNextQueuedMessage(threadId, sendMessageFn) {
   if (!threadId) return;
-  const q = getThreadQueue(threadId);
-  if (!q.length) return;
   if (state.activeThreadIds.has(threadId)) return;
 
-  const next = q.shift();
-  renderMessageQueueBar();
-  if (!next) return;
+  const _doFlush = async () => {
+    // Re-read latest queue from localStorage inside lock so multi-tab never double-sends!
+    _loadPersistedQueues();
+    const q = getThreadQueue(threadId);
+    if (!q.length || state.activeThreadIds.has(threadId)) return;
 
-  // If user is currently viewing this thread, route through normal sendMessage for optimistic UI
-  if (state.activeThread && state.activeThread.id === threadId && typeof sendMessageFn === "function") {
-    state.selectedProvider = next.provider || state.selectedProvider;
-    state.selectedModel = next.model ?? state.selectedModel;
-    state.selectedEffort = next.effort ?? state.selectedEffort;
-    await sendMessageFn(next.text, next.provider, {
-      attachments: next.attachments || [],
-      model: next.model,
-      effort: next.effort,
-      mode: next.mode,
-      referenced_thread_ids: next.referenced_thread_ids || [],
-    });
-    return;
+    const next = q.shift();
+    _persistQueues();
+    renderMessageQueueBar();
+    if (!next) return;
+
+    // If user is currently viewing this thread, route through normal sendMessage for optimistic UI
+    if (state.activeThread && state.activeThread.id === threadId && typeof sendMessageFn === "function") {
+      state.selectedProvider = next.provider || state.selectedProvider;
+      state.selectedModel = next.model ?? state.selectedModel;
+      state.selectedEffort = next.effort ?? state.selectedEffort;
+      try {
+        await sendMessageFn(next.text, next.provider, {
+          attachments: next.attachments || [],
+          model: next.model,
+          effort: next.effort,
+          mode: next.mode,
+          referenced_thread_ids: next.referenced_thread_ids || [],
+        });
+      } catch (err) {
+        // Reload latest disk state before restoring so another tab's edits are never clobbered
+        _loadPersistedQueues();
+        const freshQ = getThreadQueue(threadId);
+        freshQ.unshift(next);
+        _persistQueues();
+        renderMessageQueueBar();
+        console.error("Queued message send failed (restored to queue):", err);
+      }
+      return;
+    }
+
+    // Background thread: fire directly via API so queued work still runs seamlessly!
+    try {
+      await apiFetch(`/api/threads/${threadId}/messages`, {
+        method: "POST",
+        body: {
+          content: next.text,
+          provider: next.provider,
+          model: next.model,
+          reasoning_effort: next.effort,
+          mode: next.mode || "chat",
+          project_path: next.project_path || null,
+          handoff_strategy: next.handoff_strategy || "auto",
+          attachment_ids: (next.attachments || []).map((a) => a.id),
+          approval_policy: next.approval_policy || state.approvalPolicy || "auto",
+          referenced_thread_ids: next.referenced_thread_ids || [],
+        },
+      });
+    } catch (err) {
+      _loadPersistedQueues();
+      const freshQ = getThreadQueue(threadId);
+      freshQ.unshift(next);
+      _persistQueues();
+      renderMessageQueueBar();
+      console.error("Queued message send failed (restored to queue):", err);
+    }
+  };
+
+  if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
+    await navigator.locks.request(
+      `relay_queue_flush_${threadId}`,
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) return;
+        await _doFlush();
+      }
+    );
+  } else {
+    await _doFlush();
   }
+}
 
-  // Background thread: fire directly via API so queued work still runs seamlessly!
-  try {
-    await apiFetch(`/api/threads/${threadId}/messages`, {
-      method: "POST",
-      body: {
-        content: next.text,
-        provider: next.provider,
-        model: next.model,
-        reasoning_effort: next.effort,
-        mode: next.mode || "chat",
-        project_path: next.project_path || null,
-        handoff_strategy: next.handoff_strategy || "auto",
-        attachment_ids: (next.attachments || []).map((a) => a.id),
-        approval_policy: next.approval_policy || state.approvalPolicy || "auto",
-        referenced_thread_ids: next.referenced_thread_ids || [],
-      },
-    });
-  } catch (err) {
-    console.error("Queued message send failed:", err);
+export async function flushIdleQueuedThreads(sendMessageFn) {
+  _loadPersistedQueues();
+  const tids = Object.keys(state.messageQueueByThread || {});
+  for (const tid of tids) {
+    if (!state.activeThreadIds.has(tid) && getThreadQueue(tid).length > 0) {
+      await flushNextQueuedMessage(tid, sendMessageFn);
+    }
   }
 }
 

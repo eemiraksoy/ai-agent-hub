@@ -443,8 +443,14 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         body = await request.json() if request.can_read_body else {}
         decision = "accept" if str(body.get("decision") or "").lower() == "accept" else "decline"
         fut = hub.pending_approvals.get(aid)
-        if fut and not fut.done():
-            fut.set_result(decision)
+        if not fut or fut.done():
+            hub._pending_approval_payloads.pop(aid, None)
+            return web.json_response(
+                {"ok": False, "expired": True, "error": "Onay isteğinin süresi dolmuş veya zaten yanıtlanmış."},
+                status=410,
+            )
+        fut.set_result(decision)
+        hub._pending_approval_payloads.pop(aid, None)
         await hub.broadcast(
             {"type": "approval_resolved", "approval_id": aid, "decision": decision}
         )

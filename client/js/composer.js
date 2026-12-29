@@ -12,6 +12,7 @@ import { closeDiffDrawer, openProjectModal } from "./modals.js";
 import { loadScheduledTasks, renderActiveFeatureChips, renderFeatureBars } from "./multi_schedule.js";
 import { ensureNotificationPermission } from "./notifications.js";
 import {
+  clearThreadDraft,
   getCurrentDraftKey,
   getThreadAttachmentsRef,
   renderQuotas,
@@ -443,7 +444,7 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
       input.style.height = "auto";
       state.pendingAttachments = [];
       clearReferencedThreads();
-      delete state.draftsByThread[draftKeyBeforeQueue];
+      clearThreadDraft(draftKeyBeforeQueue);
       renderPendingAttachments();
     }
     return;
@@ -464,7 +465,7 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
     input.value = "";
     input.style.height = "auto";
     state.pendingAttachments = [];
-    delete state.draftsByThread[draftKeyBeforeSend];
+    clearThreadDraft(draftKeyBeforeSend);
     renderPendingAttachments();
     try {
       const thread = await ensureActiveThread();
@@ -519,7 +520,7 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
     input.value = "";
     input.style.height = "auto";
     state.pendingAttachments = [];
-    delete state.draftsByThread[draftKeyBeforeSend];
+    clearThreadDraft(draftKeyBeforeSend);
     renderPendingAttachments();
 
     // Optimistic UI for Multi-Send too
@@ -595,7 +596,7 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
     input.value = "";
     input.style.height = "auto";
     state.pendingAttachments = [];
-    delete state.draftsByThread[draftKeyBeforePlan];
+    clearThreadDraft(draftKeyBeforePlan);
     renderPendingAttachments();
     const ok = await generateAutopilotPlanFromComposer(text, readyAtts);
     if (!ok) {
@@ -621,7 +622,7 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
     input.style.height = "auto";
     state.pendingAttachments = [];
     clearReferencedThreads();
-    delete state.draftsByThread[draftKeyBeforeSend];
+    clearThreadDraft(draftKeyBeforeSend);
     renderPendingAttachments();
   }
 
@@ -694,6 +695,8 @@ export async function sendMessage(overrideText = null, overrideProvider = null, 
       input.value = text;
       state.pendingAttachments = readyAtts;
       renderPendingAttachments();
+    } else {
+      throw err;
     }
   }
 }

@@ -4,6 +4,8 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
+from aiohttp import web
+
 from server.types import VALID_PROVIDERS
 
 if TYPE_CHECKING:
@@ -18,6 +20,7 @@ class SchedulerMixin:
             try:
                 now_ms = int(time.time() * 1000)
                 pending = self.db.list_scheduled_tasks(status="pending")
+                dispatched_threads: set[str] = set()
                 for task in pending:
                     trig = str(task.get("trigger_type") or "time")
                     if trig == "on_pc_online":
@@ -26,8 +29,9 @@ class SchedulerMixin:
                     elif task["scheduled_for"] > now_ms:
                         continue
                     tid = task["thread_id"]
-                    if self.is_thread_busy(tid):
+                    if self.is_thread_busy(tid) or tid in dispatched_threads:
                         continue
+                    dispatched_threads.add(tid)
                     updated = self.db.update_scheduled_task(
                         task["id"],
                         status="running",
@@ -48,12 +52,14 @@ class SchedulerMixin:
         """Immediately starts any pending 'on_pc_online' tasks once Windows PC Worker connects."""
         started = 0
         now_ms = int(time.time() * 1000)
+        dispatched_threads: set[str] = set()
         for task in self.db.list_scheduled_tasks(status="pending"):
             if str(task.get("trigger_type") or "time") != "on_pc_online":
                 continue
             tid = task["thread_id"]
-            if self.is_thread_busy(tid):
+            if self.is_thread_busy(tid) or tid in dispatched_threads:
                 continue
+            dispatched_threads.add(tid)
             updated = self.db.update_scheduled_task(task["id"], status="running", executed_at=now_ms)
             if updated:
                 await self.broadcast({"type": "scheduled_task_updated", "task": updated})
@@ -114,6 +120,13 @@ class SchedulerMixin:
                 )
             if final_task:
                 await self.broadcast({"type": "scheduled_task_updated", "task": final_task})
+        except web.HTTPConflict:
+            # Thread became busy before dispatch -> re-queue to pending instead of failing permanently!
+            requeued = self.db.update_scheduled_task(
+                task["id"], status="pending", error=None
+            )
+            if requeued:
+                await self.broadcast({"type": "scheduled_task_updated", "task": requeued})
         except Exception as exc:
             failed = self.db.update_scheduled_task(
                 task["id"], status="failed", error=str(exc)

@@ -1,6 +1,6 @@
 import { apiFetch } from "./api.js";
 import { renderAutopilotPlanCard, showAutopilotNotification, updateAutopilotLiveActivity } from "./autopilot.js";
-import { flushNextQueuedMessage } from "./chat_tools.js";
+import { flushIdleQueuedThreads, flushNextQueuedMessage } from "./chat_tools.js";
 import { sendMessage } from "./composer.js";
 import { loadMemories } from "./memory.js";
 import {
@@ -129,6 +129,18 @@ export function handleWsEvent(ev) {
     state.activeThreadIds = new Set(ev.active_thread_ids || []);
     if (ev.bridge) updatePcBridgeUi(ev.bridge);
     updateRunningUi();
+    // Restore any pending approval cards after page refresh / WS reconnect
+    if (Array.isArray(ev.pending_approvals)) {
+      for (const apEv of ev.pending_approvals) {
+        if (apEv && apEv.approval && apEv.approval.id) {
+          handleWsEvent(apEv);
+        }
+      }
+    }
+    // Flush any persisted queued messages for threads that are now idle (e.g. finished while tab was closed)
+    setTimeout(() => {
+      flushIdleQueuedThreads(sendMessage);
+    }, 300);
     if (wasReconnecting) {
       // Recover notifications for any thread that finished while WS was disconnected
       for (const oldTid of prevActiveIds) {
@@ -184,8 +196,12 @@ export function handleWsEvent(ev) {
     }
     if (state.activeThread && state.activeThread.id === ev.thread_id) {
       if (ev.thread) state.activeThread = ev.thread;
-      renderMessages(false);
-      renderTopbar();
+      if (ev.cancelled) {
+        _resyncActiveThreadAfterWake();
+      } else {
+        renderMessages(false);
+        renderTopbar();
+      }
       loadQuotas(true);
     }
     renderSidebarList();

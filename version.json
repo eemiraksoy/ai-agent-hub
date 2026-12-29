@@ -1,6 +1,6 @@
 {
-  "version": "1.9.0",
+  "version": "1.9.1",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Paket 2 (Sağlayıcılar, İptal/Onay & Otopilot): Y1 Gemini ask sandbox, Y2 retry bağlam koruma, Y3-Y4 Codex ask read-only & iptal/çökme hata kodu, Y5-Y7 Otopilot durdur/duraklat/başarısız faz düzeltmeleri, Y11 Claude auth cache, quota agy süreç temizliği"
+  "notes": "Paket 3 (Multi-Send Agent Koruması, Veri Kaybı Önleme & DB/Diff/WS): Y8 Agent Multi-Send sıralı+checkpoint, akış sırasında 4sn DB kaydı, taslak & kuyruk localStorage kalıcılığı, zamanlayıcı çakışma yeniden kuyruklama, hafıza sürüm farkı, proje ad/yol ayrımı, Türkçe git diff, WS onay kartı geri yükleme & 410 Gone"
 }

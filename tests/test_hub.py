@@ -1968,5 +1968,189 @@ class TestPaket2ProvidersAutopilotV190(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls, ["dead-codex-sess", None])
 
 
+class TestPaket3ReliabilityDataSafetyV191(unittest.IsolatedAsyncioTestCase):
+    """Regression tests for Paket 3 (Y8 Agent Multi-Send, stream persistence, scheduler, DB, WS approvals)."""
+
+    def test_memory_dedup_keeps_different_versions_and_numbers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            m1 = db.add_memory("Relay mevcut sürümü v1.8.7 olarak yayınlandı.", scope="global")
+            m2 = db.add_memory("Relay mevcut sürümü v1.8.8 olarak yayınlandı.", scope="global")
+            m3 = db.add_memory("Relay mevcut sürümü v1.8.8 olarak yayınlandı.", scope="global")
+            self.assertIsNotNone(m1)
+            self.assertIsNotNone(m2)
+            self.assertIsNone(m3)  # exact duplicate still blocked
+
+    def test_same_name_projects_disambiguated_by_path_on_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            p1 = db.upsert_project(name="RF_Lab", path=str(Path(td) / "a"))
+            p2 = db.upsert_project(name="RF_Lab", path=str(Path(td) / "b"))
+            t1 = db.create_thread(title="T1", mode="agent", project_name="RF_Lab", project_path=p1.path)
+            t2 = db.create_thread(title="T2", mode="agent", project_name="RF_Lab", project_path=p2.path)
+            db.delete_project(p1.id)
+            t1_after = db.get_thread(t1.id)
+            t2_after = db.get_thread(t2.id)
+            assert t1_after is not None and t2_after is not None
+            self.assertIsNone(t1_after.project_name)
+            self.assertEqual(t2_after.project_name, "RF_Lab")
+            self.assertEqual(t2_after.project_path, p2.path)
+
+            # Unique-name project delete MUST detach both worktree-path and pathless archive threads!
+            p_uniq = db.upsert_project(name="TekProje", path=str(Path(td) / "main"))
+            t_wt = db.create_thread(title="WT", mode="agent", project_name="TekProje", project_path=str(Path(td) / "worktree"))
+            t_arch = db.create_thread(title="Arch", mode="chat", project_name="TekProje", project_path=None)
+            db.delete_project(p_uniq.id)
+            self.assertIsNone(db.get_thread(t_wt.id).project_name)  # type: ignore[union-attr]
+            self.assertIsNone(db.get_thread(t_arch.id).project_name)  # type: ignore[union-attr]
+
+    async def test_expired_approval_returns_410_and_scheduler_requeues_409(self) -> None:
+        from aiohttp.test_utils import TestClient, TestServer
+        from server.app import HUB_KEY
+
+        with tempfile.TemporaryDirectory() as td:
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            async with TestClient(TestServer(app)) as client:
+                r = await client.post(
+                    "/api/approvals/nonexistent-id",
+                    json={"decision": "accept"},
+                    headers={"X-Relay-Client": "1"},
+                )
+                self.assertEqual(r.status, 410)
+                body = await r.json()
+                self.assertTrue(body.get("expired"))
+
+            # Scheduler 409 conflict re-queues task to pending instead of failed
+            th = db.create_thread(title="Sched 409", mode="chat", active_provider="codex")
+            task = db.create_scheduled_task(
+                thread_id=th.id,
+                content="Zamanlı iş",
+                provider="codex",
+                scheduled_for=0,
+            )
+            hub.active_runs[th.id] = {"run_id": "busy", "provider": "codex"}
+            await hub._fire_scheduled_task(task)
+            hub.active_runs.pop(th.id, None)
+            after_tasks = db.list_scheduled_tasks(thread_id=th.id)
+            self.assertEqual(after_tasks[0]["status"], "pending")
+
+    async def test_y8_agent_multi_send_runs_sequentially_and_preserves_partial_on_crash(self) -> None:
+        import asyncio
+        from server.app import HUB_KEY
+        from server.providers.base import AdapterRunResult
+
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "ws"
+            proj.mkdir()
+            (proj / "app.py").write_text("x = 0\n", encoding="utf-8")
+
+            db = HubDatabase(db_path=Path(td) / "hub.sqlite")
+            app = create_app(db=db)
+            hub = app[HUB_KEY]
+            th = db.create_thread(title="Agent Multi", mode="agent", project_path=str(proj), active_provider="codex")
+
+            in_flight = 0
+            max_concurrent = 0
+
+            class _SeqAdapter:
+                def __init__(self, name: str) -> None:
+                    self.label = name
+
+                def resolve_binary(self) -> str:
+                    return f"{self.label}.exe"
+
+                def get_model_catalog(self):
+                    return {"models": [{"id": "m1", "efforts": []}], "default_model": "m1"}
+
+                async def run_turn(self, **kwargs):
+                    nonlocal in_flight, max_concurrent
+                    in_flight += 1
+                    max_concurrent = max(max_concurrent, in_flight)
+                    await asyncio.sleep(0.05)
+                    (proj / "app.py").write_text(f"x = '{self.label}'\n", encoding="utf-8")
+                    in_flight -= 1
+                    return AdapterRunResult(text=f"{self.label} done", exit_code=0, modified_files=["app.py"])
+
+            hub.adapters["codex"] = _SeqAdapter("codex")  # type: ignore[assignment]
+            hub.adapters["claude"] = _SeqAdapter("claude")  # type: ignore[assignment]
+            loop = asyncio.get_running_loop()
+            done_f = loop.create_future()
+            await hub.execute_multi_turn(
+                thread_id=th.id,
+                user_content="Düzenle",
+                providers=["codex", "claude"],
+                mode="agent",
+                project_path=str(proj),
+                done_future=done_f,
+            )
+            res = await asyncio.wait_for(done_f, timeout=5.0)
+            self.assertTrue(res["ok"])
+            self.assertEqual(max_concurrent, 1)  # Strictly sequential in Agent mode!
+            # Verify each provider's assistant message got a real checkpoint!
+            msgs_after = [m for m in db.list_messages(th.id) if m.role == "assistant"]
+            self.assertEqual(len(msgs_after), 2)
+            for am in msgs_after:
+                self.assertIn("checkpoint", am.handoff_meta or {})
+                cp_data = hub.checkpoint_service.load_checkpoint(th.id, am.id)
+                self.assertIsNotNone(cp_data)
+
+            # Sequential Agent Multi-Send cancel during first provider leaves ZERO blank messages!
+            th_c = db.create_thread(title="Agent Multi Cancel", mode="agent", project_path=str(proj), active_provider="codex")
+
+            class _CancelFirstAdapter:
+                label = "Codex"
+
+                def resolve_binary(self) -> str:
+                    return "codex.exe"
+
+                def get_model_catalog(self):
+                    return {"models": [{"id": "m1", "efforts": []}], "default_model": "m1"}
+
+                async def run_turn(self, **kwargs):
+                    hub.cancel_thread_run(th_c.id)
+                    return AdapterRunResult(text="Birinci yarıda", exit_code=1, cancelled=True)
+
+            hub.adapters["codex"] = _CancelFirstAdapter()  # type: ignore[assignment]
+            done_c = loop.create_future()
+            await hub.execute_multi_turn(
+                thread_id=th_c.id,
+                user_content="Düzenle",
+                providers=["codex", "claude"],
+                mode="agent",
+                project_path=str(proj),
+                done_future=done_c,
+            )
+            res_c = await asyncio.wait_for(done_c, timeout=5.0)
+            self.assertFalse(res_c["ok"])
+            self.assertTrue(res_c["cancelled"])
+            for am in [m for m in db.list_messages(th_c.id) if m.role == "assistant"]:
+                self.assertTrue(am.content.strip(), "Cancelled multi-send must not leave blank messages!")
+
+            # Stream crash preserves partial text instead of overwriting
+            class _CrashAfterDeltaAdapter:
+                label = "Codex"
+
+                def resolve_binary(self) -> str:
+                    return "codex.exe"
+
+                def get_model_catalog(self):
+                    return {"models": [{"id": "m1", "efforts": []}], "default_model": "m1"}
+
+                async def run_turn(self, **kwargs):
+                    await kwargs["on_event"]({"type": "text_delta", "delta": "Önemli ara hesap: K=1.42"})
+                    raise RuntimeError("beklenmeyen kesinti")
+
+            th2 = db.create_thread(title="Crash Partial", mode="chat", active_provider="codex")
+            hub.adapters["codex"] = _CrashAfterDeltaAdapter()  # type: ignore[assignment]
+            done2 = loop.create_future()
+            await hub.execute_turn(thread_id=th2.id, user_content="Hesapla", provider="codex", done_future=done2)
+            r2 = await asyncio.wait_for(done2, timeout=5.0)
+            self.assertFalse(r2["ok"])
+            self.assertIn("Önemli ara hesap: K=1.42", r2["text"])
+            self.assertIn("Beklenmeyen Sunucu Hatası", r2["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

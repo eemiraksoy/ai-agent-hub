@@ -71,6 +71,7 @@ class OrchestratorHub(
             ),
         }
         self.pending_approvals: dict[str, asyncio.Future[str]] = {}
+        self._pending_approval_payloads: dict[str, dict[str, Any]] = {}
         self._thread_approvals: dict[str, set[str]] = {}
 
     def is_thread_busy(self, thread_id: str) -> bool:
@@ -80,6 +81,7 @@ class OrchestratorHub(
         aids = list(self._thread_approvals.pop(thread_id, set()))
         count = 0
         for aid in aids:
+            self._pending_approval_payloads.pop(aid, None)
             fut = self.pending_approvals.pop(aid, None)
             if fut and not fut.done():
                 fut.set_result("decline")

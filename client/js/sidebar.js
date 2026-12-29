@@ -197,8 +197,48 @@ export async function syncLocalHistory(showToast = false) {
   }
 }
 
+const _DRAFT_STORAGE_KEY = "relay_drafts_v1";
+let _selectThreadReqSeq = 0;
+
+function _loadPersistedDrafts() {
+  try {
+    const raw = localStorage.getItem(_DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      for (const [k, txt] of Object.entries(parsed)) {
+        if (typeof txt === "string" && txt.trim()) {
+          state.draftsByThread[k] = { text: txt, attachments: [] };
+        }
+      }
+    }
+  } catch {}
+}
+
+function _persistDrafts() {
+  try {
+    const out = {};
+    for (const [k, v] of Object.entries(state.draftsByThread || {})) {
+      if (v && typeof v.text === "string" && v.text.trim()) {
+        out[k] = v.text.slice(0, 20000);
+      }
+    }
+    localStorage.setItem(_DRAFT_STORAGE_KEY, JSON.stringify(out));
+  } catch {}
+}
+
+if (typeof localStorage !== "undefined") {
+  _loadPersistedDrafts();
+}
+
 export function getCurrentDraftKey() {
   return state.activeThread?.id || "__new__";
+}
+
+export function clearThreadDraft(threadKey) {
+  if (!threadKey) return;
+  delete state.draftsByThread[threadKey];
+  _persistDrafts();
 }
 
 export function saveCurrentThreadDraft() {
@@ -208,6 +248,26 @@ export function saveCurrentThreadDraft() {
     text: inp ? inp.value : "",
     attachments: Array.isArray(state.pendingAttachments) ? state.pendingAttachments : [],
   };
+  _persistDrafts();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    try {
+      saveCurrentThreadDraft();
+    } catch {}
+  });
+  let _draftInputTimer = null;
+  document.addEventListener("input", (ev) => {
+    if (ev.target && ev.target.id === "promptInput") {
+      clearTimeout(_draftInputTimer);
+      _draftInputTimer = setTimeout(() => {
+        try {
+          saveCurrentThreadDraft();
+        } catch {}
+      }, 300);
+    }
+  });
 }
 
 export function restoreThreadDraft(threadKey) {
@@ -248,10 +308,13 @@ export function setThreadAttachments(ownerKey, list) {
 }
 
 export async function selectThread(threadId) {
+  const reqSeq = ++_selectThreadReqSeq;
   closeMobileSidebar();
   saveCurrentThreadDraft();
   markThreadRead(threadId);
   const data = await apiFetch(`/api/threads/${threadId}`);
+  // Guard against stale response from a slower earlier thread click overwriting the newer selection
+  if (reqSeq !== _selectThreadReqSeq) return;
   state.activeThread = data.thread;
   state.messages = data.messages || [];
   state.visibleMessageCount = 15;

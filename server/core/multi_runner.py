@@ -322,6 +322,7 @@ class MultiRunnerMixin:
             handoff = spec["handoff"]
             adapter = self.adapters[prov]
             turn_started_ms = int(time.time() * 1000)
+            last_db_flush_ts = time.monotonic()
 
             run_box = self.active_runs.get(thread_id, {})
             sub = (run_box.get("sub_runs") or {}).get(a_msg.id, {})
@@ -329,6 +330,7 @@ class MultiRunnerMixin:
             accumulated_tools: list[dict[str, Any]] = sub.get("tool_events", [])
 
             async def _on_ev(ev: dict[str, Any]) -> None:
+                nonlocal last_db_flush_ts
                 etype = ev.get("type")
                 if etype == "text_delta":
                     delta = str(ev.get("delta") or "")
@@ -336,6 +338,16 @@ class MultiRunnerMixin:
                         offset = int(sub.get("text_len", 0))
                         accumulated_text.append(delta)
                         sub["text_len"] = offset + len(delta)
+                        now_m = time.monotonic()
+                        if now_m - last_db_flush_ts >= 4.0:
+                            last_db_flush_ts = now_m
+                            try:
+                                self.db.update_message(
+                                    message_id=a_msg.id,
+                                    content="".join(accumulated_text),
+                                )
+                            except Exception:
+                                pass
                         await self.broadcast(
                             {
                                 "type": "message_delta",
@@ -378,26 +390,32 @@ class MultiRunnerMixin:
                 fut: asyncio.Future[str] = loop.create_future()
                 self.pending_approvals[aid] = fut
                 self._thread_approvals.setdefault(thread_id, set()).add(aid)
-                await self.broadcast(
-                    {
-                        "type": "approval_request",
-                        "thread_id": thread_id,
-                        "thread_title": thread.title,
-                        "provider": prov,
-                        "approval": req,
-                    }
-                )
+                ap_payload = {
+                    "type": "approval_request",
+                    "thread_id": thread_id,
+                    "thread_title": thread.title,
+                    "provider": prov,
+                    "approval": req,
+                }
+                self._pending_approval_payloads[aid] = ap_payload
+                await self.broadcast(ap_payload)
                 try:
                     return await asyncio.wait_for(fut, timeout=300.0)
                 except Exception:
                     return "decline"
                 finally:
                     self.pending_approvals.pop(aid, None)
+                    self._pending_approval_payloads.pop(aid, None)
                     t_set = self._thread_approvals.get(thread_id)
                     if t_set:
                         t_set.discard(aid)
 
             try:
+                before_snap_one: dict[str, str] | None = None
+                if thread.mode == "agent" and thread.project_path:
+                    before_snap_one = await asyncio.to_thread(
+                        self.diff_service.snapshot_single_turn, thread.project_path
+                    )
                 result = await adapter.run_turn(
                     run_id=run_id,
                     prompt=handoff.final_prompt,
@@ -505,11 +523,31 @@ class MultiRunnerMixin:
                         for m in auto_saved_mems
                     ]
 
+                cp_info_one: dict[str, Any] | None = None
+                all_mod_one = list(result.modified_files or [])
+                if thread.mode == "agent" and thread.project_path and before_snap_one is not None:
+                    def _cp_one() -> tuple[list[str], dict[str, Any] | None]:
+                        after_s = self.diff_service.snapshot_single_turn(thread.project_path)
+                        fs_c = self.diff_service.diff_between_snapshots(before_snap_one, after_s)
+                        comb = list(dict.fromkeys(all_mod_one + fs_c))
+                        cp = self.checkpoint_service.save_turn_checkpoint(
+                            thread_id=thread_id,
+                            message_id=a_msg.id,
+                            project_path=thread.project_path,
+                            before_snap=before_snap_one,
+                            after_snap=after_s,
+                            modified_files=comb,
+                        )
+                        return comb, cp
+                    all_mod_one, cp_info_one = await asyncio.to_thread(_cp_one)
+                if cp_info_one:
+                    final_meta["checkpoint"] = cp_info_one
+
                 saved_msg = self.db.update_message(
                     message_id=a_msg.id,
                     content=final_content or "*(Boş yanıt)*",
                     tool_events=result.tool_events or accumulated_tools,
-                    modified_files=result.modified_files,
+                    modified_files=all_mod_one,
                     handoff_meta=final_meta,
                     created_at=completed_at_ms,
                 )
@@ -533,7 +571,12 @@ class MultiRunnerMixin:
             except Exception as exc:
                 sub["done"] = True
                 outcomes.append({"provider": prov, "ok": False, "error": str(exc), "cancelled": False})
-                err_txt = f"**Beklenmeyen Sunucu Hatası:** {exc}"
+                partial_so_far = "".join(accumulated_text).strip()
+                err_txt = (
+                    f"{partial_so_far}\n\n---\n⚠️ **Beklenmeyen Sunucu Hatası:** {exc}"
+                    if partial_so_far
+                    else f"**Beklenmeyen Sunucu Hatası:** {exc}"
+                )
                 saved_msg = self.db.update_message(message_id=a_msg.id, content=err_txt)
                 still_running = any(
                     not s.get("done")
@@ -551,10 +594,34 @@ class MultiRunnerMixin:
                 )
 
         try:
-            await asyncio.gather(*[_run_one(s) for s in tasks_spec])
+            # Y8: In Agent mode with a real project folder, run multi-send sequentially so
+            # providers never stomp on each other's disk writes and each gets a clean checkpoint!
+            if thread.mode == "agent" and thread.project_path and len(tasks_spec) >= 2:
+                for idx_s, s in enumerate(tasks_spec):
+                    if self.active_runs.get(thread_id, {}).get("cancel_requested"):
+                        # Mark all unstarted remaining providers as cancelled so DB has no blank messages!
+                        for rem in tasks_spec[idx_s:]:
+                            rem_msg = rem["assistant_msg"]
+                            self.db.update_message(
+                                message_id=rem_msg.id,
+                                content="*(Yanıt kullanıcı tarafından durduruldu.)*",
+                            )
+                            rem_sub = (self.active_runs.get(thread_id, {}).get("sub_runs") or {}).get(rem_msg.id)
+                            if rem_sub:
+                                rem_sub["done"] = True
+                            outcomes.append(
+                                {"provider": rem["provider"], "ok": False, "error": None, "cancelled": True}
+                            )
+                        break
+                    await _run_one(s)
+            else:
+                await asyncio.gather(*[_run_one(s) for s in tasks_spec])
         finally:
             # Clear native provider sessions after multi-send so whichever AI the user
             # continues with next automatically receives ALL other AIs' replies in context!
+            any_cancelled = any(o.get("cancelled") for o in outcomes) or bool(
+                self.active_runs.get(thread_id, {}).get("cancel_requested")
+            )
             self.db.clear_all_provider_sessions(thread_id)
             self.active_runs.pop(thread_id, None)
             refreshed = self.db.get_thread(thread_id)
@@ -563,6 +630,7 @@ class MultiRunnerMixin:
                     "type": "multi_turn_finished",
                     "thread_id": thread_id,
                     "thread": refreshed.to_dict() if refreshed else None,
+                    "cancelled": any_cancelled,
                 }
             )
             if done_future and not done_future.done():
@@ -571,8 +639,8 @@ class MultiRunnerMixin:
                 errors = [f"{o['provider']}: {o['error']}" for o in outcomes if o.get("error")]
                 done_future.set_result(
                     {
-                        "ok": any_ok and not errors,
+                        "ok": any_ok and not errors and not any_cancelled,
                         "error": "; ".join(errors) if errors else None,
-                        "cancelled": all_cancelled,
+                        "cancelled": all_cancelled or any_cancelled,
                     }
                 )

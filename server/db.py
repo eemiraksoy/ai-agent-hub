@@ -422,13 +422,28 @@ class HubDatabase:
         set_clause = ", ".join(f"{k} = ?" for k in updates)
         params = list(updates.values()) + [project_id]
         with self._connect() as conn:
-            old = conn.execute("SELECT name FROM projects WHERE id = ?", (project_id,)).fetchone()
+            old = conn.execute("SELECT name, path FROM projects WHERE id = ?", (project_id,)).fetchone()
             conn.execute(f"UPDATE projects SET {set_clause} WHERE id = ?", params)
             if old and "name" in updates and updates["name"] and updates["name"] != old["name"]:
-                conn.execute(
-                    "UPDATE threads SET project_name = ? WHERE LOWER(project_name) = LOWER(?)",
-                    (updates["name"], old["name"]),
-                )
+                same_name_others = conn.execute(
+                    "SELECT COUNT(*) FROM projects WHERE LOWER(name) = LOWER(?) AND id != ?",
+                    (old["name"], project_id),
+                ).fetchone()[0]
+                if same_name_others == 0:
+                    conn.execute(
+                        "UPDATE threads SET project_name = ? WHERE LOWER(project_name) = LOWER(?)",
+                        (updates["name"], old["name"]),
+                    )
+                elif old["path"]:
+                    conn.execute(
+                        "UPDATE threads SET project_name = ? WHERE LOWER(project_name) = LOWER(?) AND LOWER(project_path) = LOWER(?)",
+                        (updates["name"], old["name"], old["path"]),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE threads SET project_name = ? WHERE LOWER(project_name) = LOWER(?) AND (project_path IS NULL OR project_path = '')",
+                        (updates["name"], old["name"]),
+                    )
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             if not row:
                 return None
@@ -448,11 +463,27 @@ class HubDatabase:
             row = conn.execute("SELECT name, path FROM projects WHERE id = ?", (project_id,)).fetchone()
             if not row:
                 return False
-            # Detach threads instead of deleting user chats
-            conn.execute(
-                "UPDATE threads SET project_name = NULL, project_path = NULL WHERE LOWER(project_name) = LOWER(?)",
-                (row["name"],),
-            )
+            same_name_others = conn.execute(
+                "SELECT COUNT(*) FROM projects WHERE LOWER(name) = LOWER(?) AND id != ?",
+                (row["name"], project_id),
+            ).fetchone()[0]
+            # If project name is unique, detach ALL threads with this name (including worktree & archive threads);
+            # only narrow by project_path when another project shares the exact same name!
+            if same_name_others == 0:
+                conn.execute(
+                    "UPDATE threads SET project_name = NULL, project_path = NULL WHERE LOWER(project_name) = LOWER(?)",
+                    (row["name"],),
+                )
+            elif row["path"]:
+                conn.execute(
+                    "UPDATE threads SET project_name = NULL, project_path = NULL WHERE LOWER(project_name) = LOWER(?) AND LOWER(project_path) = LOWER(?)",
+                    (row["name"], row["path"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE threads SET project_name = NULL, project_path = NULL WHERE LOWER(project_name) = LOWER(?) AND (project_path IS NULL OR project_path = '')",
+                    (row["name"],),
+                )
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
             return cur.rowcount > 0
 
@@ -1442,9 +1473,16 @@ class HubDatabase:
         )
         norm_new = clean.lower()
         new_words = {w for w in norm_new.split() if len(w) >= 3}
+        new_nums = re.findall(r"\d+(?:[.,]\d+)*", norm_new)
         for ex in existing:
             norm_ex = str(ex["content"] or "").lower()
-            if norm_new == norm_ex or norm_new in norm_ex or norm_ex in norm_new:
+            if norm_new == norm_ex:
+                return None
+            ex_nums = re.findall(r"\d+(?:[.,]\d+)*", norm_ex)
+            # Different version/numeric values (e.g. v1.8.7 vs v1.8.8, 2.45 GHz vs 3.5 GHz) are NOT duplicates!
+            if new_nums != ex_nums:
+                continue
+            if norm_new in norm_ex or norm_ex in norm_new:
                 return None
             ex_words = {w for w in norm_ex.split() if len(w) >= 3}
             if new_words and ex_words:

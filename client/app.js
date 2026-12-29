@@ -13,6 +13,7 @@ import {
   loadThreads,
   renderSidebarList,
   renderTopbar,
+  restoreThreadDraft,
   selectThread,
   syncLocalHistory,
   updateSidebarTabUi,
@@ -39,6 +40,9 @@ async function init() {
   applyAppearance(state.theme, state.fontSize);
   updateAppUnreadBadge();
   bindEvents();
+  if (!state.activeThread) {
+    restoreThreadDraft("__new__");
+  }
   connectWebSocket();
   renderTopbar();
   renderComposerState();

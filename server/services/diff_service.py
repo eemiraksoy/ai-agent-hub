@@ -111,10 +111,15 @@ class WorkspaceDiffService:
     def diff_between_snapshots(
         self, before: dict[str, str], after: dict[str, str]
     ) -> list[str]:
+        before_raw = getattr(before, "raw_bytes", None)
+        after_raw = getattr(after, "raw_bytes", None)
         changed: list[str] = []
         all_paths = sorted(set(before.keys()) | set(after.keys()))
         for rel in all_paths:
-            if before.get(rel) != after.get(rel):
+            if isinstance(before_raw, dict) and isinstance(after_raw, dict) and (rel in before_raw or rel in after_raw):
+                if before_raw.get(rel) != after_raw.get(rel):
+                    changed.append(rel)
+            elif before.get(rel) != after.get(rel):
                 changed.append(rel)
         return changed
 
@@ -169,7 +174,7 @@ class WorkspaceDiffService:
             branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else None
 
             status_proc = subprocess.run(
-                [git_exe, "status", "--porcelain"],
+                [git_exe, "-c", "core.quotepath=false", "status", "--porcelain"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -182,7 +187,7 @@ class WorkspaceDiffService:
                 return None
 
             diff_proc = subprocess.run(
-                [git_exe, "diff", "HEAD"],
+                [git_exe, "-c", "core.quotepath=false", "diff", "HEAD"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,

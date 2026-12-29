@@ -248,12 +248,14 @@ class TurnRunnerMixin:
         accumulated_text: list[str] = []
         accumulated_tools: list[dict[str, Any]] = []
         turn_started_ms = int(time.time() * 1000)
+        last_db_flush_ts = time.monotonic()
         if thread_id in self.active_runs:
             self.active_runs[thread_id]["text_parts"] = accumulated_text
             self.active_runs[thread_id]["tool_events"] = accumulated_tools
             self.active_runs[thread_id]["text_len"] = 0
 
         async def _on_stream_event(ev: dict[str, Any]) -> None:
+            nonlocal last_db_flush_ts
             etype = ev.get("type")
             if etype == "text_delta":
                 delta = str(ev.get("delta") or "")
@@ -263,6 +265,16 @@ class TurnRunnerMixin:
                     accumulated_text.append(delta)
                     if run_info is not None:
                         run_info["text_len"] = offset + len(delta)
+                    now_m = time.monotonic()
+                    if now_m - last_db_flush_ts >= 4.0:
+                        last_db_flush_ts = now_m
+                        try:
+                            self.db.update_message(
+                                message_id=assistant_message_id,
+                                content="".join(accumulated_text),
+                            )
+                        except Exception:
+                            pass
                     await self.broadcast(
                         {
                             "type": "message_delta",
@@ -307,22 +319,23 @@ class TurnRunnerMixin:
             fut: asyncio.Future[str] = loop.create_future()
             self.pending_approvals[aid] = fut
             self._thread_approvals.setdefault(thread_id, set()).add(aid)
-            await self.broadcast(
-                {
-                    "type": "approval_request",
-                    "thread_id": thread_id,
-                    "thread_title": thread.title,
-                    "message_id": assistant_message_id,
-                    "provider": provider,
-                    "approval": req,
-                }
-            )
+            ap_payload = {
+                "type": "approval_request",
+                "thread_id": thread_id,
+                "thread_title": thread.title,
+                "message_id": assistant_message_id,
+                "provider": provider,
+                "approval": req,
+            }
+            self._pending_approval_payloads[aid] = ap_payload
+            await self.broadcast(ap_payload)
             try:
                 return await asyncio.wait_for(fut, timeout=180.0)
             except Exception:
                 return "decline"
             finally:
                 self.pending_approvals.pop(aid, None)
+                self._pending_approval_payloads.pop(aid, None)
                 t_set = self._thread_approvals.get(thread_id)
                 if t_set:
                     t_set.discard(aid)
@@ -627,7 +640,12 @@ class TurnRunnerMixin:
                     }
                 )
         except Exception as exc:
-            err_txt = f"**Beklenmeyen Sunucu Hatası:** {exc}"
+            partial_so_far = "".join(accumulated_text).strip()
+            err_txt = (
+                f"{partial_so_far}\n\n---\n⚠️ **Beklenmeyen Sunucu Hatası:** {exc}"
+                if partial_so_far
+                else f"**Beklenmeyen Sunucu Hatası:** {exc}"
+            )
             saved_msg = self.db.update_message(
                 message_id=assistant_message_id,
                 content=err_txt,
