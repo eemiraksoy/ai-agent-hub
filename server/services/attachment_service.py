@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".tgz"}
 CONVERTIBLE_DOC_EXTS = {
     ".pdf",
@@ -115,6 +116,8 @@ class AttachmentService:
         ext = file_path.suffix.lower()
         if ext in IMAGE_EXTS:
             kind = "image"
+        elif ext in VIDEO_EXTS:
+            kind = "video"
         elif ext in CONVERTIBLE_DOC_EXTS:
             kind = "document"
         elif ext in PLAIN_TEXT_EXTS:
@@ -542,6 +545,31 @@ def build_attachment_prompt_block(
                 f'<ek_gorsel ad="{name}" dosya_yolu="{raw_path}">'
                 f"Kullanıcı bu görseli ekledi; görseli inceleyerek yanıtla."
                 f"</ek_gorsel>"
+            )
+            continue
+
+        # 2b. Video attachment -> auto-transcode compact <10 MB audio+video MP4 preview for Gemini read_file
+        if (kind == "video" or (raw_path and Path(raw_path).suffix.lower() in VIDEO_EXTS)) and raw_path and Path(raw_path).is_file():
+            raw_p = Path(raw_path)
+            _track_dir(raw_path)
+            watch_path = raw_p
+            size_mb = raw_p.stat().st_size / (1024 * 1024)
+            if size_mb > 12.0 or raw_p.suffix.lower() != ".mp4":
+                preview_p = raw_p.with_name(f"{raw_p.stem}_ai_preview.mp4")
+                if not preview_p.is_file():
+                    try:
+                        from server.scripts.make_video_preview import make_video_preview
+
+                        make_video_preview(raw_p, preview_p)
+                    except Exception:
+                        preview_p = raw_p
+                if preview_p.is_file():
+                    watch_path = preview_p
+                    size_mb = preview_p.stat().st_size / (1024 * 1024)
+            blocks.append(
+                f'<ek_video ad="{name}" dosya_yolu="{raw_path}" onizleme_yolu="{watch_path}" boyut_mb="{size_mb:.2f}">'
+                f"Kullanıcı bu videoyu ekledi. Videoyu ses ve görüntü olarak doğrudan incelemek için read_file aracıyla `{watch_path}` dosyasını açabilirsin."
+                f"</ek_video>"
             )
             continue
 

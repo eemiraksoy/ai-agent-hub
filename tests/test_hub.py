@@ -2616,6 +2616,47 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
         matched, expected = compute_term_accuracy("Cadence DCO FLL", "Cadence DCO PLL", ["Cadence", "DCO", "FLL"])
         self.assertEqual((matched, expected), (2, 3))
 
+    def test_video_preview_transcode_for_gemini(self) -> None:
+        import av as _av
+        import numpy as _np
+        from fractions import Fraction
+        from server.scripts.make_video_preview import make_video_preview
+        from server.services.attachment_service import AttachmentService, build_attachment_prompt_block
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "sample_big.mov"
+            # Create a tiny valid synthetic 1-second video (640x360) with PyAV
+            with _av.open(str(src), mode="w", format="mov") as c:
+                s = c.add_stream("libx264", rate=Fraction(10, 1))
+                s.width = 640
+                s.height = 360
+                s.pix_fmt = "yuv420p"
+                img = _np.zeros((360, 640, 3), dtype=_np.uint8)
+                for idx in range(10):
+                    img[:, :, 0] = (idx * 25) % 255
+                    fr = _av.VideoFrame.from_ndarray(img, format="rgb24").reformat(format="yuv420p")
+                    fr.pts = idx
+                    for pkt in s.encode(fr):
+                        c.mux(pkt)
+                for pkt in s.encode(None):
+                    c.mux(pkt)
+
+            out = make_video_preview(src, max_dim=320, target_fps=5, target_mb=2.0)
+            self.assertTrue(out.is_file())
+            self.assertEqual(out.suffix, ".mp4")
+            with _av.open(str(out)) as check_c:
+                v_s = next((st for st in check_c.streams if st.type == "video"), None)
+                self.assertIsNotNone(v_s)
+                assert v_s is not None
+                self.assertLessEqual(max(v_s.codec_context.width, v_s.codec_context.height), 320)
+
+            svc = AttachmentService(uploads_root=Path(td) / "uploads")
+            meta = svc.save_upload("clip.mov", src.read_bytes())
+            self.assertEqual(meta["kind"], "video")
+            block, _imgs, _dirs = build_attachment_prompt_block([meta])
+            self.assertIn("<ek_video ", block)
+            self.assertIn("_ai_preview.mp4", block)
+
 
 if __name__ == "__main__":
     unittest.main()

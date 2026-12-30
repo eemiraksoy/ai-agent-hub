@@ -388,6 +388,7 @@ class TurnRunnerMixin:
             )
 
             _consult_script = Path(__file__).resolve().parent.parent / "scripts" / "ask_ai.py"
+            _video_preview_script = Path(__file__).resolve().parent.parent / "scripts" / "make_video_preview.py"
             _wants_consult = bool(
                 re.search(
                     r"\b(astra|opus|sonnet|fable|haiku|neon|carbon|hydrogen|claude|gemini|codex|chatgpt)\b",
@@ -395,9 +396,23 @@ class TurnRunnerMixin:
                     re.IGNORECASE,
                 )
             )
+            _wants_video = bool(
+                provider == "gemini"
+                and _video_preview_script.is_file()
+                and re.search(r"(?:\.(?:mp4|mov|mkv|avi|webm)\b|\b(?:video|videoyu|izle)\b)", raw_user_content or "", re.IGNORECASE)
+            )
 
             def _compose_effective_prompt(hoff_obj: Any, mem_pref: str) -> str:
                 eff = f"{mem_pref}\n\n{hoff_obj.final_prompt}" if mem_pref else hoff_obj.final_prompt
+                if _wants_video:
+                    eff = (
+                        "<relay_video_hint>\n"
+                        "Büyük (>12 MB) bir videoyu doğrudan ses+görüntü olarak izlemek için önce şu komutla <10 MB sesli MP4 önizleme çıkarıp "
+                        "ardından oluşan dosyayı `read_file` ile doğrudan izleyebilirsin:\n"
+                        f'python "{_video_preview_script}" "<video_yolu>"\n'
+                        "</relay_video_hint>\n\n"
+                        + eff
+                    )
                 if _consult_script.is_file() and (
                     hoff_obj.used_resume_session_id is None or _wants_consult
                 ):
