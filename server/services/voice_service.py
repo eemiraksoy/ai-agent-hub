@@ -12,23 +12,13 @@ from typing import Any
 
 
 TECH_PROMPT = (
-    "Cadence, Virtuoso, Spectre, AMS, Verilog, Verilog-A, SystemVerilog, "
-    "schematic, şematik, layout, post-layout, layout sonrası, DCO, FLL, PLL, VCO, TDC, "
-    "decoder, MUX, CSV, MATLAB, Simulink, RF, MOSFET, CMOS, LVS, DRC, PEX, netlist, "
-    "testbench, transient, PSS, PNOISE, S-parametre, dijital blok, analog modelleme, "
-    "simülasyon, Gemini, Claude, ChatGPT, Codex, Antigravity, MarkItDown, Docling, "
-    "compact, LaTeX, Python, GitHub, PDF, Markdown, Mermaid, Matris, Gramian, LTI, LTV, AWR."
-)
-
-BASE_HOTWORDS = (
-    "Cadence Virtuoso Spectre AMS Verilog Verilog-A SystemVerilog layout post-layout "
-    "schematic DCO FLL PLL VCO TDC decoder CSV MATLAB Simulink netlist testbench "
-    "LVS DRC PEX MOSFET CMOS transient PSS PNOISE Gemini Claude ChatGPT Codex "
-    "Antigravity Python LaTeX Markdown"
+    "Cadence, Virtuoso, Spectre, AMS, Verilog, Verilog-A, layout, post-layout, "
+    "DCO, FLL, PLL, VCO, dither, LSB, Delta-Sigma, jitter, cycle, decoder, NAND cap, "
+    "CSV, MATLAB, Gemini, Claude, ChatGPT, Codex, Python, LaTeX."
 )
 
 # Post-corrections for common Turkish phonetics of AI, IC/RF, and electronics terms
-VOICE_FIXES: list[tuple[re.Pattern[str], str]] = [
+VOICE_FIXES: list[tuple[re.Pattern[str], Any]] = [
     # AI & software
     (re.compile(r"\b[Cc]emil\b"), "Gemini"),
     (re.compile(r"\b[Cc]emini\b"), "Gemini"),
@@ -50,6 +40,10 @@ VOICE_FIXES: list[tuple[re.Pattern[str], str]] = [
      lambda m: f"Verilog'{m.group(1).lstrip(chr(39))}" if m.group(1) else "Verilog"),
     (re.compile(r"\b[Dd][ei][ck]od[uıe]r('?[a-zçğıöşü]+)?\b", re.IGNORECASE),
      lambda m: f"Decoder'{m.group(1).lstrip(chr(39))}" if m.group(1) else "Decoder"),
+    (re.compile(r"\b(?:DITR|dit[eı]r)('?[a-zçğıöşü]+)?\b", re.IGNORECASE),
+     lambda m: f"dither'{m.group(1).lstrip(chr(39))}" if m.group(1) else "dither"),
+    (re.compile(r"\bLSP('?[a-zçğıöşü]+)?\b"),
+     lambda m: f"LSB'{m.group(1).lstrip(chr(39))}" if m.group(1) else "LSB"),
     (re.compile(r"\b[Ss]pekt[ıi]?r\b"), "Spectre"),
     (re.compile(r"\b[Vv][iı]rt[üu]ozo\b"), "Virtuoso"),
     (re.compile(r"\b(?:lead|leyt|leyaut|leavt)\s+sonrası\b", re.IGNORECASE), "layout sonrası"),
@@ -101,22 +95,23 @@ def apply_tech_fixes(text: str) -> str:
     return out
 
 
-def _merge_context_terms(base_prompt: str, base_hotwords: str, context_terms: str | None) -> tuple[str, str]:
+def _merge_context_terms(base_prompt: str, context_terms: str | None) -> str:
+    """Append only short technical acronyms/identifiers (max 8) to initial_prompt without bloating it."""
     if not context_terms or not context_terms.strip():
-        return base_prompt, base_hotwords
+        return base_prompt
     extras: list[str] = []
-    seen = {w.lower() for w in re.findall(r"[A-Za-z0-9_.\-+]+", base_hotwords)}
-    for tok in re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşü0-9_.\-+]{2,32}", context_terms):
+    seen = {w.lower() for w in re.findall(r"[A-Za-z0-9_.\-+]+", base_prompt)}
+    # Only pick uppercase/mixed-case technical tokens (e.g. ELE514, TDC, MUX, Varactor, Kalman)
+    for tok in re.findall(r"\b[A-Z][A-Za-z0-9_.\-+]{1,20}\b", context_terms):
         low = tok.lower()
         if low not in seen:
             seen.add(low)
             extras.append(tok)
-        if len(extras) >= 24:
+        if len(extras) >= 8:
             break
     if not extras:
-        return base_prompt, base_hotwords
-    extra_str = ", ".join(extras)
-    return f"{base_prompt} {extra_str}.", f"{base_hotwords} {' '.join(extras)}"
+        return base_prompt
+    return f"{base_prompt} {', '.join(extras)}."
 
 
 class VoiceService:
@@ -248,28 +243,25 @@ class VoiceService:
         audio_np: Any,
         lang_arg: str | None,
         prompt: str,
-        hotwords: str,
     ) -> tuple[list[str], Any]:
         beam = 5 if self._device == "cuda" else 3
         kwargs: dict[str, Any] = {
             "language": lang_arg,
             "beam_size": beam,
             "best_of": 3,
-            "condition_on_previous_text": True,
-            "repetition_penalty": 1.08,
-            "no_repeat_ngram_size": 3,
+            "temperature": [0.0, 0.2, 0.4],
+            "condition_on_previous_text": False,
+            "compression_ratio_threshold": 2.2,
+            "no_speech_threshold": 0.6,
+            "hallucination_silence_threshold": 1.5,
             "vad_filter": True,
-            "vad_parameters": {"min_silence_duration_ms": 450, "speech_pad_ms": 250},
+            "vad_parameters": {"min_silence_duration_ms": 400, "speech_pad_ms": 300},
             "initial_prompt": prompt,
-            "hotwords": hotwords,
         }
         try:
             segments, info = model.transcribe(audio_np, **kwargs)
         except TypeError:
-            # Older faster-whisper without hotwords/repetition_penalty
-            kwargs.pop("hotwords", None)
-            kwargs.pop("repetition_penalty", None)
-            kwargs.pop("no_repeat_ngram_size", None)
+            kwargs.pop("hallucination_silence_threshold", None)
             segments, info = model.transcribe(audio_np, **kwargs)
         parts = [seg.text.strip() for seg in segments if seg.text and seg.text.strip()]
         return parts, info
@@ -302,14 +294,14 @@ class VoiceService:
                 }
 
             lang_arg = language if language in ("tr", "en") else None
-            prompt, hotwords = _merge_context_terms(TECH_PROMPT, BASE_HOTWORDS, context_terms)
+            prompt = _merge_context_terms(TECH_PROMPT, context_terms)
             try:
-                parts, info = self._run_transcribe(model, audio_np, lang_arg, prompt, hotwords)
+                parts, info = self._run_transcribe(model, audio_np, lang_arg, prompt)
             except RuntimeError:
                 if self._device == "cuda":
                     with self._lock:
                         model = self._load_model_unlocked(force_cpu=True)
-                    parts, info = self._run_transcribe(model, audio_np, lang_arg, prompt, hotwords)
+                    parts, info = self._run_transcribe(model, audio_np, lang_arg, prompt)
                 else:
                     raise
             raw_text = " ".join(parts).strip()

@@ -463,6 +463,8 @@ export function fixVoiceTechTerms(text) {
     .replace(/\b[Vv]erilo[gk]\s*[-]?\s*[Aa]\b/g, "Verilog-A")
     .replace(/\b[Vv]erilok('?(?:la|ta|tan|da|dan|u|a|un))?\b/gi, (_, s) => (s ? `Verilog'${s.replace(/^'/, "")}` : "Verilog"))
     .replace(/\b[Dd][ei][ck]od[uıe]r('?[a-zçğıöşü]+)?\b/gi, (_, s) => (s ? `Decoder'${s.replace(/^'/, "")}` : "Decoder"))
+    .replace(/\b(?:DITR|dit[eı]r)('?[a-zçğıöşü]+)?\b/gi, (_, s) => (s ? `dither'${s.replace(/^'/, "")}` : "dither"))
+    .replace(/\bLSP('?[a-zçğıöşü]+)?\b/g, (_, s) => (s ? `LSB'${s.replace(/^'/, "")}` : "LSB"))
     .replace(/\b(?:lead|leyt|leyaut|leavt)\s+sonrası\b/gi, "layout sonrası")
     .replace(/\b(?:leyaut|leavt)\b/gi, "layout")
     .replace(/\bEMS(\s+simülasyon[a-zçğıöşü]*)\b/g, "AMS$1")

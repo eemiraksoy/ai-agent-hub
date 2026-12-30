@@ -265,11 +265,7 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
             try:
                 th = hub.db.get_thread(thread_id)
                 if th:
-                    pieces = [th.title or "", th.project_name or ""]
-                    mems = hub.db.list_memories(project_name=th.project_name) if hasattr(hub.db, "list_memories") else []
-                    for m in mems[:10]:
-                        pieces.append(str(m.get("content") or "")[:120])
-                    context_terms = " ".join(p for p in pieces if p)
+                    context_terms = " ".join(p for p in (th.title or "", th.project_name or "") if p)
             except Exception:
                 pass
 

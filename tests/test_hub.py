@@ -2366,7 +2366,7 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
             "Keydons üzerinden yaptım. Decodurları Verilog A ile kontrol ediyorum. "
             "lead sonrası sonuçları alayım. Keydins'a koyup EMS simülasyonuyla koşarsak, "
             "verilokla modeleme yapalım, FLL tasarı mı? nihayi hale getirince projiyi bitirelim, "
-            "blockların bir çoğu verilokta."
+            "blockların bir çoğu verilokta. DITR'da ve diter'ı kullanarak LSP'yi düşürdük."
         )
         fixed = apply_tech_fixes(raw)
         self.assertIn("Cadence üzerinden", fixed)
@@ -2376,10 +2376,12 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Verilog'la modelleme", fixed)
         self.assertIn("FLL tasarımı nihai hale getirince projeyi", fixed)
         self.assertIn("blokların birçoğu Verilog'ta", fixed)
+        self.assertIn("dither'da ve dither'ı kullanarak LSB'yi", fixed)
 
-        p, hw = _merge_context_terms("Base.", "Cadence DCO", "DCO FLL_Test ELE514 Kalman")
+        p = _merge_context_terms("Base.", "DCO FLL_Test ELE514 Kalman normal kelime")
         self.assertIn("ELE514", p)
-        self.assertIn("Kalman", hw)
+        self.assertIn("Kalman", p)
+        self.assertNotIn("normal", p)
 
 
 if __name__ == "__main__":
