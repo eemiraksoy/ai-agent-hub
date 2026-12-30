@@ -2306,6 +2306,59 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
                 r_unc = await client.get(f"/api/threads/{th.id}/file", params={"path": r"/\evil\share\a.pdf"}, headers=rem_hdr)
                 self.assertEqual(r_unc.status, 403)
 
+    async def test_claude_pro_quota_never_falls_back_to_antigravity(self) -> None:
+        import json as _json
+        import time as _time
+        from unittest.mock import AsyncMock, patch
+        from server.services.quota_service import QuotaService
+
+        agy_fake = {
+            "gemini": {"provider": "gemini", "label": "Gemini", "available": True, "hourly": None, "weekly": None},
+            "claude": {"provider": "claude", "label": "Claude", "available": True, "hourly": {"remaining_percent": 100, "reset_at": None, "window_label": "5s", "disabled": False}, "weekly": None},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            # Case 1: Claude Pro credentials present -> must NOT fall back to Antigravity's claude quota
+            cdir = home / ".claude"
+            cdir.mkdir()
+            (cdir / ".credentials.json").write_text(
+                _json.dumps({"claudeAiOauth": {"accessToken": "expired-tok", "refreshToken": "ref"}}),
+                encoding="utf-8",
+            )
+            qs = QuotaService(home_dir=home)
+            with patch.object(qs, "_fetch_antigravity_quotas", AsyncMock(return_value=agy_fake)), \
+                 patch.object(qs, "_fetch_claude_direct_quota", AsyncMock(return_value=None)), \
+                 patch.object(qs, "_fetch_codex_quota", AsyncMock(return_value=None)):
+                res = await qs.get_all_quotas(force=True)
+            self.assertFalse(res["providers"]["claude"]["available"])
+
+            # Case 2: No Claude Pro credentials -> falls back to Antigravity's claude quota
+            (cdir / ".credentials.json").unlink()
+            qs2 = QuotaService(home_dir=home)
+            with patch.object(qs2, "_fetch_antigravity_quotas", AsyncMock(return_value=agy_fake)), \
+                 patch.object(qs2, "_fetch_claude_direct_quota", AsyncMock(return_value=None)), \
+                 patch.object(qs2, "_fetch_codex_quota", AsyncMock(return_value=None)):
+                res2 = await qs2.get_all_quotas(force=True)
+            self.assertTrue(res2["providers"]["claude"]["available"])
+
+            # Case 3: Past reset_at in live snapshot resets remaining to 100 and clears reset_at
+            snap = home / "claude_quota_live.json"
+            snap.write_text(
+                _json.dumps({
+                    "updated_at": _time.time() - 60,
+                    "five_hour": {"utilization": 0.4, "resetsAt": int(_time.time()) - 300},
+                    "seven_day": {"utilization": 0.25, "resetsAt": int(_time.time()) + 86400},
+                }),
+                encoding="utf-8",
+            )
+            parsed = QuotaService._read_claude_live_snapshot(snap_path=snap)
+            self.assertIsNotNone(parsed)
+            assert parsed is not None
+            self.assertEqual(parsed["hourly"]["remaining_percent"], 100)
+            self.assertIsNone(parsed["hourly"]["reset_at"])
+            self.assertEqual(parsed["weekly"]["remaining_percent"], 75)
+            self.assertIsNotNone(parsed["weekly"]["reset_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

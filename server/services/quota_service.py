@@ -74,9 +74,11 @@ class QuotaService:
             await asyncio.sleep(0.8)
             agy_quotas = await self._fetch_antigravity_quotas()
 
+        has_claude_pro = self._has_claude_pro_credentials()
         fresh_map = {
             "gemini": agy_quotas.get("gemini"),
-            "claude": claude_direct_quota or agy_quotas.get("claude"),
+            # When Claude Pro OAuth credentials exist locally, never fall back to Antigravity's Claude quota
+            "claude": claude_direct_quota if has_claude_pro else (claude_direct_quota or agy_quotas.get("claude")),
             "codex": codex_quota,
         }
         labels = {"gemini": "Gemini", "claude": "Claude", "codex": "ChatGPT"}
@@ -207,6 +209,20 @@ class QuotaService:
             }
         return parsed
 
+    def _has_claude_pro_credentials(self) -> bool:
+        cred_path = self.home / ".claude" / ".credentials.json"
+        if not cred_path.is_file():
+            return False
+        try:
+            cred = json.loads(cred_path.read_text(encoding="utf-8", errors="ignore"))
+            oauth = cred.get("claudeAiOauth") or {}
+            return bool(
+                str(oauth.get("accessToken") or "").strip()
+                or str(oauth.get("refreshToken") or "").strip()
+            )
+        except Exception:
+            return False
+
     async def _fetch_claude_direct_quota(self) -> dict[str, Any] | None:
         """Read live 5h & 7d quota directly from Claude Pro/Max OAuth credentials (fallback: live stream snapshot)."""
         cred_path = self.home / ".claude" / ".credentials.json"
@@ -216,7 +232,8 @@ class QuotaService:
         live = await asyncio.to_thread(self._read_claude_oauth_usage, cred_path)
         if live:
             return live
-        return await asyncio.to_thread(self._read_claude_live_snapshot)
+        # Weekly buckets span 7 days; expired windows are automatically normalized to 100% / reset_at=None.
+        return await asyncio.to_thread(self._read_claude_live_snapshot, None, 604800.0)
 
     @staticmethod
     def _read_claude_oauth_usage(cred_path: Path) -> dict[str, Any] | None:
@@ -258,6 +275,7 @@ class QuotaService:
             )
             if rem is not None and _iso_is_past(reset_iso):
                 rem = 100
+                reset_iso = None
             return {
                 "remaining_percent": rem,
                 "reset_at": reset_iso,
@@ -310,6 +328,7 @@ class QuotaService:
                 rem = None
             if rem is not None and _iso_is_past(reset_iso):
                 rem = 100
+                reset_iso = None
             return {
                 "remaining_percent": rem,
                 "reset_at": reset_iso,
