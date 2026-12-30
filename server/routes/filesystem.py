@@ -129,6 +129,41 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
                     candidate_bases.append(Path(hub.resolve_execution_cwd(th.mode, th.project_path)))
             candidate_bases.append(Path(hub.resolve_execution_cwd("chat", None)))
 
+            def _find_nested_relative(resolved_base: Path, rel_path: Path) -> Path | None:
+                # Reject parent traversal or hidden segments in the requested relative path
+                rel_parts = [p for p in rel_path.parts if p not in ("", ".")]
+                if not rel_parts or any(p == ".." or p.startswith(".") for p in rel_parts):
+                    return None
+                target_tail = tuple(p.lower() for p in rel_parts)
+                skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache"}
+                best: tuple[float, Path] | None = None
+                scanned = 0
+                base_depth = len(resolved_base.parts)
+                for root_s, dirs, files in os.walk(str(resolved_base)):
+                    root_p = Path(root_s)
+                    depth = len(root_p.parts) - base_depth
+                    dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+                    if depth >= 4:
+                        dirs[:] = []
+                    for name in files + dirs:
+                        scanned += 1
+                        if scanned > 2500:
+                            return best[1] if best else None
+                        if name.lower() != target_tail[-1]:
+                            continue
+                        cand = (root_p / name).resolve()
+                        if not cand.is_relative_to(resolved_base):
+                            continue
+                        rel_cand_parts = tuple(p.lower() for p in cand.relative_to(resolved_base).parts)
+                        if len(rel_cand_parts) >= len(target_tail) and rel_cand_parts[-len(target_tail):] == target_tail:
+                            try:
+                                mtime = cand.stat().st_mtime
+                            except Exception:
+                                mtime = 0.0
+                            if best is None or mtime > best[0]:
+                                best = (mtime, cand)
+                return best[1] if best else None
+
             matched_target: Path | None = None
             raw_norm_fwd = raw_path.replace("\\", "/")
             sandbox_prefix = "data/chat_sandbox/"
@@ -154,6 +189,23 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
                         break
                 except Exception:
                     continue
+            # Fallback: search subfolders (up to depth 4) when AI omits parent folder (e.g. "output/fetih_v2.mp4" inside "chat_sandbox/fetih_1453/")
+            if matched_target is None:
+                for base in candidate_bases:
+                    try:
+                        resolved_base = base.resolve()
+                        if not resolved_base.is_dir():
+                            continue
+                        found = await asyncio.to_thread(
+                            _find_nested_relative,
+                            resolved_base,
+                            sandbox_stripped if (sandbox_stripped and resolved_base.name.lower() == "chat_sandbox") else target,
+                        )
+                        if found is not None:
+                            matched_target = found
+                            break
+                    except Exception:
+                        continue
             if matched_target is None:
                 return web.json_response(
                     {"error": f"Göreli dosya yolu proje/çalışma klasöründe bulunamadı: {raw_path}"},
