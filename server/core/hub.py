@@ -47,7 +47,7 @@ class OrchestratorHub(
         self.quota_service = QuotaService()
         self.attachment_service = AttachmentService()
         self.update_service = UpdateService()
-        self.voice_service = VoiceService(model_size="small")
+        self.voice_service = VoiceService()
         self.remote_auth = RemoteAuthService(self.db)
         self.tunnel_manager = CloudflareTunnelManager(self.db.db_path.parent / "bin")
         self.usage_service = UsageAnalyticsService(self.db.db_path.parent)

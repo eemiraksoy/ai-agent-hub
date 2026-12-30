@@ -243,12 +243,15 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
         audio_bytes = b""
         suffix = ".webm"
         language = "tr"
+        thread_id = ""
         while True:
             field = await reader.next()
             if field is None:
                 break
             if field.name == "language":
                 language = (await field.text()).strip().lower() or "tr"
+            elif field.name == "thread_id":
+                thread_id = (await field.text()).strip()
             elif field.name == "audio":
                 fname = getattr(field, "filename", None) or "recording.webm"
                 suffix = Path(fname).suffix or ".webm"
@@ -257,8 +260,23 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
         if not audio_bytes:
             return web.json_response({"error": "Ses verisi alınamadı."}, status=400)
 
+        context_terms = ""
+        if thread_id:
+            try:
+                th = hub.db.get_thread(thread_id)
+                if th:
+                    pieces = [th.title or "", th.project_name or ""]
+                    mems = hub.db.list_memories(project_name=th.project_name) if hasattr(hub.db, "list_memories") else []
+                    for m in mems[:10]:
+                        pieces.append(str(m.get("content") or "")[:120])
+                    context_terms = " ".join(p for p in pieces if p)
+            except Exception:
+                pass
+
         try:
-            res = await hub.voice_service.transcribe(audio_bytes, suffix=suffix, language=language)
+            res = await hub.voice_service.transcribe(
+                audio_bytes, suffix=suffix, language=language, context_terms=context_terms
+            )
             return web.json_response(res)
         except Exception as exc:
             return web.json_response({"error": f"Ses çözümleme hatası: {exc}"}, status=500)

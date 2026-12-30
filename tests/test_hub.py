@@ -2359,6 +2359,28 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(parsed["weekly"]["remaining_percent"], 75)
             self.assertIsNotNone(parsed["weekly"]["reset_at"])
 
+    def test_voice_tech_fixes_ic_and_turkish_terms(self) -> None:
+        from server.services.voice_service import apply_tech_fixes, _merge_context_terms
+
+        raw = (
+            "Keydons üzerinden yaptım. Decodurları Verilog A ile kontrol ediyorum. "
+            "lead sonrası sonuçları alayım. Keydins'a koyup EMS simülasyonuyla koşarsak, "
+            "verilokla modeleme yapalım, FLL tasarı mı? nihayi hale getirince projiyi bitirelim, "
+            "blockların bir çoğu verilokta."
+        )
+        fixed = apply_tech_fixes(raw)
+        self.assertIn("Cadence üzerinden", fixed)
+        self.assertIn("Decoder'ları Verilog-A ile", fixed)
+        self.assertIn("layout sonrası", fixed)
+        self.assertIn("Cadence'a koyup AMS simülasyonuyla", fixed)
+        self.assertIn("Verilog'la modelleme", fixed)
+        self.assertIn("FLL tasarımı nihai hale getirince projeyi", fixed)
+        self.assertIn("blokların birçoğu Verilog'ta", fixed)
+
+        p, hw = _merge_context_terms("Base.", "Cadence DCO", "DCO FLL_Test ELE514 Kalman")
+        self.assertIn("ELE514", p)
+        self.assertIn("Kalman", hw)
+
 
 if __name__ == "__main__":
     unittest.main()

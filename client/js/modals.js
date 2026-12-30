@@ -434,8 +434,10 @@ export async function loadVoiceStatus() {
     state.whisperAvailable = Boolean(st.whisper_available);
     const btn = document.getElementById("btnVoiceInput");
     if (btn) {
+      const devLabel = st.device === "cuda" ? "GPU" : st.device ? "CPU" : "";
+      const info = st.model ? `${st.model}${devLabel ? ` • ${devLabel}` : ""}` : "Yerel Whisper";
       btn.title = state.whisperAvailable
-        ? "Sesli dikte (Yerel Whisper — TR+EN karışık, siz kapatana kadar açık kalır)"
+        ? `Sesli dikte (${info} — TR+EN teknik terimler, siz kapatana kadar açık kalır)`
         : "Sesli dikte (Tarayıcı mikrofonu — siz kapatana kadar açık kalır)";
     }
   } catch {
@@ -454,7 +456,23 @@ export function fixVoiceTechTerms(text) {
     .replace(/\b[Dd]okling\b/g, "Docling")
     .replace(/\b[Mm]arkitdavn\b/g, "MarkItDown")
     .replace(/\b[Pp]ayton\b/g, "Python")
-    .replace(/\b[Ll]ateks\b/g, "LaTeX");
+    .replace(/\b[Ll]ateks\b/g, "LaTeX")
+    .replace(/\b[Mm]etle[bp]\b|\b[Mm]atlap\b/g, "MATLAB")
+    .replace(/\b[Ss]imülink\b/g, "Simulink")
+    .replace(/\b[Kk](?:eyd[oıiu]ns|eyd[eıi]nz|adens)('?[a-zçğıöşü]+)?\b/gi, (_, s) => (s ? `Cadence'${s.replace(/^'/, "")}` : "Cadence"))
+    .replace(/\b[Vv]erilo[gk]\s*[-]?\s*[Aa]\b/g, "Verilog-A")
+    .replace(/\b[Vv]erilok('?(?:la|ta|tan|da|dan|u|a|un))?\b/gi, (_, s) => (s ? `Verilog'${s.replace(/^'/, "")}` : "Verilog"))
+    .replace(/\b[Dd][ei][ck]od[uıe]r('?[a-zçğıöşü]+)?\b/gi, (_, s) => (s ? `Decoder'${s.replace(/^'/, "")}` : "Decoder"))
+    .replace(/\b(?:lead|leyt|leyaut|leavt)\s+sonrası\b/gi, "layout sonrası")
+    .replace(/\b(?:leyaut|leavt)\b/gi, "layout")
+    .replace(/\bEMS(\s+simülasyon[a-zçğıöşü]*)\b/g, "AMS$1")
+    .replace(/\bmodeleme([a-zçğıöşü]*)\b/gi, "modelleme$1")
+    .replace(/\bmodeley([a-zçğıöşü]+)\b/gi, "modelley$1")
+    .replace(/\bnihayi\b/gi, "nihai")
+    .replace(/\bprojiyi\b/gi, "projeyi")
+    .replace(/\btasarı\s+mı\?/gi, "tasarımı")
+    .replace(/\bblock(lar[a-zçğıöşü]*)\b/gi, "blok$1")
+    .replace(/\bbir\s+çoğu\b/gi, "birçoğu");
 }
 
 export function appendDictatedText(text) {
@@ -517,6 +535,9 @@ export async function toggleVoiceInput() {
             const fd = new FormData();
             fd.append("audio", blob, "dictation.webm");
             fd.append("language", "tr");
+            if (state.activeThread?.id) {
+              fd.append("thread_id", state.activeThread.id);
+            }
             const res = await fetch("/api/voice/transcribe", {
               method: "POST",
               headers: { "X-Relay-Client": "1" },
