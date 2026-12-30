@@ -47,13 +47,14 @@ export function _buildLocalFileChipHtml(label, rawPath, isDir = false) {
 }
 
 const _INLINE_DOC_EXT_RE =
-  /^[^\s\\/:*?"<>|][^\r\n\\/:*?"<>|]{0,180}\.(pdf|docx?|xlsx?|pptx?|csv|rtf|odt|ods|odp|png|jpe?g|gif|webp|svg|bmp|tiff?|zip|rar|7z|tar|gz|tex|bib|gds|oas|sp|cir|sch|s[1-4]p|mp3|wav|mp4|mov|mkv|avi)$/i;
+  /^[^\s\\/:*?"<>|][^\r\n\\/:*?"<>|]{0,180}\.(pdf|docx?|xlsx?|pptx?|csv|rtf|odt|ods|odp|png|jpe?g|gif|webp|svg|bmp|tiff?|zip|rar|7z|tar|gz|tex|bib|gds|oas|sp|cir|sch|s[1-4]p|mp3|wav|ogg|flac|m4a|aac|mp4|mov|mkv|avi|webm|srt|vtt|ass)$/i;
 
 const _INLINE_CODE_EXT_RE =
   /^[^\s\\/:*?"<>|][^\r\n\\/:*?"<>|]{0,180}\.(txt|md|py|m|js|ts|jsx|tsx|html?|css|json|xml|ya?ml|toml|sql|sh|bat|ps1|c|cpp|h|hpp|java|rs|go)$/i;
 
 const _WIN_ABS_PATH_RE = /^[A-Za-z]:[\\/][^\r\n<>|"*?]+$/;
 const _REL_FILE_PATH_RE = /^(?:\.{1,2}[\\/]|[A-Za-z0-9_.\-]+[\\/])[^\r\n<>|"*?]+\.[A-Za-z0-9]{1,8}(?:#L\d+(?:-L\d+)?)?$/;
+const _REL_DIR_PATH_RE = /^(?:\.{1,2}[\\/]|[A-Za-z0-9_.\-]+[\\/])[A-Za-z0-9_.\-\\/]+$/;
 
 function _looksLikeWinDirPath(p) {
   if (/[\\/]$/.test(p)) return true;
@@ -87,11 +88,19 @@ function _tryBuildInlineCodeFileChip(rawCode, ctx) {
 
   // Case B: Relative path with directory separator and file extension
   if (_REL_FILE_PATH_RE.test(clean)) {
+    const useWinSep = /^[A-Za-z]:\\/.test(ctx.lastFolderPath || "");
+    const relNorm = useWinSep ? clean.replace(/\//g, "\\") : clean.replace(/\\/g, "/");
     const resolved =
       ctx.lastFolderPath && !/^\.{1,2}[\\/]/.test(clean)
-        ? ctx.lastFolderPath + clean.replace(/\//g, "\\")
+        ? ctx.lastFolderPath + relNorm
         : clean;
     return _buildLocalFileChipHtml(escapeHtml(clean), escapeHtml(resolved), false);
+  }
+
+  // Case B2: Relative folder path (e.g. `data/chat_sandbox/fetih_1453` or `./output/`)
+  if (_REL_DIR_PATH_RE.test(clean) && _looksLikeWinDirPath(clean)) {
+    ctx.lastFolderPath = clean.replace(/[\\/]+$/, "") + "/";
+    return _buildLocalFileChipHtml(escapeHtml(clean), escapeHtml(clean), true);
   }
 
   // Case C: Bare filename (always for document/media/EDA extensions; for code/text only when preceded by a folder)
@@ -103,7 +112,41 @@ function _tryBuildInlineCodeFileChip(rawCode, ctx) {
   return null;
 }
 
-export function renderInlineFormatting(escapedText) {
+const _PLAIN_TEXT_FILE_RE =
+  /(^|[\s([{"':])((?:(?:\.{1,2}[\\/]|[A-Za-z0-9_.\-]+[\\/])?[A-Za-z0-9_.\-][^\s\\/:*?"<>|(),;]{0,160}\.(?:pdf|docx?|xlsx?|pptx?|csv|rtf|odt|ods|odp|png|jpe?g|gif|webp|svg|bmp|tiff?|zip|rar|7z|tar|gz|tex|bib|gds|oas|sp|cir|sch|s[1-4]p|mp3|wav|ogg|flac|m4a|aac|mp4|mov|mkv|avi|webm|srt|vtt|ass|txt|md|py|m|js|ts|jsx|tsx|html?|css|json|xml|ya?ml|toml|sql|sh|bat|ps1|c|cpp|h|hpp|java|rs|go)))(?=$|[\s)\]}"',;!?])/gi;
+
+function _linkifyPlainFilePaths(html, ctx) {
+  const parts = html.split(/(<[^>]+>|@@HOLD_\d+@@)/g);
+  let inAnchor = false;
+  for (let idx = 0; idx < parts.length; idx++) {
+    const seg = parts[idx];
+    if (!seg) continue;
+    if (seg.startsWith("<")) {
+      if (/^<a\b/i.test(seg)) inAnchor = true;
+      else if (/^<\/a>/i.test(seg)) inAnchor = false;
+      continue;
+    }
+    if (inAnchor || /^@@HOLD_\d+@@$/.test(seg)) continue;
+    parts[idx] = seg.replace(_PLAIN_TEXT_FILE_RE, (full, prefix, token) => {
+      const hasSlash = /[\\/]/.test(token);
+      const isDocExt = _INLINE_DOC_EXT_RE.test(token.split(/[\\/]/).pop() || token);
+      // Avoid turning casual code extensions (e.g. "foo.js" or "a.m") into chips unless preceded by a folder or containing a slash
+      if (!hasSlash && !isDocExt && !(ctx && ctx.lastFolderPath)) {
+        return full;
+      }
+      const useWinSep = /^[A-Za-z]:\\/.test(ctx?.lastFolderPath || "");
+      const normTok = useWinSep ? token.replace(/\//g, "\\") : token.replace(/\\/g, "/");
+      const resolved =
+        ctx && ctx.lastFolderPath && !/^\.{1,2}[\\/]/.test(token)
+          ? ctx.lastFolderPath + normTok
+          : token;
+      return `${prefix}${_buildLocalFileChipHtml(token, resolved, false)}`;
+    });
+  }
+  return parts.join("");
+}
+
+export function renderInlineFormatting(escapedText, ctx = null) {
   let s = escapedText;
   // 1) Local file links with optional angle brackets (<...>):
   //    [label](file:///C:/...), [label](<C:/Users/...>), [label](C:/Users/...),
@@ -125,6 +168,8 @@ export function renderInlineFormatting(escapedText) {
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
   s = s.replace(/(^|[^\w\\])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
+  // 3) Plain-text relative file paths and filenames (e.g. Claude bullet lists without backticks)
+  s = _linkifyPlainFilePaths(s, ctx);
   return s;
 }
 
@@ -670,7 +715,7 @@ export function renderMarkdown(raw) {
     const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       const level = hMatch[1].length;
-      out.push(`<h${level}>${renderInlineFormatting(hMatch[2])}</h${level}>`);
+      out.push(`<h${level}>${renderInlineFormatting(hMatch[2], inlineFileCtx)}</h${level}>`);
       i++;
       continue;
     }
@@ -684,12 +729,12 @@ export function renderMarkdown(raw) {
         bodyRows.push(splitTableRow(lines[i]));
         i++;
       }
-      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineFormatting(h)}</th>`).join("")}</tr></thead>`;
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineFormatting(h, inlineFileCtx)}</th>`).join("")}</tr></thead>`;
       const tbody = `<tbody>${bodyRows
         .map(
           (row) =>
             `<tr>${headers
-              .map((_, idx) => `<td>${renderInlineFormatting(row[idx] || "")}</td>`)
+              .map((_, idx) => `<td>${renderInlineFormatting(row[idx] || "", inlineFileCtx)}</td>`)
               .join("")}</tr>`
         )
         .join("")}</tbody>`;
@@ -707,7 +752,7 @@ export function renderMarkdown(raw) {
       const quoteHtml = quoteLines
         .map((ql) => {
           const bm = ql.match(/^[-*]\s+(.+)$/);
-          return bm ? `<p>• ${renderInlineFormatting(bm[1])}</p>` : `<p>${renderInlineFormatting(ql)}</p>`;
+          return bm ? `<p>• ${renderInlineFormatting(bm[1], inlineFileCtx)}</p>` : `<p>${renderInlineFormatting(ql, inlineFileCtx)}</p>`;
         })
         .join("");
       out.push(`<blockquote class="md-quote">${quoteHtml}</blockquote>`);
@@ -745,7 +790,7 @@ export function renderMarkdown(raw) {
           }
           const itemOrdered = Boolean(mItem[3]);
           if (itemOrdered !== isOrdered) break;
-          items.push(`<li>${renderInlineFormatting(mItem[4])}</li>`);
+          items.push(`<li>${renderInlineFormatting(mItem[4], inlineFileCtx)}</li>`);
           i++;
         }
         return isOrdered ? `<ol${startAttr}>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`;
@@ -768,7 +813,7 @@ export function renderMarkdown(raw) {
       !/^\s*\d+[.)]\s+/.test(lines[i]) &&
       !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparatorRow(lines[i + 1]))
     ) {
-      paraLines.push(renderInlineFormatting(lines[i].trim()));
+      paraLines.push(renderInlineFormatting(lines[i].trim(), inlineFileCtx));
       i++;
     }
     if (paraLines.length) {

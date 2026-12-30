@@ -130,14 +130,27 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
             candidate_bases.append(Path(hub.resolve_execution_cwd("chat", None)))
 
             matched_target: Path | None = None
+            raw_norm_fwd = raw_path.replace("\\", "/")
+            sandbox_prefix = "data/chat_sandbox/"
+            sandbox_stripped = (
+                Path(raw_norm_fwd[len(sandbox_prefix):])
+                if raw_norm_fwd.lower().startswith(sandbox_prefix)
+                else None
+            )
             for base in candidate_bases:
                 try:
                     resolved_base = base.resolve()
-                    cand = (resolved_base / target).resolve()
-                    if not cand.is_relative_to(resolved_base):
-                        continue
-                    if cand.exists():
-                        matched_target = cand
+                    rel_candidates = [target]
+                    if sandbox_stripped is not None and resolved_base.name.lower() == "chat_sandbox":
+                        rel_candidates.append(sandbox_stripped)
+                    for rel_c in rel_candidates:
+                        cand = (resolved_base / rel_c).resolve()
+                        if not cand.is_relative_to(resolved_base):
+                            continue
+                        if cand.exists():
+                            matched_target = cand
+                            break
+                    if matched_target is not None:
                         break
                 except Exception:
                     continue
@@ -165,7 +178,8 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
             ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff",
             ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".rtf",
             ".csv", ".txt", ".md", ".log", ".json", ".yaml", ".yml", ".toml", ".tex", ".bib",
-            ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".mov", ".mkv", ".avi", ".webm",
+            ".srt", ".vtt", ".ass",
+            ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".mp4", ".mov", ".mkv", ".avi", ".webm",
             ".zip", ".rar", ".7z", ".tar", ".gz",
             ".gds", ".oas", ".s1p", ".s2p", ".s3p", ".s4p",
         }
