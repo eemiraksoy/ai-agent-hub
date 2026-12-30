@@ -309,20 +309,20 @@ class GeminiCLIAdapter(BaseCLIAdapter):
     def get_model_catalog(self) -> dict[str, Any]:
         return {
             "provider": self.provider_id,
-            "default_model": "gemini-4-carbon",
+            "default_model": "gemini-4-neon",
             "default_effort": "medium",
             "models": [
+                {
+                    "id": "gemini-4-neon",
+                    "label": "Gemini 4 Neon (Derin Akıl Yürütme)",
+                    "efforts": ["low", "medium", "high", "xhigh"],
+                    "default_effort": "medium",
+                },
                 {
                     "id": "gemini-4-carbon",
                     "label": "Gemini 4 Carbon",
                     "efforts": ["low", "medium", "high"],
                     "default_effort": "medium",
-                },
-                {
-                    "id": "gemini-4-neon",
-                    "label": "Gemini 4 Neon (Derin Akıl Yürütme)",
-                    "efforts": ["low", "medium", "high", "xhigh"],
-                    "default_effort": "high",
                 },
                 {
                     "id": "gemini-4-hydrogen",

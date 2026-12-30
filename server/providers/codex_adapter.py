@@ -168,9 +168,13 @@ class CodexCLIAdapter(BaseCLIAdapter):
 
     def get_model_catalog(self) -> dict[str, Any]:
         home = Path(os.path.expanduser("~"))
-        default_model = "gpt-6.3-astra"
-        default_effort = "high"
+        preferred_default_model = "gpt-6.2-sol"
+        preferred_default_effort = "medium"
+        default_model = preferred_default_model
+        default_effort = preferred_default_effort
 
+        cfg_model: str | None = None
+        cfg_effort: str | None = None
         cfg_path = home / ".codex" / "config.toml"
         if cfg_path.is_file():
             try:
@@ -180,9 +184,9 @@ class CodexCLIAdapter(BaseCLIAdapter):
                     r'^\s*model_reasoning_effort\s*=\s*"([^"]+)"', cfg_txt, re.MULTILINE
                 )
                 if m_mod:
-                    default_model = m_mod.group(1).strip()
+                    cfg_model = m_mod.group(1).strip()
                 if m_eff:
-                    default_effort = m_eff.group(1).strip()
+                    cfg_effort = m_eff.group(1).strip()
             except Exception:
                 pass
 
@@ -207,7 +211,10 @@ class CodexCLIAdapter(BaseCLIAdapter):
                     ]
                     if not efforts:
                         efforts = ["low", "medium", "high", "xhigh"]
-                    def_eff = str(item.get("default_reasoning_level") or default_effort)
+                    if slug == preferred_default_model and preferred_default_effort in efforts:
+                        def_eff = preferred_default_effort
+                    else:
+                        def_eff = str(item.get("default_reasoning_level") or default_effort)
                     if def_eff not in efforts:
                         def_eff = efforts[min(1, len(efforts) - 1)]
                     models_out.append(
@@ -225,14 +232,19 @@ class CodexCLIAdapter(BaseCLIAdapter):
             models_out = [
                 {
                     "id": default_model,
-                    "label": "GPT-6.3-Astra",
+                    "label": "GPT-6.2-Sol",
                     "efforts": ["low", "medium", "high", "xhigh", "max"],
                     "default_effort": default_effort,
                 }
             ]
 
         if not any(m["id"] == default_model for m in models_out):
-            default_model = models_out[0]["id"]
+            if cfg_model and any(m["id"] == cfg_model for m in models_out):
+                default_model = cfg_model
+                if cfg_effort:
+                    default_effort = cfg_effort
+            else:
+                default_model = models_out[0]["id"]
 
         return {
             "provider": self.provider_id,

@@ -240,14 +240,14 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
             if not out:
                 return fallback
 
-            # Put newest Sonnet first as comfortable daily default, then Opus, Fable, older 5.5, Haiku
+            # Put newest Opus 5.6 first as default, then Sonnet 5.6, Fable, older 5.5, Haiku
             def _sort_key(item: dict[str, Any]) -> tuple[int, str]:
                 lid = item["id"].lower()
                 is_56 = "5-6" in lid
-                if "sonnet" in lid:
-                    return (0 if is_56 else 3, lid)
                 if "opus" in lid:
-                    return (1 if is_56 else 4, lid)
+                    return (0 if is_56 else 4, lid)
+                if "sonnet" in lid:
+                    return (1 if is_56 else 3, lid)
                 if "fable" in lid:
                     return (2, lid)
                 if "haiku" in lid:
@@ -263,7 +263,10 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
         _exe, backend = self.resolve_binary_with_backend()
         if backend == "claude":
             models = self._load_direct_claude_catalog()
-            default_id = models[0]["id"] if models else "claude-sonnet-5-6"
+            if any(m["id"] == "claude-opus-5-6" for m in models):
+                default_id = "claude-opus-5-6"
+            else:
+                default_id = models[0]["id"] if models else "claude-opus-5-6"
             return {
                 "provider": self.provider_id,
                 "default_model": default_id,
@@ -347,7 +350,7 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
                 error="Claude bağlantısı bulunamadı.",
             )
 
-        default_model = "claude-sonnet-5-6" if backend == "claude" else "claude-sonnet-5-5"
+        default_model = "claude-opus-5-6" if backend == "claude" else "claude-sonnet-5-5"
         chosen_model = model or default_model
 
         is_chat_mode = mode != "agent"
