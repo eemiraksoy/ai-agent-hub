@@ -1,7 +1,7 @@
 import { apiFetch } from "./api.js";
 import { renderMessages } from "./messages.js";
 import { loadRemoteStatus } from "./remote.js";
-import { loadHealth } from "./sidebar.js";
+import { appendDraftForThread, loadHealth, saveCurrentThreadDraft } from "./sidebar.js";
 import { escapeHtml, getProviderMeta, state } from "./state.js";
 
 // ------------------------------------------------------------------
@@ -216,6 +216,7 @@ export async function openHealthModal() {
   document.getElementById("healthModal").classList.remove("hidden");
   loadUpdateStatus(false);
   loadRemoteStatus();
+  loadVoiceDictionaryUI();
 }
 
 export async function openFolderModal(initialPath) {
@@ -432,6 +433,7 @@ export async function loadVoiceStatus() {
   try {
     const st = await apiFetch("/api/voice/status");
     state.whisperAvailable = Boolean(st.whisper_available);
+    state.voiceGpuAvailable = st.device === "cuda";
     const btn = document.getElementById("btnVoiceInput");
     if (btn) {
       const devLabel = st.device === "cuda" ? "GPU" : st.device ? "CPU" : "";
@@ -442,12 +444,16 @@ export async function loadVoiceStatus() {
     }
   } catch {
     state.whisperAvailable = false;
+    state.voiceGpuAvailable = false;
   }
 }
 
 export function fixVoiceTechTerms(text) {
-  return String(text || "")
-    .replace(/\b[Cc]emil\b/g, "Gemini")
+  // Used ONLY for browser Web Speech API fallback (Whisper already runs server-side apply_tech_fixes)
+  const raw = String(text || "");
+  const isElec = /\b(?:DCO|FLL|PLL|VCO|TDC|DAC|ADC|dither|NAND|frekans|kHz|MHz|GHz|jitter|Cadence|Verilog|Spectre)\b/i.test(raw);
+  const isSoftLsp = /\b(?:server|client|protocol|language|neovim|vscode|ide|editor)\b/i.test(raw);
+  let out = raw
     .replace(/\b[Cc]emini\b/g, "Gemini")
     .replace(/\b[Gg]eminay\b/g, "Gemini")
     .replace(/\b[Kk]lot\b/g, "Claude")
@@ -459,117 +465,585 @@ export function fixVoiceTechTerms(text) {
     .replace(/\b[Ll]ateks\b/g, "LaTeX")
     .replace(/\b[Mm]etle[bp]\b|\b[Mm]atlap\b/g, "MATLAB")
     .replace(/\b[Ss]imülink\b/g, "Simulink")
-    .replace(/\b[Kk](?:eyd[oıiu]ns|eyd[eıi]nz|adens)('?[a-zçğıöşü]+)?\b/gi, (_, s) => (s ? `Cadence'${s.replace(/^'/, "")}` : "Cadence"))
-    .replace(/\b[Vv]erilo[gk]\s*[-]?\s*[Aa]\b/g, "Verilog-A")
-    .replace(/\b[Vv]erilok('?(?:la|ta|tan|da|dan|u|a|un))?\b/gi, (_, s) => (s ? `Verilog'${s.replace(/^'/, "")}` : "Verilog"))
-    .replace(/\b[Dd][ei][ck]od[uıe]r('?[a-zçğıöşü]+)?\b/gi, (_, s) => (s ? `Decoder'${s.replace(/^'/, "")}` : "Decoder"))
-    .replace(/\b(?:DITR|dit[eı]r)('?[a-zçğıöşü]+)?\b/gi, (_, s) => (s ? `dither'${s.replace(/^'/, "")}` : "dither"))
-    .replace(/\bLSP('?[a-zçğıöşü]+)?\b/g, (_, s) => (s ? `LSB'${s.replace(/^'/, "")}` : "LSB"))
-    .replace(/\b(?:lead|leyt|leyaut|leavt)\s+sonrası\b/gi, "layout sonrası")
-    .replace(/\b(?:leyaut|leavt)\b/gi, "layout")
-    .replace(/\bEMS(\s+simülasyon[a-zçğıöşü]*)\b/g, "AMS$1")
-    .replace(/\bmodeleme([a-zçğıöşü]*)\b/gi, "modelleme$1")
-    .replace(/\bmodeley([a-zçğıöşü]+)\b/gi, "modelley$1")
-    .replace(/\bnihayi\b/gi, "nihai")
-    .replace(/\bprojiyi\b/gi, "projeyi")
-    .replace(/\btasarı\s+mı\?/gi, "tasarımı")
-    .replace(/\bblock(lar[a-zçğıöşü]*)\b/gi, "blok$1")
-    .replace(/\bbir\s+çoğu\b/gi, "birçoğu");
+    .replace(/(^|[^\p{L}\p{N}_])[Kk](?:eyd[oıiu]ns|eyd[eıi]nz|adens)('?[\p{L}]+)?(?=$|[^\p{L}\p{N}_])/giu, (_, p, s) => `${p}${s ? `Cadence'${s.replace(/^'/, "")}` : "Cadence"}`)
+    .replace(/(^|[^\p{L}\p{N}_])[Vv]erilo[gk]\s*[-]?\s*[Aa](?=$|[^\p{L}\p{N}_])/gu, "$1Verilog-A")
+    .replace(/(^|[^\p{L}\p{N}_])[Vv]erilok('?(?:la|ta|tan|da|dan|u|a|un))?(?=$|[^\p{L}\p{N}_])/giu, (_, p, s) => `${p}${s ? `Verilog'${s.replace(/^'/, "")}` : "Verilog"}`)
+    .replace(/(^|[^\p{L}\p{N}_])(?:decodur|dekod[uıe]r|dikod[ıi]r)('?[\p{L}]+)?(?=$|[^\p{L}\p{N}_])/giu, (_, p, s) => `${p}${s ? `decoder'${s.replace(/^'/, "")}` : "decoder"}`)
+    .replace(/(^|[^\p{L}\p{N}_])(?:DITR|dit[eı]r)('?[\p{L}]+)?(?=$|[^\p{L}\p{N}_])/giu, (_, p, s) => `${p}${s ? `dither'${s.replace(/^'/, "")}` : "dither"}`)
+    .replace(/(^|[^\p{L}\p{N}_])(?:lead|leyt|leyaut|leavt)\s+sonrası(?=$|[^\p{L}\p{N}_])/giu, "$1layout sonrası")
+    .replace(/(^|[^\p{L}\p{N}_])(?:leyaut|leavt)(?=$|[^\p{L}\p{N}_])/giu, "$1layout")
+    .replace(/(^|[^\p{L}\p{N}_])EMS(\s+simülasyon[\p{L}]*)(?=$|[^\p{L}\p{N}_])/gu, "$1AMS$2")
+    .replace(/(^|[^\p{L}\p{N}_])modeleme([\p{L}]*)(?=$|[^\p{L}\p{N}_])/giu, "$1modelleme$2")
+    .replace(/(^|[^\p{L}\p{N}_])modeley([\p{L}]+)(?=$|[^\p{L}\p{N}_])/giu, "$1modelley$2")
+    .replace(/(^|[^\p{L}\p{N}_])nihayi(?=$|[^\p{L}\p{N}_])/giu, "$1nihai")
+    .replace(/(^|[^\p{L}\p{N}_])projiyi(?=$|[^\p{L}\p{N}_])/giu, "$1projeyi")
+    .replace(/(^|[^\p{L}\p{N}_])(FLL|PLL|DCO|VCO|devre|sistem|filtre|layout|şematik)\s+tasarı\s+mı\?/giu, "$1$2 tasarımı")
+    .replace(/(^|[^\p{L}\p{N}_])block(lar[\p{L}]*)(?=$|[^\p{L}\p{N}_])/giu, "$1blok$2")
+    .replace(/(^|[^\p{L}\p{N}_])bir\s+çoğu(?=$|[^\p{L}\p{N}_])/giu, "$1birçoğu");
+  if (isElec && !isSoftLsp) {
+    out = out.replace(/(^|[^\p{L}\p{N}_])LSP('?[\p{L}]+)?(?=$|[^\p{L}\p{N}_])/gu, (_, p, s) => `${p}${s ? `LSB'${s.replace(/^'/, "")}` : "LSB"}`);
+  }
+  return out;
 }
 
-export function appendDictatedText(text) {
-  const clean = fixVoiceTechTerms(text).trim();
-  if (!clean) return;
+function _clearVoiceNoticeBanner() {
+  const old = document.getElementById("voiceStatusBanner");
+  if (old) old.remove();
+}
+
+function _renderVoiceBanner(primaryMessage = "", { canPolish = false, undoPolish = null } = {}) {
+  _clearVoiceNoticeBanner();
+  const pendingCount = Array.isArray(state.voiceFailed) ? state.voiceFailed.length : 0;
+  if (!primaryMessage && pendingCount === 0 && !canPolish && !undoPolish) return;
+
+  const composer =
+    document.querySelector("#composerWrap .composer-inner") ||
+    document.getElementById("composerWrap");
+  if (!composer) return;
+
+  const bar = document.createElement("div");
+  bar.id = "voiceStatusBanner";
+  bar.style.cssText =
+    "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;margin:0 0 6px 0;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.35);color:var(--text-primary);font-size:12px;";
+
+  const msgSpan = document.createElement("span");
+  if (primaryMessage && pendingCount > 0) {
+    msgSpan.textContent = `${primaryMessage} (${pendingCount} bekleyen kayıt var)`;
+  } else if (primaryMessage) {
+    msgSpan.textContent = primaryMessage;
+  } else if (pendingCount > 0) {
+    msgSpan.textContent =
+      pendingCount > 1
+        ? `⚠️ ${pendingCount} başarısız ses kaydı bekliyor.`
+        : "⚠️ 1 başarısız ses kaydı bekliyor.";
+  } else if (canPolish) {
+    msgSpan.textContent = "🎙️ Dikte eklendi. İsterseniz tüm mesajı AI ile temizleyebilirsiniz.";
+  }
+  bar.appendChild(msgSpan);
+
+  const actions = document.createElement("div");
+  actions.style.cssText = "display:flex;gap:6px;flex-shrink:0;";
+  if (undoPolish) {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.textContent = "↩ Geri al";
+    undoBtn.title = "Düzeltme öncesi metne dön";
+    undoBtn.style.cssText =
+      "padding:2px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.55);background:rgba(148,163,184,0.16);color:var(--text-primary);cursor:pointer;font-size:12px;";
+    undoBtn.onclick = () => {
+      const inp = document.getElementById("promptInput");
+      const curKey = state.activeThread?.id || "__new__";
+      if (inp && curKey === undoPolish.threadKey && inp.value === undoPolish.polished) {
+        inp.value = undoPolish.original;
+        saveCurrentThreadDraft();
+        inp.dispatchEvent(new Event("input"));
+        _renderVoiceBanner("↩ Önceki metne dönüldü.");
+      } else {
+        _renderVoiceBanner("ℹ️ Metin veya sohbet değiştiği için geri alınmadı.");
+      }
+    };
+    actions.appendChild(undoBtn);
+  }
+  if (canPolish) {
+    const polishBtn = document.createElement("button");
+    polishBtn.type = "button";
+    polishBtn.textContent = "✨ Tüm mesajı düzelt";
+    polishBtn.title =
+      "İsteğe bağlı: Tüm mesaj kutusunu kurulu ilk AI CLI'ına (önce Gemini) göndererek imla/noktalama temizler (ses yerelde kalır; sayı, birim ve olumsuzluklar korunur)";
+    polishBtn.style.cssText =
+      "padding:2px 8px;border-radius:6px;border:1px solid rgba(99,102,241,0.55);background:rgba(99,102,241,0.18);color:var(--text-primary);cursor:pointer;font-size:12px;";
+    polishBtn.onclick = () => _polishPromptInputWithAI(polishBtn);
+    actions.appendChild(polishBtn);
+  }
+  if (pendingCount > 0) {
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.textContent = pendingCount > 1 ? `Tekrar Dene (${pendingCount})` : "Tekrar Dene";
+    retryBtn.style.cssText =
+      "padding:2px 8px;border-radius:6px;border:1px solid rgba(245,158,11,0.6);background:rgba(245,158,11,0.22);color:var(--text-primary);cursor:pointer;font-size:12px;";
+    retryBtn.onclick = () => _retryNextFailedVoice();
+    actions.appendChild(retryBtn);
+
+    const dropBtn = document.createElement("button");
+    dropBtn.type = "button";
+    dropBtn.textContent = "Kaydı sil";
+    dropBtn.title = "Sıradaki başarısız kaydı kalıcı olarak sil";
+    dropBtn.style.cssText =
+      "padding:2px 7px;border-radius:6px;border:1px solid rgba(239,68,68,0.45);background:transparent;color:var(--text-secondary);cursor:pointer;font-size:11px;";
+    dropBtn.onclick = () => {
+      state.voiceFailed.shift();
+      _renderVoiceBanner("");
+    };
+    actions.appendChild(dropBtn);
+  }
+  if (primaryMessage || canPolish || undoPolish) {
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.title = "Bildirimi kapat";
+    closeBtn.textContent = "✕";
+    closeBtn.style.cssText = "padding:2px 6px;border:none;background:transparent;color:var(--text-secondary);cursor:pointer;";
+    closeBtn.onclick = () => _renderVoiceBanner("");
+    actions.appendChild(closeBtn);
+  }
+  bar.appendChild(actions);
+  composer.insertBefore(bar, composer.firstChild);
+}
+
+async function _polishPromptInputWithAI(btn) {
   const inp = document.getElementById("promptInput");
-  inp.value = inp.value ? `${inp.value.trimEnd()} ${clean}` : clean;
+  const text = (inp?.value || "").trim();
+  if (!text) return;
+  const targetKey = state.activeThread?.id || "__new__";
+  const snapshot = inp.value;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Düzeltiliyor…";
+  }
+  try {
+    const res = await apiFetch("/api/voice/polish", {
+      method: "POST",
+      body: { text },
+    });
+    if (res.rejected) {
+      _renderVoiceBanner(`⚠️ Düzeltme güvenlik filtresine takıldı: ${res.reason}`);
+      return;
+    }
+    const curKey = state.activeThread?.id || "__new__";
+    if (curKey === targetKey && inp.value === snapshot && res.text) {
+      inp.value = res.text;
+      const appliedValue = inp.value;
+      saveCurrentThreadDraft();
+      inp.dispatchEvent(new Event("input"));
+      _renderVoiceBanner("✨ Mesaj temizlendi.", {
+        undoPolish: { threadKey: targetKey, original: snapshot, polished: appliedValue },
+      });
+    } else {
+      _renderVoiceBanner("ℹ️ Metin veya sohbet değiştiği için düzeltme uygulanmadı.");
+    }
+  } catch (err) {
+    _renderVoiceBanner(`⚠️ Düzeltme başarısız: ${err.message}`);
+  }
+}
+
+export function appendDictatedText(
+  text,
+  { skipClientFixes = false, targetThreadKey = null, selection = null, initialValue = null } = {}
+) {
+  const clean = (skipClientFixes ? String(text || "") : fixVoiceTechTerms(text)).trim();
+  if (!clean) return { savedToDraft: false };
+  const currentKey = state.activeThread?.id || "__new__";
+  if (targetThreadKey && targetThreadKey !== currentKey) {
+    // User switched threads while transcribing -> save safely into the original thread's draft!
+    appendDraftForThread(targetThreadKey, clean);
+    return { savedToDraft: true };
+  }
+  const inp = document.getElementById("promptInput");
+  if (!inp) return { savedToDraft: false };
+  const canUseSelection =
+    selection &&
+    (initialValue === null || inp.value === initialValue) &&
+    typeof selection.start === "number" &&
+    typeof selection.end === "number" &&
+    selection.start >= 0 &&
+    selection.end <= inp.value.length;
+  if (canUseSelection) {
+    const before = inp.value.slice(0, selection.start);
+    const after = inp.value.slice(selection.end);
+    const needLeadSpace = before && !/\s$/.test(before);
+    const needTrailSpace = after && !/^\s/.test(after);
+    const insert = `${needLeadSpace ? " " : ""}${clean}${needTrailSpace ? " " : ""}`;
+    inp.value = before + insert + after;
+    const caret = before.length + insert.length;
+    inp.selectionStart = inp.selectionEnd = caret;
+  } else {
+    inp.value = inp.value ? `${inp.value.trimEnd()} ${clean}` : clean;
+  }
+  // Persist draft synchronously so a concurrent thread switch cannot overwrite the dictated text
+  saveCurrentThreadDraft();
   inp.dispatchEvent(new Event("input"));
   inp.focus();
+  return { savedToDraft: false };
+}
+
+async function _uploadAndTranscribeVoice(job) {
+  const btn = document.getElementById("btnVoiceInput");
+  state.voiceTranscribing = true;
+  state.voiceJob = job;
+  if (btn) {
+    btn.classList.remove("voice-recording");
+    btn.disabled = true;
+    btn.textContent = "⏳";
+  }
+  try {
+    const fd = new FormData();
+    fd.append("audio", job.blob, "dictation.webm");
+    fd.append("language", "tr");
+    if (job.threadId) {
+      fd.append("thread_id", job.threadId);
+    }
+    const res = await fetch("/api/voice/transcribe", {
+      method: "POST",
+      headers: { "X-Relay-Client": "1" },
+      body: fd,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Ses çözümlenemedi");
+    const txt = String(data.text || "").trim();
+    if (!txt) {
+      job.selection = null;
+      job.initialValue = null;
+      // Rotate to back of queue so a repeatedly empty clip never blocks other queued recordings
+      state.voiceFailed = [...state.voiceFailed.filter((j) => j !== job), job];
+      _renderVoiceBanner("🎙️ Konuşma algılanmadı. İsterseniz tekrar deneyebilirsiniz.");
+      return;
+    }
+    // Remove ONLY this job from failed queue; preserve any other queued failed recordings!
+    state.voiceFailed = state.voiceFailed.filter((j) => j !== job);
+    const { savedToDraft } = appendDictatedText(txt, {
+      skipClientFixes: true,
+      targetThreadKey: job.threadKey,
+      selection: job.selection,
+      initialValue: job.initialValue,
+    });
+    const notices = [];
+    if (savedToDraft) notices.push("🎙️ Dikte metni kaydı başlattığınız sohbetin taslağına kaydedildi.");
+    if (data.warning) notices.push(`⚠️ ${data.warning}`);
+    _renderVoiceBanner(notices.join(" "), { canPolish: !savedToDraft });
+  } catch (err) {
+    job.selection = null;
+    job.initialValue = null;
+    state.voiceFailed = [...state.voiceFailed.filter((j) => j !== job), job];
+    _renderVoiceBanner(`⚠️ Dikte hatası (${err.message}). Kaydınız korundu.`);
+  } finally {
+    state.voiceTranscribing = false;
+    state.voiceActive = false;
+    state.voiceRecorder = null;
+    if (state.voiceJob === job) state.voiceJob = null;
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove("voice-recording");
+      btn.textContent = "🎙️";
+    }
+  }
+}
+
+async function _retryNextFailedVoice() {
+  if (state.voiceTranscribing || state.voiceStarting || state.voiceActive) return;
+  if (!Array.isArray(state.voiceFailed) || !state.voiceFailed.length) return;
+  const nextJob = state.voiceFailed[0];
+  await _uploadAndTranscribeVoice(nextJob);
+}
+
+function _stopMediaStream(stream) {
+  if (!stream) return;
+  try {
+    stream.getTracks().forEach((t) => t.stop());
+  } catch {
+    // ignore
+  }
+}
+
+let _livePreviewSession = null;
+
+function _renderLivePreviewStrip(text) {
+  let el = document.getElementById("voiceLivePreview");
+  if (!text) {
+    if (el) el.remove();
+    return;
+  }
+  const composer =
+    document.querySelector("#composerWrap .composer-inner") ||
+    document.getElementById("composerWrap");
+  if (!composer) return;
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "voiceLivePreview";
+    el.style.cssText =
+      "padding:6px 10px;margin:0 0 6px 0;border-radius:8px;background:rgba(59,130,246,0.10);border:1px dashed rgba(59,130,246,0.35);color:var(--text-secondary);font-size:12px;line-height:1.4;max-height:72px;overflow-y:auto;";
+    composer.insertBefore(el, composer.firstChild);
+  }
+  el.textContent = `🎙️ Canlı önizleme (son 15 sn): ${text}`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function _isLocalPreviewHost() {
+  const h = (window.location?.hostname || "").toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+}
+
+function _stopLivePreview() {
+  const sess = _livePreviewSession;
+  _livePreviewSession = null;
+  if (sess) {
+    sess.stopped = true;
+    if (sess.timer) clearInterval(sess.timer);
+    if (sess.abortCtrl) {
+      try {
+        sess.abortCtrl.abort();
+      } catch {}
+    }
+    if (sess.node) {
+      try {
+        sess.node.disconnect();
+      } catch {}
+    }
+    if (sess.source) {
+      try {
+        sess.source.disconnect();
+      } catch {}
+    }
+    if (sess.ctx) {
+      const ctxToClose = sess.ctx;
+      sess.ctx = null;
+      ctxToClose.close().catch(() => {});
+    }
+  }
+  _renderLivePreviewStrip("");
+}
+
+async function _startLivePreview(localStream, { threadId }) {
+  _stopLivePreview();
+  // Restrict high-bandwidth PCM live preview to local PC (protects mobile 4G data usage)
+  if (!_isLocalPreviewHost()) return;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx || !window.AudioWorkletNode) return;
+
+  const sess = {
+    stopped: false,
+    ctx: null,
+    source: null,
+    node: null,
+    timer: null,
+    abortCtrl: null,
+    inFlight: false,
+    chunks: [],
+    totalBytes: 0,
+    dirtyBytes: 0,
+  };
+  _livePreviewSession = sess;
+  const MAX_ROLLING_BYTES = 15 * 16000 * 2; // 15s of 16 kHz Int16 mono PCM (480 KB)
+
+  try {
+    let ctx;
+    try {
+      ctx = new AudioCtx({ sampleRate: 16000 });
+    } catch {
+      ctx = new AudioCtx();
+    }
+    sess.ctx = ctx;
+    if (ctx.state === "suspended") {
+      await ctx.resume().catch(() => {});
+    }
+    await ctx.audioWorklet.addModule("/js/pcm_worklet.js");
+    if (sess.stopped) {
+      const ctxToClose = sess.ctx;
+      sess.ctx = null;
+      if (ctxToClose) ctxToClose.close().catch(() => {});
+      return;
+    }
+    const source = ctx.createMediaStreamSource(localStream);
+    const node = new AudioWorkletNode(ctx, "relay-pcm-processor");
+    sess.source = source;
+    sess.node = node;
+    source.connect(node);
+    // Do NOT connect to ctx.destination so microphone is never echoed to speakers
+
+    node.port.onmessage = (ev) => {
+      if (sess.stopped || !(ev.data instanceof ArrayBuffer)) return;
+      const chunk = new Uint8Array(ev.data);
+      sess.chunks.push(chunk);
+      sess.totalBytes += chunk.byteLength;
+      sess.dirtyBytes += chunk.byteLength;
+      while (sess.totalBytes > MAX_ROLLING_BYTES && sess.chunks.length > 1) {
+        const dropped = sess.chunks.shift();
+        sess.totalBytes -= dropped.byteLength;
+      }
+    };
+
+    sess.timer = setInterval(async () => {
+      if (sess.stopped || sess.inFlight) return;
+      // Refresh GPU status if model was still loading at page open (never mutate whisperAvailable here)
+      if (!state.voiceGpuAvailable) {
+        sess.inFlight = true;
+        try {
+          const st = await apiFetch("/api/voice/status");
+          state.voiceGpuAvailable = st.device === "cuda";
+          if (st.loaded && st.device !== "cuda" && _livePreviewSession === sess) {
+            _stopLivePreview();
+          }
+        } catch {
+          // ignore transient status check errors
+        } finally {
+          sess.inFlight = false;
+        }
+        return;
+      }
+      // Drop-old / skip if not enough new audio (~1s)
+      if (sess.dirtyBytes < 32000 || sess.totalBytes < 32000) return;
+      sess.inFlight = true;
+      sess.dirtyBytes = 0;
+      const merged = new Uint8Array(sess.totalBytes);
+      let off = 0;
+      for (const c of sess.chunks) {
+        merged.set(c, off);
+        off += c.byteLength;
+      }
+      const ctrl = new AbortController();
+      sess.abortCtrl = ctrl;
+      try {
+        const qs = new URLSearchParams({ language: "tr" });
+        if (threadId) qs.set("thread_id", threadId);
+        const res = await fetch(`/api/voice/preview?${qs.toString()}`, {
+          method: "POST",
+          headers: {
+            "X-Relay-Client": "1",
+            "Content-Type": "application/octet-stream",
+          },
+          body: merged,
+          signal: ctrl.signal,
+        });
+        if (!res.ok || sess.stopped) return;
+        const data = await res.json().catch(() => ({}));
+        if (!sess.stopped && !data.skipped && data.text) {
+          _renderLivePreviewStrip(data.text);
+        }
+      } catch {
+        // Preview is best-effort only; MediaRecorder final audio is unaffected
+      } finally {
+        if (sess.abortCtrl === ctrl) sess.abortCtrl = null;
+        sess.inFlight = false;
+      }
+    }, 2500);
+  } catch {
+    // Graceful degradation: live preview unavailable, final recording continues normally
+    if (_livePreviewSession === sess) _stopLivePreview();
+  }
 }
 
 export async function toggleVoiceInput() {
   const btn = document.getElementById("btnVoiceInput");
 
+  // Guard: ignore clicks while starting mic or transcribing (prevents overlapping recorders & leaked streams)
+  if (state.voiceTranscribing || state.voiceStarting) return;
+
+  // Always allow stopping an active MediaRecorder regardless of transient whisperAvailable status!
+  if (state.voiceActive && state.voiceRecorder) {
+    state.voiceActive = false;
+    state.voiceTranscribing = true;
+    _stopLivePreview();
+    if (btn) {
+      btn.classList.remove("voice-recording");
+      btn.disabled = true;
+      btn.textContent = "⏳";
+    }
+    try {
+      state.voiceRecorder.stop();
+    } catch {
+      _stopMediaStream(state.voiceStream);
+      state.voiceStream = null;
+      state.voiceRecorder = null;
+      state.voiceJob = null;
+      state.voiceTranscribing = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "🎙️";
+      }
+    }
+    return;
+  }
+
   // Mode 1: Local faster-whisper (MediaRecorder -> stays open until user clicks again!)
   if (state.whisperAvailable && navigator.mediaDevices && window.MediaRecorder) {
-    if (state.voiceActive && state.voiceRecorder) {
-      state.voiceActive = false;
-      if (btn) {
-        btn.classList.remove("voice-recording");
-        btn.textContent = "⏳";
-      }
-      try {
-        state.voiceRecorder.stop();
-      } catch {
-        // ignore
-      }
-      return;
-    }
 
+    let localStream = null;
+    state.voiceStarting = true;
+    if (btn) btn.disabled = true;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      state.voiceStream = stream;
-      state.voiceChunks = [];
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: false, autoGainControl: true, channelCount: 1 },
+        });
+      } catch {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+      const inp = document.getElementById("promptInput");
+      const targetThreadId = state.activeThread?.id || "";
+      const targetThreadKey = targetThreadId || "__new__";
+      const job = {
+        blob: null,
+        threadId: targetThreadId,
+        threadKey: targetThreadKey,
+        selection: inp
+          ? { start: inp.selectionStart ?? inp.value.length, end: inp.selectionEnd ?? inp.value.length }
+          : null,
+        initialValue: inp ? inp.value : null,
+      };
+      state.voiceJob = job;
+
+      const localChunks = [];
       const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
         ? "audio/webm;codecs=opus"
         : MediaRecorder.isTypeSupported("audio/webm")
         ? "audio/webm"
         : "";
-      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const recorder = mime ? new MediaRecorder(localStream, { mimeType: mime }) : new MediaRecorder(localStream);
+      state.voiceStream = localStream;
       state.voiceRecorder = recorder;
       state.voiceActive = true;
+      _renderVoiceBanner("");
       if (btn) {
+        btn.disabled = false;
         btn.classList.add("voice-recording");
         btn.textContent = "⏹";
       }
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) state.voiceChunks.push(ev.data);
+        if (ev.data && ev.data.size > 0) localChunks.push(ev.data);
       };
       recorder.onstop = async () => {
-        try {
-          if (state.voiceStream) {
-            state.voiceStream.getTracks().forEach((t) => t.stop());
-            state.voiceStream = null;
-          }
-          const blob = new Blob(state.voiceChunks, { type: recorder.mimeType || "audio/webm" });
-          state.voiceChunks = [];
-          if (blob.size > 0) {
-            const fd = new FormData();
-            fd.append("audio", blob, "dictation.webm");
-            fd.append("language", "tr");
-            if (state.activeThread?.id) {
-              fd.append("thread_id", state.activeThread.id);
-            }
-            const res = await fetch("/api/voice/transcribe", {
-              method: "POST",
-              headers: { "X-Relay-Client": "1" },
-              body: fd,
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "Ses çözümlenemedi");
-            appendDictatedText(data.text || "");
-          }
-        } catch (err) {
-          alert(`Dikte hatası: ${err.message}`);
-        } finally {
+        _stopLivePreview();
+        _stopMediaStream(localStream);
+        if (state.voiceStream === localStream) state.voiceStream = null;
+        const blob = new Blob(localChunks, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size > 0) {
+          job.blob = blob;
+          await _uploadAndTranscribeVoice(job);
+        } else {
+          state.voiceTranscribing = false;
           state.voiceActive = false;
           state.voiceRecorder = null;
+          if (state.voiceJob === job) state.voiceJob = null;
           if (btn) {
+            btn.disabled = false;
             btn.classList.remove("voice-recording");
             btn.textContent = "🎙️";
           }
         }
       };
       recorder.start(500);
+      // Fire-and-forget lightweight GPU live preview (never blocks or affects final MediaRecorder recording)
+      _startLivePreview(localStream, { threadId: targetThreadId });
       return;
     } catch (err) {
+      _stopLivePreview();
+      _stopMediaStream(localStream);
+      if (state.voiceStream === localStream) state.voiceStream = null;
       state.voiceActive = false;
+      state.voiceTranscribing = false;
+      state.voiceRecorder = null;
+      state.voiceJob = null;
       if (btn) {
+        btn.disabled = false;
         btn.classList.remove("voice-recording");
         btn.textContent = "🎙️";
       }
-      alert(`Mikrofon erişimi açılamadı: ${err.message}`);
+      _renderVoiceBanner(`⚠️ Mikrofon erişimi açılamadı: ${err.message}`);
       return;
+    } finally {
+      state.voiceStarting = false;
+      if (btn && !state.voiceTranscribing) {
+        btn.disabled = false;
+      }
     }
   }
 
@@ -638,6 +1112,185 @@ export async function toggleVoiceInput() {
     }
   };
   rec.start();
+}
+
+let _voiceStatusPollTimer = null;
+function _stopVoiceStatusPoll() {
+  if (_voiceStatusPollTimer) {
+    clearTimeout(_voiceStatusPollTimer);
+    _voiceStatusPollTimer = null;
+  }
+}
+
+async function _refreshVoiceStatusBadge() {
+  _stopVoiceStatusPoll();
+  const modal = document.getElementById("healthModal");
+  const badge = document.getElementById("voiceModelStatusBadge");
+  if (!badge || !modal || modal.classList.contains("hidden")) return;
+  try {
+    const st = await apiFetch("/api/voice/status");
+    const envNote = badge.dataset.envOverride === "1" ? " • ortam değişkeni" : "";
+    if (!st.whisper_available) {
+      badge.textContent = "Whisper kurulu değil";
+    } else if (st.loading) {
+      badge.textContent = `Yükleniyor (${st.model})…`;
+      _voiceStatusPollTimer = setTimeout(_refreshVoiceStatusBadge, 1500);
+    } else if (st.load_error) {
+      badge.textContent = `Hata: ${String(st.load_error).slice(0, 40)}`;
+    } else if (st.loaded) {
+      const dev = st.device === "cuda" ? "GPU" : "CPU";
+      badge.textContent = `Hazır • ${dev}${st.load_warning ? " (CPU)" : ""}${envNote}`;
+      loadVoiceStatus();
+    } else {
+      badge.textContent = `Beklemede${envNote}`;
+      _voiceStatusPollTimer = setTimeout(_refreshVoiceStatusBadge, 1500);
+    }
+  } catch {
+    badge.textContent = "—";
+    _voiceStatusPollTimer = setTimeout(_refreshVoiceStatusBadge, 3000);
+  }
+}
+
+export async function loadVoiceDictionaryUI() {
+  const listEl = document.getElementById("voiceDictList");
+  const modelSel = document.getElementById("voiceModelSelect");
+  const badge = document.getElementById("voiceModelStatusBadge");
+  if (!listEl) return;
+  try {
+    const data = await apiFetch("/api/voice/dictionary");
+    state.voiceDictionary = Array.isArray(data.terms) ? data.terms : [];
+    if (modelSel && data.model) {
+      modelSel.value = data.model;
+      modelSel.dataset.prevModel = data.model;
+    }
+    if (badge) {
+      badge.dataset.envOverride = data.env_model_override ? "1" : "0";
+      badge.title = data.env_model_override
+        ? "RELAY_WHISPER_MODEL ortam değişkeni tanımlı; yeniden başlatmada bu değer önceliklidir."
+        : "";
+    }
+    renderVoiceDictionaryList();
+    _bindVoiceDictionaryControls();
+    _refreshVoiceStatusBadge();
+  } catch {
+    listEl.innerHTML = `<div style="font-size:12px;color:var(--text-muted);">Sözlük yüklenemedi.</div>`;
+  }
+}
+
+function renderVoiceDictionaryList() {
+  const listEl = document.getElementById("voiceDictList");
+  if (!listEl) return;
+  const terms = state.voiceDictionary || [];
+  if (!terms.length) {
+    listEl.innerHTML = `<div style="font-size:12px;color:var(--text-muted);">Henüz özel terim eklenmemiş.</div>`;
+    return;
+  }
+  listEl.innerHTML = terms
+    .map((t, idx) => {
+      const aliases = (t.aliases || []).join(", ");
+      const ctx = t.context ? ` • bağlam: ${t.context}` : "";
+      return `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:7px;background:var(--bg-root);border:1px solid var(--border);font-size:12px;">
+          <div style="min-width:0;flex:1;">
+            <strong>${escapeHtml(t.term)}</strong>
+            ${aliases ? `<span style="color:var(--text-secondary);margin-left:6px;">← ${escapeHtml(aliases)}</span>` : ""}
+            ${ctx ? `<span style="color:var(--text-muted);font-size:11px;">${escapeHtml(ctx)}</span>` : ""}
+          </div>
+          <button type="button" class="row-icon-btn del-voice-term-btn" data-vidx="${idx}" title="Sil">✕</button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+let _voiceDictBound = false;
+function _bindVoiceDictionaryControls() {
+  if (_voiceDictBound) return;
+  _voiceDictBound = true;
+
+  const modelSel = document.getElementById("voiceModelSelect");
+  if (modelSel) {
+    modelSel.onchange = async () => {
+      const prevModel = modelSel.dataset.prevModel || "large-v3-turbo";
+      const badge = document.getElementById("voiceModelStatusBadge");
+      if (badge) badge.textContent = `Geçiliyor (${modelSel.value})…`;
+      try {
+        const res = await apiFetch("/api/voice/dictionary", {
+          method: "PUT",
+          body: { terms: state.voiceDictionary, model: modelSel.value },
+        });
+        state.voiceDictionary = res.terms || state.voiceDictionary;
+        modelSel.dataset.prevModel = res.model || modelSel.value;
+        loadVoiceStatus();
+        _refreshVoiceStatusBadge();
+      } catch (err) {
+        modelSel.value = prevModel;
+        _refreshVoiceStatusBadge();
+        alert(`Model değiştirilemedi: ${err.message}`);
+      }
+    };
+  }
+
+  const addBtn = document.getElementById("btnAddVoiceTerm");
+  if (addBtn) {
+    addBtn.onclick = async () => {
+      const termInp = document.getElementById("voiceTermInput");
+      const aliasesInp = document.getElementById("voiceAliasesInput");
+      const ctxInp = document.getElementById("voiceContextInput");
+      const term = (termInp?.value || "").trim();
+      if (!term) return;
+      const newAliases = (aliasesInp?.value || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const newContext = (ctxInp?.value || "").trim();
+      const existing = (state.voiceDictionary || []).find(
+        (t) => t.term.toLowerCase() === term.toLowerCase()
+      );
+      const mergedAliases = existing
+        ? Array.from(new Set([...newAliases, ...(existing.aliases || [])]))
+        : newAliases;
+      const mergedContext = newContext || existing?.context || "";
+      // Prepend new/updated term to the front so it always enters Whisper's top-25 hotwords!
+      const next = [
+        { term, aliases: mergedAliases, context: mergedContext },
+        ...(state.voiceDictionary || []).filter((t) => t.term.toLowerCase() !== term.toLowerCase()),
+      ];
+      try {
+        const res = await apiFetch("/api/voice/dictionary", {
+          method: "PUT",
+          body: { terms: next },
+        });
+        state.voiceDictionary = res.terms || next;
+        if (termInp) termInp.value = "";
+        if (aliasesInp) aliasesInp.value = "";
+        if (ctxInp) ctxInp.value = "";
+        renderVoiceDictionaryList();
+      } catch (err) {
+        alert(`Terim eklenemedi: ${err.message}`);
+      }
+    };
+  }
+
+  const listEl = document.getElementById("voiceDictList");
+  if (listEl) {
+    listEl.onclick = async (e) => {
+      const del = e.target.closest(".del-voice-term-btn");
+      if (!del) return;
+      const idx = Number(del.dataset.vidx);
+      const next = (state.voiceDictionary || []).filter((_, i) => i !== idx);
+      try {
+        const res = await apiFetch("/api/voice/dictionary", {
+          method: "PUT",
+          body: { terms: next },
+        });
+        state.voiceDictionary = res.terms || next;
+        renderVoiceDictionaryList();
+      } catch (err) {
+        alert(`Terim silinemedi: ${err.message}`);
+      }
+    };
+  }
 }
 
 export function openCmdPalette() {

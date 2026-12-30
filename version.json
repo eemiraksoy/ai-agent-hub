@@ -1,6 +1,6 @@
 {
-  "version": "1.9.3",
+  "version": "1.9.4",
   "repo": "eemiraksoy/ai-agent-hub",
   "branch": "main",
-  "notes": "Paket 5 (Mobil Güvenli Dosya Önizleme & Final Onay): Telefon/tabletten yalnızca ilgili sohbetin yetkili klasöründeki PDF, görsel ve belgeler için güvenli önizleme/indirme (/api/threads/{id}/file)"
+  "notes": "Opus 5.6 Denetimli 4 Adımlık Sesli Dikte Yükseltmesi: GPU large-v3-turbo (float16) + odaklı hotwords + kişisel teknik sözlük + tekrar algılayıcı + AudioWorklet canlı önizleme + isteğe bağlı sayı/birim/olumsuzluk korumalı AI temizleme ve benchmark aracı"
 }

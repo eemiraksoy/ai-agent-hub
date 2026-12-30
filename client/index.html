@@ -536,6 +536,32 @@
           </div>
         </div>
 
+        <!-- VOICE DICTATION & PERSONAL TECHNICAL DICTIONARY -->
+        <div class="update-settings-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-weight:700;font-size:13px;">🎙️ Sesli Dikte &amp; Kişisel Sözlük</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span id="voiceModelStatusBadge" class="mode-tag" style="font-size:11px;">Kontrol ediliyor…</span>
+              <select id="voiceModelSelect" class="handoff-select" style="font-size:12px;">
+                <option value="large-v3-turbo">large-v3-turbo (Hızlı • GPU)</option>
+                <option value="large-v3">large-v3 (En Yüksek Doğruluk)</option>
+                <option value="medium">medium (Orta)</option>
+                <option value="small">small (Hafif)</option>
+              </select>
+            </div>
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);">
+            İlk 25 terim Whisper <code>hotwords</code> olarak kullanılır; yanlış yazımlar otomatik düzeltilir.
+          </div>
+          <div id="voiceDictList" style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow-y:auto;"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <input id="voiceTermInput" type="text" class="search-input" style="width:125px;font-size:12px;padding:5px 8px;" placeholder="Terim (ör. Cadence)" />
+            <input id="voiceAliasesInput" type="text" class="search-input" style="flex:1;min-width:140px;font-size:12px;padding:5px 8px;" placeholder="Yanlış yazımlar (virgülle)" />
+            <input id="voiceContextInput" type="text" class="search-input" style="width:130px;font-size:12px;padding:5px 8px;" placeholder="Bağlam (opsiyonel)" />
+            <button id="btnAddVoiceTerm" type="button" class="btn btn-sm btn-primary">+ Ekle</button>
+          </div>
+        </div>
+
         <!-- MOBILE & TABLET REMOTE ACCESS (PIN + QR) -->
         <div id="remoteAccessCard" class="update-settings-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">

@@ -246,5 +246,10 @@ class BaseCLIAdapter(ABC):
             cancelled = (run_id not in self._active_procs) or (run_id in self._cancelled_runs)
             return rc, "".join(stderr_chunks).strip(), cancelled
         finally:
+            if proc.returncode is None and proc.pid:
+                try:
+                    kill_process_tree(proc.pid)
+                except Exception:
+                    pass
             self._active_procs.pop(run_id, None)
             self._cancelled_runs.discard(run_id)

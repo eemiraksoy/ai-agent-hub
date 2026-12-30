@@ -2360,7 +2360,7 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(parsed["weekly"]["reset_at"])
 
     def test_voice_tech_fixes_ic_and_turkish_terms(self) -> None:
-        from server.services.voice_service import apply_tech_fixes, _merge_context_terms
+        from server.services.voice_service import apply_tech_fixes, _merge_hotwords, DEFAULT_HOTWORDS
 
         raw = (
             "Keydons üzerinden yaptım. Decodurları Verilog A ile kontrol ediyorum. "
@@ -2370,7 +2370,7 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
         )
         fixed = apply_tech_fixes(raw)
         self.assertIn("Cadence üzerinden", fixed)
-        self.assertIn("Decoder'ları Verilog-A ile", fixed)
+        self.assertIn("decoder'ları Verilog-A ile", fixed)
         self.assertIn("layout sonrası", fixed)
         self.assertIn("Cadence'a koyup AMS simülasyonuyla", fixed)
         self.assertIn("Verilog'la modelleme", fixed)
@@ -2378,10 +2378,243 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
         self.assertIn("blokların birçoğu Verilog'ta", fixed)
         self.assertIn("dither'da ve dither'ı kullanarak LSB'yi", fixed)
 
-        p = _merge_context_terms("Base.", "DCO FLL_Test ELE514 Kalman normal kelime")
-        self.assertIn("ELE514", p)
-        self.assertIn("Kalman", p)
-        self.assertNotIn("normal", p)
+        # Must NOT corrupt normal Turkish names, software LSP, valid decoder/decoders, non-IC questions,
+        # OR Turkish words like spektrum/spektral, Verilog AMS, Verilog açık!
+        safe = (
+            "Cemil ile LSP server 32 bit yazdık, decoders çalışıyor, bu iyi bir tasarı mı? "
+            "spektrum ve spektral analizde Verilog AMS ve Verilog açık kaldı."
+        )
+        self.assertEqual(apply_tech_fixes(safe), safe)
+        # Standalone Turkish-inflected context word must still match ("simülasyon" -> "simülasyonlarını")
+        self.assertEqual(apply_tech_fixes("EMS simülasyonlarını koştum"), "AMS simülasyonlarını koştum")
+
+        # Turkish uppercase words (DÜZELTME, ÖDEV) must NOT be sliced into ASCII fragments (ZELTME, DEV)
+        hw = _merge_hotwords(DEFAULT_HOTWORDS, "Merhaba DÜZELTME ÖDEV ELE514 TDC_Block NormalKelime")
+        self.assertIn("ELE514", hw)
+        self.assertIn("TDC_Block", hw)
+        self.assertNotIn("Merhaba", hw)
+        self.assertNotIn("ZELTME", hw)
+        self.assertNotIn("DEV", hw)
+
+        # Transient CUDA RuntimeError must fall back to CPU for that single request, emit warning, and keep _device='cuda'
+        from unittest.mock import patch, MagicMock
+        import numpy as _np
+        from server.services.voice_service import VoiceService
+
+        with tempfile.TemporaryDirectory() as td_cuda:
+            vs = VoiceService(prewarm=False, data_dir=td_cuda)
+            vs._model = MagicMock(name="cuda_model")
+            vs._device = "cuda"
+            vs._compute_type = "float16"
+            fake_cpu = MagicMock(name="cpu_model")
+            fake_seg = MagicMock(text="Cadence DCO testi")
+            fake_info = MagicMock(language="tr")
+
+            def _fake_run(model, audio_np, lang_arg, prompt, hotwords=None, device_hint=None):
+                if model is vs._model:
+                    raise RuntimeError("CUDA out of memory")
+                return [fake_seg.text], fake_info
+
+            with patch.object(vs, "_decode_audio_to_16k_mono", return_value=_np.zeros(1600, dtype=_np.float32)), \
+                 patch.object(vs, "_load_cpu_fallback_unlocked", return_value=fake_cpu), \
+                 patch.object(vs, "_run_transcribe", side_effect=_fake_run):
+                out = vs._transcribe_sync(b"fake-audio", suffix=".webm", language="tr")
+            self.assertEqual(out["text"], "Cadence DCO testi")
+            self.assertEqual(out["device"], "cpu")
+            self.assertIn("warning", out)
+            self.assertEqual(vs._device, "cuda")
+
+    def test_voice_personal_dictionary_and_repetition_loop_retry(self) -> None:
+        from unittest.mock import patch, MagicMock
+        import numpy as _np
+        from server.services.voice_service import (
+            VoiceService,
+            detect_repetition_loop,
+            apply_dictionary_fixes,
+        )
+
+        # 1) Repetition detector catches real Whisper loop, ignores normal Turkish speech
+        looping = (
+            "DCO'nun çıkıştır. Diyelim ki 3 kHz'ın çıkıştır. Bu sayılara 1 kHz'de 3 kere açacak. "
+            "DITR'ı 3 kHz'ın çıkıştır. Bu sayılara 1 kHz'de 3 kere açıp kapatacak. "
+            "Tabii ki her cycle'de 3 kHz'ın çıkıştır. Bu sayılara 1 kHz'de 4 kHz."
+        )
+        normal = (
+            "DCO çıkışını 16 cycle boyunca sayacağız. 1599.8 MHz frekansından 1600 MHz hedefine "
+            "ulaşmak için Delta-Sigma modülatör ile dither uygulayıp ortalama frekansı tutturacağız."
+        )
+        self.assertTrue(detect_repetition_loop(looping))
+        self.assertFalse(detect_repetition_loop(normal))
+
+        # 2) Personal dictionary persistence, hotwords cap <= 25, context-guarded alias, and model switch
+        with tempfile.TemporaryDirectory() as td:
+            vs = VoiceService(prewarm=False, data_dir=td)
+            custom_terms = [
+                {"term": "Varactor", "aliases": ["Varaktör", "Varakto"], "context": ""},
+                {"term": "ChargePump", "aliases": ["Şarj Pamp"], "context": "PLL,FLL"},
+            ] + [{"term": f"Term{i}", "aliases": [], "context": ""} for i in range(30)]
+            saved = vs.save_dictionary(custom_terms, model="large-v3")
+            self.assertEqual(saved["model"], "large-v3")
+            self.assertLessEqual(len(vs._base_hotwords().split(",")), 25)
+
+            # Reload from disk
+            vs2 = VoiceService(prewarm=False, data_dir=td)
+            self.assertEqual(vs2.model_size, "large-v3")
+            self.assertEqual(apply_dictionary_fixes("Varaktör ile Şarj Pamp kurduk", vs2._dict_terms), "Varactor ile Şarj Pamp kurduk")
+            self.assertEqual(apply_dictionary_fixes("PLL içinde Varaktör ve Şarj Pamp kurduk", vs2._dict_terms), "PLL içinde Varactor ve ChargePump kurduk")
+
+            # Invalid model rejected
+            with self.assertRaises(ValueError):
+                vs2.save_dictionary(custom_terms, model="nonexistent-model")
+
+            # 3) Repetition loop triggers hotwords-free retry and picks the clean result
+            vs2._model = MagicMock(name="gpu_model")
+            vs2._device = "cuda"
+            fake_info = MagicMock(language="tr")
+            calls = []
+
+            def _fake_run(model, audio_np, lang_arg, prompt, hotwords=None, device_hint=None, temperatures=None):
+                calls.append(hotwords)
+                if hotwords:
+                    return [looping], fake_info
+                return [normal], fake_info
+
+            with patch.object(vs2, "_decode_audio_to_16k_mono", return_value=_np.zeros(1600, dtype=_np.float32)), \
+                 patch.object(vs2, "_run_transcribe", side_effect=_fake_run):
+                res = vs2._transcribe_sync(b"fake-audio", suffix=".webm", language="tr")
+            self.assertEqual(len(calls), 2)
+            self.assertIsNotNone(calls[0])
+            self.assertIsNone(calls[1])
+            self.assertEqual(res.get("retry_reason"), "repetition_loop")
+            self.assertIn("Delta-Sigma modülatör", res["text"])
+
+            # 4) Too-short retry (<50% words) must be rejected and surface a warning
+            def _fake_short_retry(model, audio_np, lang_arg, prompt, hotwords=None, device_hint=None, temperatures=None):
+                if hotwords:
+                    return [looping], fake_info
+                return ["Sadece iki"], fake_info
+
+            with patch.object(vs2, "_decode_audio_to_16k_mono", return_value=_np.zeros(1600, dtype=_np.float32)), \
+                 patch.object(vs2, "_run_transcribe", side_effect=_fake_short_retry):
+                res_short = vs2._transcribe_sync(b"fake-audio", suffix=".webm", language="tr")
+            self.assertIsNone(res_short.get("retry_reason"))
+            self.assertIn("tekrar algılandı", res_short.get("warning", ""))
+
+            # 5) Empty dictionary stays empty (no silent fallback to defaults) and non-list rejected
+            vs2.save_dictionary([])
+            self.assertEqual(vs2._base_hotwords(), "")
+            with self.assertRaises(ValueError):
+                vs2.save_dictionary("not-a-list")
+
+    async def test_voice_live_preview_gpu_only_and_nonblocking(self) -> None:
+        from unittest.mock import MagicMock
+        import numpy as _np
+        from aiohttp.test_utils import TestClient, TestServer
+        from server.app import create_app, HUB_KEY
+        from server.db import HubDatabase
+        from server.services.voice_service import VoiceService
+
+        pcm = (_np.zeros(16000, dtype=_np.int16)).tobytes()
+        with tempfile.TemporaryDirectory() as td:
+            vs = VoiceService(prewarm=False, data_dir=td)
+            # 1) CPU device -> skipped immediately
+            vs._model = MagicMock(name="cpu_model")
+            vs._device = "cpu"
+            r_cpu = vs._transcribe_preview_pcm16_sync(pcm, language="tr")
+            self.assertTrue(r_cpu["skipped"])
+
+            # 2) GPU device but _inference_lock held -> non-blocking skip
+            vs._device = "cuda"
+            vs._inference_lock.acquire()
+            try:
+                r_busy = vs._transcribe_preview_pcm16_sync(pcm, language="tr")
+                self.assertTrue(r_busy["skipped"])
+            finally:
+                vs._inference_lock.release()
+
+            # 3) GPU device & lock free -> runs lightweight beam_size=1 preview and applies dictionary fixes
+            fake_seg = MagicMock(text="Keydons DCO canlı önizleme")
+            vs._model.transcribe.return_value = ([fake_seg], MagicMock(language="tr"))
+            r_ok = vs._transcribe_preview_pcm16_sync(pcm, language="tr")
+            self.assertFalse(r_ok["skipped"])
+            self.assertEqual(r_ok["text"], "Cadence DCO canlı önizleme")
+            call_kwargs = vs._model.transcribe.call_args.kwargs
+            self.assertEqual(call_kwargs["beam_size"], 1)
+            self.assertEqual(call_kwargs["best_of"], 1)
+            self.assertFalse(call_kwargs["condition_on_previous_text"])
+
+            # 4) HTTP route POST /api/voice/preview with raw Int16 PCM
+            db = HubDatabase(db_path=Path(td) / "preview_route.sqlite")
+            app = create_app(db=db)
+            app[HUB_KEY].voice_service = vs
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.post(
+                    "/api/voice/preview?language=tr",
+                    data=pcm,
+                    headers={"X-Relay-Client": "1", "Content-Type": "application/octet-stream"},
+                )
+                self.assertEqual(resp.status, 200)
+                body = await resp.json()
+                self.assertFalse(body["skipped"])
+                self.assertEqual(body["text"], "Cadence DCO canlı önizleme")
+
+    def test_voice_polish_guard_and_benchmark_metrics(self) -> None:
+        from unittest.mock import patch, MagicMock
+        import numpy as _np
+        from server.services.voice_service import VoiceService, validate_polished_text
+        from server.scripts.voice_benchmark import compute_wer, compute_term_accuracy
+
+        orig = "DCO çıkışını 16 cycle sayıp 1599.8 MHz'den 20 kHz yukarı çekelim, bunu değiştirme."
+        # Clean punctuation/casing polish -> accepted
+        ok, _ = validate_polished_text(
+            orig,
+            "DCO çıkışını 16 cycle sayıp 1599.8 MHz'den 20 kHz yukarı çekelim; bunu değiştirme.",
+        )
+        self.assertTrue(ok)
+        # Changed number -> rejected
+        ok_num, _ = validate_polished_text(orig, orig.replace("1599.8", "1600.0"))
+        self.assertFalse(ok_num)
+        # Changed unit -> rejected
+        ok_unit, _ = validate_polished_text(orig, orig.replace("20 kHz", "20 MHz"))
+        self.assertFalse(ok_unit)
+        # Flipped negation -> rejected
+        ok_neg, _ = validate_polished_text(orig, orig.replace("bunu değiştirme", "bunu değiştir"))
+        self.assertFalse(ok_neg)
+        # Length blowup (answering instead of cleaning) -> rejected
+        ok_len, _ = validate_polished_text(orig, orig + " " + " ".join(["ekstra"] * 40))
+        self.assertFalse(ok_len)
+        # All 5 Opus edge cases + technical term swap (PLL -> FLL)
+        self.assertFalse(validate_polished_text("20kHz adım kullan", "200kHz adım kullan")[0])
+        self.assertFalse(validate_polished_text("10 kHz ve 20 MHz ölç", "20 kHz ve 10 MHz ölç")[0])
+        self.assertFalse(validate_polished_text("Çıkış -10 dBm olsun", "Çıkış 10 dBm olsun")[0])
+        self.assertFalse(validate_polished_text("Bunu kullanmayacağız", "Bunu kullanacağız")[0])
+        self.assertFalse(validate_polished_text("Bu dosyayı silme", "Bu dosyayı sil")[0])
+        self.assertFalse(validate_polished_text("PLL kilidi kur", "FLL kilidi kur", terms=["PLL", "FLL"])[0])
+
+        # use_hotwords=False omits Whisper hotwords while keeping dictionary alias fixes & raw_text
+        with tempfile.TemporaryDirectory() as td:
+            vs = VoiceService(prewarm=False, data_dir=td)
+            vs._model = MagicMock(name="gpu_model")
+            vs._device = "cuda"
+            seen_hw = []
+
+            def _fake_run(model, audio_np, lang_arg, prompt, hotwords=None, device_hint=None, temperatures=None):
+                seen_hw.append(hotwords)
+                return ["Keydons DCO testi"], MagicMock(language="tr")
+
+            with patch.object(vs, "_decode_audio_to_16k_mono", return_value=_np.zeros(1600, dtype=_np.float32)), \
+                 patch.object(vs, "_run_transcribe", side_effect=_fake_run):
+                res = vs._transcribe_sync(b"fake", use_hotwords=False, include_raw=True)
+            self.assertEqual(seen_hw, [None])
+            self.assertEqual(res["raw_text"], "Keydons DCO testi")
+            self.assertEqual(res["text"], "Cadence DCO testi")
+            self.assertIn("repetition_score", res)
+
+        # Benchmark metric helpers
+        self.assertEqual(compute_wer("Cadence DCO layout", "Cadence DCO layout"), 0.0)
+        self.assertGreater(compute_wer("Cadence DCO layout", "Keydons DCO lead"), 0.5)
+        matched, expected = compute_term_accuracy("Cadence DCO FLL", "Cadence DCO PLL", ["Cadence", "DCO", "FLL"])
+        self.assertEqual((matched, expected), (2, 3))
 
 
 if __name__ == "__main__":

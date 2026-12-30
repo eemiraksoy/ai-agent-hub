@@ -71,6 +71,12 @@ export async function ensureActiveThread() {
     },
   });
   state.activeThread = data.thread;
+  for (const j of [state.voiceJob, ...(state.voiceFailed || [])]) {
+    if (j && j.threadKey === "__new__") {
+      j.threadKey = data.thread.id;
+      j.threadId = data.thread.id;
+    }
+  }
   upsertThreadInList(data.thread);
   renderSidebarList();
   renderTopbar();

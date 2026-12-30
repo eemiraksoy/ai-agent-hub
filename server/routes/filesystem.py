@@ -233,6 +233,135 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
     async def api_voice_status(_request: web.Request) -> web.Response:
         return web.json_response(hub.voice_service.get_status())
 
+    async def api_voice_dictionary_get(_request: web.Request) -> web.Response:
+        return web.json_response(hub.voice_service.get_dictionary())
+
+    async def api_voice_dictionary_put(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Geçersiz JSON."}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "Geçersiz istek gövdesi."}, status=400)
+        terms = body.get("terms")
+        if terms is None:
+            terms = hub.voice_service.get_dictionary()["terms"]
+        model = body.get("model")
+        try:
+            saved = await asyncio.to_thread(hub.voice_service.save_dictionary, terms, model)
+            return web.json_response(saved)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"error": f"Sözlük kaydedilemedi: {exc}"}, status=500)
+
+    async def api_voice_preview(request: web.Request) -> web.Response:
+        if not hub.voice_service.is_available():
+            return web.json_response({"text": "", "skipped": True})
+        language = (request.query.get("language") or "tr").strip().lower()
+        thread_id = (request.query.get("thread_id") or "").strip()
+        try:
+            pcm_bytes = await request.read()
+        except Exception:
+            return web.json_response({"text": "", "skipped": True})
+        if not pcm_bytes or len(pcm_bytes) > 640_000:
+            # Cap at ~20s of 16kHz Int16 PCM (640 KB)
+            pcm_bytes = pcm_bytes[-640_000:] if pcm_bytes else b""
+        context_terms = ""
+        if thread_id:
+            try:
+                th = hub.db.get_thread(thread_id)
+                if th:
+                    context_terms = " ".join(p for p in (th.title or "", th.project_name or "") if p)
+            except Exception:
+                pass
+        try:
+            res = await hub.voice_service.transcribe_preview_pcm16(
+                pcm_bytes, language=language, context_terms=context_terms
+            )
+            return web.json_response(res)
+        except Exception:
+            return web.json_response({"text": "", "skipped": True})
+
+    async def api_voice_polish(request: web.Request) -> web.Response:
+        """Strictly opt-in CLI-based dictation polish with numeric/unit/negation safety guard."""
+        from server.services.voice_service import validate_polished_text
+
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Geçersiz JSON."}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "Geçersiz istek gövdesi."}, status=400)
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return web.json_response({"error": "Düzeltilecek metin boş."}, status=400)
+        if len(text) > 12000:
+            return web.json_response({"error": "Metin çok uzun (en fazla 12000 karakter)."}, status=400)
+
+        # Pick fastest available local CLI subscription (zero paid APIs)
+        candidates = [
+            ("gemini", "gemini-4-hydrogen", "low"),
+            ("claude", "claude-haiku-5-5", "low"),
+            ("codex", "gpt-6.2-sol", "low"),
+        ]
+        chosen = None
+        for pid, model_id, eff in candidates:
+            ad = hub.adapters.get(pid)
+            if ad and ad.resolve_binary():
+                chosen = (pid, ad, model_id, eff)
+                break
+        if not chosen:
+            return web.json_response({"error": "Yerel AI CLI bulunamadı."}, status=503)
+
+        pid, adapter, model_id, eff = chosen
+        dict_terms = [t["term"] for t in hub.voice_service.get_dictionary().get("terms", [])[:25]]
+        terms_hint = ", ".join(dict_terms)
+        # Prefix with SİSTEM GÖREVİ so Claude adapter skips verbose teacher persona instructions
+        prompt = (
+            "SİSTEM GÖREVİ: Aşağıdaki sesli dikte metninin SADECE imla, noktalama ve teknik terim yazımını düzelt.\n"
+            "KATI KURALLAR:\n"
+            "1. Soruya cevap VERME, yorum EKLEME, özetleme YAPMA.\n"
+            "2. HİÇBİR sayıyı, işareti, ölçü birimini (kHz, MHz, dBm, cycle vb.), teknik terimi veya olumsuzluk ifadesini değiştirme.\n"
+            "3. Sadece düzeltilmiş metni doğrudan yaz (kod bloğu veya açıklama ekleme).\n"
+            + (f"Teknik terim ipucu: {terms_hint}\n" if terms_hint else "")
+            + f"\nMetin:\n{text}"
+        )
+
+        async def _noop_cb(_ev: dict) -> None:
+            return None
+
+        try:
+            res = await asyncio.wait_for(
+                adapter.run_turn(
+                    run_id=f"voice-polish-{int(asyncio.get_running_loop().time() * 1000)}",
+                    prompt=prompt,
+                    cwd=str(hub.resolve_execution_cwd("chat", None)),
+                    mode="chat",
+                    resume_session_id=None,
+                    on_event=_noop_cb,
+                    model=model_id,
+                    reasoning_effort=eff,
+                    approval_policy="ask",
+                ),
+                timeout=30.0,
+            )
+        except asyncio.TimeoutError:
+            return web.json_response({"error": "30 saniyede yanıt gelmedi."}, status=504)
+        except Exception as exc:
+            return web.json_response({"error": f"Düzeltme hatası: {exc}"}, status=500)
+
+        polished = (res.text or "").strip()
+        if res.error or not polished:
+            return web.json_response({"error": res.error or "Boş yanıt döndü."}, status=502)
+
+        ok, reason = validate_polished_text(text, polished, terms=dict_terms)
+        if not ok:
+            return web.json_response(
+                {"ok": False, "rejected": True, "reason": reason, "text": text, "provider": pid}
+            )
+        return web.json_response({"ok": True, "rejected": False, "text": polished, "provider": pid})
+
     async def api_voice_transcribe(request: web.Request) -> web.Response:
         if not hub.voice_service.is_available():
             return web.json_response(
@@ -469,6 +598,10 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
     app.router.add_post("/api/fs/open", api_fs_open)
     app.router.add_get("/api/threads/{id}/file", api_thread_file_preview)
     app.router.add_get("/api/voice/status", api_voice_status)
+    app.router.add_get("/api/voice/dictionary", api_voice_dictionary_get)
+    app.router.add_put("/api/voice/dictionary", api_voice_dictionary_put)
+    app.router.add_post("/api/voice/preview", api_voice_preview)
+    app.router.add_post("/api/voice/polish", api_voice_polish)
     app.router.add_post("/api/voice/transcribe", api_voice_transcribe)
     app.router.add_get("/api/external-sessions", api_external_list)
     app.router.add_get("/api/external-sessions/{external_id}", api_external_detail)

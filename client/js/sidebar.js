@@ -251,6 +251,15 @@ export function saveCurrentThreadDraft() {
   _persistDrafts();
 }
 
+export function appendDraftForThread(threadKey, text) {
+  if (!threadKey || !text) return;
+  const existing = state.draftsByThread[threadKey] || { text: "", attachments: [] };
+  const prev = String(existing.text || "");
+  existing.text = prev ? `${prev.trimEnd()} ${text}` : text;
+  state.draftsByThread[threadKey] = existing;
+  _persistDrafts();
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     try {

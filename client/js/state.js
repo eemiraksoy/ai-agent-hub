@@ -47,9 +47,14 @@ export const state = {
   voiceRecognition: null,
   voiceRecorder: null,
   voiceStream: null,
-  voiceChunks: [],
   voiceActive: false,
+  voiceStarting: false,
+  voiceTranscribing: false,
+  voiceJob: null, // active recording/transcribing job: { blob, threadId, threadKey, selection, initialValue }
+  voiceFailed: [], // queued failed/empty voice jobs preserved until retried or dismissed
+  voiceDictionary: [], // personal voice dictionary terms
   whisperAvailable: false,
+  voiceGpuAvailable: false,
   compactThreshold: Number(localStorage.getItem("aihub_compact_threshold") || 80000),
   notifyEnabled: localStorage.getItem("relay_notify_enabled") !== "0",
   theme: localStorage.getItem("aihub_theme") || "charcoal",
