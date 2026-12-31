@@ -153,7 +153,7 @@ export async function dispatchOsNotification({
   const opts = {
     body: String(body || ""),
     icon: "/icon-192.png",
-    badge: "/icon-192.png",
+    badge: "/badge-96.png",
     tag: cleanTag,
     renotify: true,
     silent: false,

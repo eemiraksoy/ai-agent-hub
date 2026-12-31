@@ -30,6 +30,7 @@ _PUBLIC_REMOTE_PATHS = {
     "/favicon.ico",
     "/icon-192.png",
     "/icon-512.png",
+    "/badge-96.png",
     "/manifest.json",
 }
 

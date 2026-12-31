@@ -152,6 +152,101 @@ export async function uploadSelectedFiles(fileList) {
   const ownerKey = getCurrentDraftKey();
   const activePluginAtStart = state.activePlugin;
 
+async function _compressImageForUpload(file) {
+  // Shrink huge mobile camera photos (4-12 MB -> ~180-350 KB, max 1920px JPEG 0.84) for 20x faster 4G upload!
+  const mime = (file.type || "").toLowerCase();
+  if (!mime.startsWith("image/") || mime === "image/gif" || mime === "image/svg+xml") {
+    return { blob: file, name: file.name };
+  }
+  if (file.size <= 450 * 1024) {
+    return { blob: file, name: file.name };
+  }
+  try {
+    let imgSource = null;
+    let width = 0;
+    let height = 0;
+    if (typeof createImageBitmap === "function") {
+      try {
+        imgSource = await createImageBitmap(file, { imageOrientation: "from-image" });
+        width = imgSource.width;
+        height = imgSource.height;
+      } catch {
+        imgSource = null;
+      }
+    }
+    if (!imgSource) {
+      const url = URL.createObjectURL(file);
+      try {
+        imgSource = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = reject;
+          im.src = url;
+        });
+        width = imgSource.naturalWidth || imgSource.width;
+        height = imgSource.naturalHeight || imgSource.height;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    if (!width || !height) return { blob: file, name: file.name };
+
+    const MAX_DIM = 1920;
+    const scale = Math.min(1, MAX_DIM / Math.max(width, height));
+    const dstW = Math.max(1, Math.round(width * scale));
+    const dstH = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { blob: file, name: file.name };
+    ctx.drawImage(imgSource, 0, 0, dstW, dstH);
+    if (typeof imgSource.close === "function") {
+      try {
+        imgSource.close();
+      } catch {}
+    }
+
+    const compressed = await new Promise((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.84)
+    );
+    if (!compressed || compressed.size >= file.size * 0.92) {
+      return { blob: file, name: file.name };
+    }
+    const baseName = file.name.replace(/\.[^.]+$/, "");
+    return { blob: compressed, name: `${baseName}.jpg` };
+  } catch {
+    return { blob: file, name: file.name };
+  }
+}
+
+function _uploadFormDataWithProgress(url, formData, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url, true);
+    xhr.setRequestHeader("X-Relay-Client", "1");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0 && typeof onProgress === "function") {
+        onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || "{}");
+      } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+      } else {
+        reject(new Error(data.error || `Dosya yüklenemedi (HTTP ${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Ağ bağlantısı kesildi"));
+    xhr.ontimeout = () => reject(new Error("Yükleme zaman aşımına uğradı"));
+    xhr.send(formData);
+  });
+}
+
   // Show temporary uploading placeholders for all files immediately
   const currentList = [...getThreadAttachmentsRef(ownerKey)];
   const entries = files.map((f, idx) => {
@@ -159,25 +254,44 @@ export async function uploadSelectedFiles(fileList) {
     currentList.push({
       id: tid,
       name: f.name,
-      _converting: activePluginAtStart === "raw" ? "Yükleniyor" : activePluginAtStart,
+      _converting: "Hazırlanıyor",
     });
     return { file: f, tempId: tid };
   });
   setThreadAttachments(ownerKey, currentList);
 
-  // Upload & convert progressively file-by-file so each chip turns green as soon as THAT file finishes!
-  for (const { file, tempId } of entries) {
+  const _updateChipStage = (tempId, label) => {
+    const list = [...getThreadAttachmentsRef(ownerKey)];
+    const idx = list.findIndex((x) => x.id === tempId);
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], _converting: label };
+      setThreadAttachments(ownerKey, list);
+    }
+  };
+
+  // Upload up to 3 files concurrently with on-device image compression + live % progress
+  const _uploadOne = async ({ file, tempId }) => {
     try {
+      const prepared = await _compressImageForUpload(file);
       const fd = new FormData();
       fd.append("converter", activePluginAtStart);
-      fd.append("file", file, file.name);
-      const res = await fetch(`/api/uploads?converter=${encodeURIComponent(activePluginAtStart)}`, {
-        method: "POST",
-        headers: { "X-Relay-Client": "1" },
-        body: fd,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Dosya yüklenemedi");
+      fd.append("file", prepared.blob, prepared.name);
+      let lastPct = -1;
+      const data = await _uploadFormDataWithProgress(
+        `/api/uploads?converter=${encodeURIComponent(activePluginAtStart)}`,
+        fd,
+        (pct) => {
+          if (pct >= 100) {
+            _updateChipStage(
+              tempId,
+              activePluginAtStart === "raw" ? "Kaydediliyor" : activePluginAtStart
+            );
+          } else if (pct - lastPct >= 10 || lastPct < 0) {
+            lastPct = pct;
+            _updateChipStage(tempId, `%${pct}`);
+          }
+        }
+      );
 
       const list = [...getThreadAttachmentsRef(ownerKey)];
       const idx = list.findIndex((x) => x.id === tempId);
@@ -194,7 +308,16 @@ export async function uploadSelectedFiles(fileList) {
       setThreadAttachments(ownerKey, cleaned);
       alert(`Dosya yükleme hatası (${file.name}): ${err.message}`);
     }
-  }
+  };
+
+  const queue = [...entries];
+  const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+    while (queue.length) {
+      const next = queue.shift();
+      if (next) await _uploadOne(next);
+    }
+  });
+  await Promise.all(workers);
 }
 
 export async function applyPluginToPendingAttachments(pluginEngine) {

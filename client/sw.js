@@ -12,7 +12,7 @@ self.addEventListener("push", (event) => {
   const options = {
     body: data.body || "AI yanıtı tamamlandı.",
     icon: "/icon-192.png",
-    badge: "/icon-192.png",
+    badge: "/badge-96.png",
     tag: data.tag || "relay-push",
     data: { thread_id: data.thread_id || null },
   };
