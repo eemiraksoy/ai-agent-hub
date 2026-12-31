@@ -444,13 +444,15 @@ class TurnRunnerMixin:
                 ):
                     eff = (
                         "<relay_ai_consult>\n"
-                        "Yalnızca kullanıcı açıkça başka bir AI modeline danışmanı, sormanı veya doğrulatmanı "
-                        "istediğinde şu komutu kullan (kullanıcı istemedikçe ASLA çağırma):\n"
-                        f'python "{_consult_script}" <hedef> --effort medium --cwd "{exec_cwd}" "Sorun"\n'
+                        "Kullanıcı başka bir AI modeline danışmanı veya birden fazla alt agent (Araştırmacı, Denetçi, Kodlayıcı vb.) "
+                        "çağırmanı istediğinde şu komutu kullan (kullanıcı istemedikçe ASLA çağırma):\n"
+                        f'python "{_consult_script}" <hedef> --role "<Rol Adı>" --effort medium --cwd "{exec_cwd}" "Görev"\n'
                         "Hedefler: astra (gpt-6.3-astra), sol (gpt-6.2-sol), opus (claude-opus-5-6), "
                         "sonnet (claude-sonnet-5-6), fable (claude-fable-5-2), haiku (claude-haiku-5-5), "
-                        "neon (gemini-4-neon), carbon (gemini-4-carbon), hydrogen (gemini-4-hydrogen). "
-                        "Uzun mesajları stdin ('-') ile yolla; gelen cevabı kendi analizinle birleştirip kullanıcıya sun.\n"
+                        "neon (gemini-4-neon), carbon (gemini-4-carbon), hydrogen (gemini-4-hydrogen).\n"
+                        "`--role` verdiğinde (ör. `--role Araştırmacı`, `--role Denetçi`) bu alt agent'lar kullanıcının "
+                        "canlı İş Akışı Şemasında ayrı dallar halinde anlık görünür; paralel işlerde birden fazla komutu "
+                        "aynı anda başlatıp sonuçları birleştirerek kullanıcıya sunabilirsin.\n"
                         "</relay_ai_consult>\n\n"
                         + eff
                     )
@@ -522,6 +524,25 @@ class TurnRunnerMixin:
                     extra_dirs=extra_dirs,
                     approval_policy=approval_policy,
                     approval_callback=_on_approval_request,
+                )
+
+            import os as _os
+            team_bridge_token: str | None = None
+            if not use_pc_bridge and (thread.mode == "agent" or _wants_consult):
+                team_bridge_token = self.issue_team_bridge_token(
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    provider=provider,
+                    model=model,
+                    goal=raw_user_content,
+                )
+                relay_port = _os.environ.get("AI_HUB_PORT", "3090")
+                adapter.set_run_env(
+                    run_id,
+                    {
+                        "RELAY_TEAM_TOKEN": team_bridge_token,
+                        "RELAY_API_URL": f"http://127.0.0.1:{relay_port}",
+                    },
                 )
 
             result = await _dispatch_turn(effective_prompt, handoff_used.used_resume_session_id)
@@ -658,6 +679,14 @@ class TurnRunnerMixin:
                     last_synced_seq=assistant_seq,
                 )
 
+            if team_bridge_token:
+                await self.finalize_autonomous_team_for_token(
+                    team_bridge_token,
+                    final_output=final_content,
+                    cancelled=bool(result.cancelled),
+                )
+                team_bridge_token = None
+
             refreshed_thread = self.db.get_thread(thread_id)
             await self.broadcast(
                 {
@@ -712,6 +741,15 @@ class TurnRunnerMixin:
                     }
                 )
         finally:
+            if locals().get("team_bridge_token"):
+                try:
+                    await self.finalize_autonomous_team_for_token(
+                        locals().get("team_bridge_token"),
+                        final_output="".join(accumulated_text).strip(),
+                        cancelled=True,
+                    )
+                except Exception:
+                    pass
             self.active_runs.pop(thread_id, None)
 
     def cancel_thread_run(self, thread_id: str) -> bool:
@@ -720,6 +758,14 @@ class TurnRunnerMixin:
             return False
         # Immediately unblock any pending approval prompts so Stop never hangs 3-5 minutes
         self.decline_thread_approvals(thread_id)
+        if info.get("team") and info.get("team_run_id"):
+            info["cancel_requested"] = True
+            for _nid, (prov, sub_rid) in list((info.get("child_runs") or {}).items()):
+                try:
+                    self.adapters[prov].cancel_run(sub_rid)
+                except Exception:
+                    pass
+            return True
         if info.get("multi"):
             info["cancel_requested"] = True
             any_ok = False

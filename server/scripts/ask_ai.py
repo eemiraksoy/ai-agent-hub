@@ -406,6 +406,8 @@ def main() -> int:
     parser.add_argument("--add-dir", action="append", default=[], help="Extra readable directories")
     parser.add_argument("--resume", default=None, help="Previous session_id to continue")
     parser.add_argument("--timeout", type=int, default=240, help="Timeout in seconds (default: 240)")
+    parser.add_argument("--role", default=None, help="Sub-agent role name for Relay live workflow graph (e.g. Araştırmacı, Denetçi)")
+    parser.add_argument("--icon", default=None, help="Optional emoji icon for this sub-agent node")
     args = parser.parse_intermixed_args()
 
     if args.prompt == "-":
@@ -430,6 +432,61 @@ def main() -> int:
     env["PYTHONUTF8"] = "1"
     env["RELAY_CONSULT_DEPTH"] = str(depth + 1)
 
+    # Best-effort live workflow graph reporting back to Relay when invoked by a Main Agent
+    team_token = (os.environ.get("RELAY_TEAM_TOKEN") or "").strip()
+    relay_url = (os.environ.get("RELAY_API_URL") or "").strip().rstrip("/")
+    node_id = f"sub_{os.getpid()}_{abs(hash((args.target, prompt_text[:40]))) % 100000}"
+
+    def _guess_icon(role_str: str) -> str:
+        low = role_str.lower()
+        if any(k in low for k in ("araştır", "research", "incele")):
+            return "🔍"
+        if any(k in low for k in ("denet", "audit", "kontrol", "review", "test")):
+            return "🛡️"
+        if any(k in low for k in ("kod", "code", "yaz", "dev", "build")):
+            return "⚙️"
+        if any(k in low for k in ("analiz", "hesap", "simül", "math")):
+            return "📐"
+        return "🤖"
+
+    def _report_live(status: str, activity: str, output: str = "", error: str | None = None) -> None:
+        if not team_token or not relay_url:
+            return
+        try:
+            import urllib.request as _ur
+
+            role_name = (args.role or f"{provider.title()} ({model})").strip()
+            icon = (args.icon or _guess_icon(role_name)).strip()
+            payload = {
+                "node_id": node_id,
+                "role": role_name,
+                "icon": icon,
+                "provider": provider,
+                "model": model,
+                "effort": args.effort,
+                "task": prompt_text[:600],
+                "status": status,
+                "activity": activity,
+                "output": output[:12000] if output else None,
+                "error": error,
+            }
+            req = _ur.Request(
+                f"{relay_url}/api/team/live-node",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Relay-Team-Token": team_token,
+                    "X-Relay-Client": "1",
+                },
+                method="POST",
+            )
+            with _ur.urlopen(req, timeout=2.5):
+                pass
+        except Exception:
+            pass
+
+    _report_live("running", f"⚡ {args.role or model} görevi işliyor...")
+
     if provider == "codex":
         rc, reply, sid = run_codex(exe, model, args.effort, prompt_text, args.cwd, args.resume, args.timeout, env)
     elif provider == "claude":
@@ -440,6 +497,11 @@ def main() -> int:
         rc, reply, sid = run_gemini(
             exe, model, args.effort, prompt_text, args.cwd, args.add_dir, args.resume, args.timeout, env
         )
+
+    if rc == 0:
+        _report_live("completed", f"✅ Tamamlandı ({len(reply)} kr)", output=reply)
+    else:
+        _report_live("failed", f"❌ Hata kodu: {rc}", output=reply, error=f"Hata kodu: {rc}")
 
     header = f"[provider={provider} | model={model} | effort={args.effort}"
     if sid:

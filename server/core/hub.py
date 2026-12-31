@@ -11,6 +11,7 @@ from server.core.autopilot_runner import AutopilotRunnerMixin
 from server.core.compact_runner import CompactRunnerMixin
 from server.core.multi_runner import MultiRunnerMixin
 from server.core.scheduler import SchedulerMixin
+from server.core.team_runner import TeamRunnerMixin
 from server.core.turn_runner import TurnRunnerMixin
 from server.db import HubDatabase
 from server.providers.base import BaseCLIAdapter
@@ -35,6 +36,7 @@ class OrchestratorHub(
     TurnRunnerMixin,
     CompactRunnerMixin,
     MultiRunnerMixin,
+    TeamRunnerMixin,
     SchedulerMixin,
     AutopilotRunnerMixin,
 ):
@@ -56,6 +58,8 @@ class OrchestratorHub(
         self.worktree_service = WorktreeService(self.db.db_path.parent)
         self.ws_clients: set[web.WebSocketResponse] = set()
         self.active_runs: dict[str, dict[str, Any]] = {}  # thread_id -> run metadata
+        self.active_team_runs: dict[str, dict[str, Any]] = {}  # team_run_id -> run metadata
+        self._team_bridge_tokens: dict[str, dict[str, Any]] = {}  # per-turn secret -> autonomous graph ctx
         self.compacting_threads: set[str] = set()  # thread_ids currently running /compact
         self.active_autopilots: dict[str, dict[str, Any]] = {}  # plan_id -> runner control
 

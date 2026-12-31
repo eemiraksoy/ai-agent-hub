@@ -10,6 +10,7 @@ from server.routes.checkpoints import register_checkpoint_routes
 from server.routes.filesystem import register_filesystem_routes
 from server.routes.memory import register_memory_routes
 from server.routes.remote import register_remote_routes
+from server.routes.team import register_team_routes
 from server.routes.threads import register_thread_routes
 from server.routes.uploads import register_upload_routes
 from server.routes.usage import register_usage_routes
@@ -32,3 +33,4 @@ def register_all_routes(app: web.Application, hub: OrchestratorHub) -> None:
     register_upload_routes(app, hub)
     register_filesystem_routes(app, hub)
     register_autopilot_routes(app, hub)
+    register_team_routes(app, hub)

@@ -26,6 +26,7 @@ import {
   upsertThreadInList,
 } from "./sidebar.js";
 import { getProviderMeta, markThreadUnread, state } from "./state.js";
+import { handleTeamWsEvent } from "./team_graph.js";
 
 // ------------------------------------------------------------------
 // WebSocket Real-time Connection
@@ -196,6 +197,11 @@ export function handleWsEvent(ev) {
 
   if (ev.type === "pc_bridge_status") {
     if (ev.bridge) updatePcBridgeUi(ev.bridge);
+    return;
+  }
+
+  if (ev.type === "team_run_started" || ev.type === "team_node_updated" || ev.type === "team_run_finished") {
+    handleTeamWsEvent(ev);
     return;
   }
 

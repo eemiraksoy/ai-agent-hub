@@ -2702,6 +2702,103 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(bash_evs), 1)
         self.assertEqual(bash_evs[0]["summary"], "PLL prototip simülasyonunu çalıştır")
 
+    def test_multi_agent_team_dag_and_autonomous_bridge(self) -> None:
+        import asyncio
+        async def _run() -> None:
+            from aiohttp.test_utils import TestClient, TestServer
+            from server.app import create_app, HUB_KEY
+            from server.db import HubDatabase
+            from server.providers.base import AdapterRunResult
+
+            with tempfile.TemporaryDirectory() as td:
+                db = HubDatabase(Path(td) / "hub.sqlite")
+                app = create_app(db=db)
+                hub = app[HUB_KEY]
+                call_order: list[str] = []
+
+                class _FakeTeamAdapter:
+                    def __init__(self, pid: str) -> None:
+                        self.provider_id = pid
+
+                    def get_model_catalog(self) -> dict[str, Any]:
+                        return {
+                            "provider": self.provider_id,
+                            "default_model": f"{self.provider_id}-m1",
+                            "default_effort": "medium",
+                            "models": [{"id": f"{self.provider_id}-m1", "label": self.provider_id, "efforts": ["medium"]}],
+                        }
+
+                    async def run_turn(self, run_id, prompt, cwd, mode, resume_session_id, on_event, **kwargs):
+                        call_order.append(f"{self.provider_id}:{run_id}")
+                        await on_event({"type": "tool_event", "tool": {"name": "read_file", "summary": "dco_model.v"}})
+                        await asyncio.sleep(0.03)
+                        out = f"[{self.provider_id} OK] " + ("denetledi" if "Denetçi" in prompt else "hazırladı")
+                        await on_event({"type": "text_delta", "delta": out})
+                        return AdapterRunResult(text=out, exit_code=0)
+
+                    def cancel_run(self, run_id: str) -> bool:
+                        return True
+
+                for pid in ("gemini", "claude", "codex"):
+                    hub.adapters[pid] = _FakeTeamAdapter(pid)
+
+                async with TestClient(TestServer(app)) as client:
+                    r_pre = await client.get("/api/team/presets")
+                    self.assertEqual(r_pre.status, 200)
+                    presets = (await r_pre.json())["presets"]
+                    self.assertGreaterEqual(len(presets), 2)
+
+                    r_th = await client.post("/api/threads", json={"title": "Team DAG Test", "mode": "agent"})
+                    tid = (await r_th.json())["thread"]["id"]
+
+                    r_start = await client.post(
+                        f"/api/threads/{tid}/team",
+                        json={
+                            "goal": "PLL jitter optimizasyonu yap",
+                            "coordinator_provider": "claude",
+                            "workers": [
+                                {"id": "w1", "role": "Araştırmacı", "icon": "🔍", "provider": "gemini", "depends_on": ["root"]},
+                                {"id": "w2", "role": "Kodlayıcı", "icon": "⚙️", "provider": "claude", "depends_on": ["root"]},
+                                {"id": "w3", "role": "Denetçi", "icon": "🛡️", "provider": "codex", "depends_on": ["w1", "w2"]},
+                            ],
+                        },
+                    )
+                    self.assertEqual(r_start.status, 201)
+                    tr_id = (await r_start.json())["team_run"]["id"]
+
+                    # Wait for DAG + synthesis to complete
+                    for _ in range(40):
+                        await asyncio.sleep(0.05)
+                        runs = (await (await client.get(f"/api/threads/{tid}/team-runs")).json())["team_runs"]
+                        if runs and runs[0]["status"] == "completed":
+                            break
+
+                    runs = (await (await client.get(f"/api/threads/{tid}/team-runs")).json())["team_runs"]
+                    self.assertEqual(runs[0]["id"], tr_id)
+                    self.assertEqual(runs[0]["status"], "completed")
+                    nodes_by_id = {n["id"]: n for n in runs[0]["nodes"]}
+                    for nid in ("root", "w1", "w2", "w3", "synth"):
+                        self.assertEqual(nodes_by_id[nid]["status"], "completed")
+                    # Verify Denetçi ran after w1 & w2
+                    self.assertGreaterEqual(nodes_by_id["w3"]["started_at"], nodes_by_id["w1"]["finished_at"])
+                    self.assertGreaterEqual(nodes_by_id["w3"]["started_at"], nodes_by_id["w2"]["finished_at"])
+
+                    # Autonomous bridge live-node reporting
+                    tok = hub.issue_team_bridge_token(tid, "auto-r1", "claude", "claude-m1", "Otonom görev")
+                    r_live = await client.post(
+                        "/api/team/live-node",
+                        headers={"X-Relay-Team-Token": tok},
+                        json={"node_id": "sub_1", "role": "Araştırmacı", "provider": "gemini", "status": "running", "activity": "Tarıyor..."},
+                    )
+                    self.assertEqual(r_live.status, 200)
+                    await hub.finalize_autonomous_team_for_token(tok, final_output="Tamam")
+                    runs2 = (await (await client.get(f"/api/threads/{tid}/team-runs")).json())["team_runs"]
+                    self.assertEqual(len(runs2), 2)
+                    self.assertEqual(runs2[0]["origin"], "autonomous")
+                    self.assertEqual(runs2[0]["status"], "completed")
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

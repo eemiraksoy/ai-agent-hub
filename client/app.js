@@ -20,6 +20,7 @@ import {
 } from "./js/sidebar.js";
 import { markThreadRead, state, updateAppUnreadBadge } from "./js/state.js";
 import { closeThreadNotifications } from "./js/notifications.js";
+import { bindTeamGraphEvents } from "./js/team_graph.js";
 import { connectWebSocket } from "./js/ws.js";
 
 // ------------------------------------------------------------------
@@ -40,6 +41,7 @@ async function init() {
   applyAppearance(state.theme, state.fontSize);
   updateAppUnreadBadge();
   bindEvents();
+  bindTeamGraphEvents();
   if (!state.activeThread) {
     restoreThreadDraft("__new__");
   }

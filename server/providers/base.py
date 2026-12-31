@@ -111,6 +111,10 @@ class BaseCLIAdapter(ABC):
         self._get_custom_path = get_custom_path
         self._active_procs: dict[str, asyncio.subprocess.Process] = {}
         self._cancelled_runs: set[str] = set()
+        self._run_extra_env: dict[str, dict[str, str]] = {}
+
+    def set_run_env(self, run_id: str, extra_env: dict[str, str]) -> None:
+        self._run_extra_env[run_id] = dict(extra_env)
 
     def get_custom_binary(self) -> str | None:
         return self._get_custom_path() if self._get_custom_path else None
@@ -176,6 +180,9 @@ class BaseCLIAdapter(ABC):
         env["PYTHONIOENCODING"] = "utf-8"
         # Prevent nested Claude Code session rejection if user ever launches hub from a terminal
         env.pop("CLAUDECODE", None)
+        extra_env = self._run_extra_env.pop(run_id, None)
+        if extra_env:
+            env.update(extra_env)
 
         if sys.platform == "win32":
             # Auto-inject newly installed Git Bash & Claude/user bin paths without requiring server restart

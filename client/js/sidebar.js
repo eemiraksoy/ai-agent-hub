@@ -12,6 +12,7 @@ import { closeDiffDrawer, refreshDiff } from "./modals.js";
 import { loadScheduledTasks } from "./multi_schedule.js";
 import { closeMobileSidebar } from "./remote.js";
 import { closeThreadNotifications } from "./notifications.js";
+import { loadTeamRunsForThread } from "./team_graph.js";
 import { escapeHtml, markThreadRead, pruneUnreadThreads, state } from "./state.js";
 
 export function upsertThreadInList(thread) {
@@ -356,6 +357,7 @@ export async function selectThread(threadId) {
   document.getElementById("composerWrap").classList.remove("hidden");
   closeThreadNotifications(threadId);
   restoreThreadDraft(threadId);
+  loadTeamRunsForThread(threadId);
   renderSidebarList();
   renderTopbar();
   renderComposerState();

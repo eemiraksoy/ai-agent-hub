@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261229d" />
+  <link rel="stylesheet" href="/styles.css?v=20261231b" />
 </head>
 <body>
   <div class="app-shell">
@@ -146,6 +146,11 @@
           <!-- In-Chat Search Trigger (Ctrl+F) -->
           <button id="btnChatSearch" class="icon-ghost-btn" title="Sohbet içinde ara veya favorileri filtrele (Ctrl+F)">
             🔍
+          </button>
+
+          <!-- Live Multi-Agent Workflow Graph Toggle -->
+          <button id="btnToggleTeamGraph" type="button" class="topbar-team-btn" title="Canlı Agent İş Akışı Şemasını aç/kapat">
+            <span>🕸️</span><span>İş Akışı</span><span id="teamGraphLiveBadge" class="team-live-badge hidden">0</span>
           </button>
 
           <!-- Right Overview Panel Toggle -->
@@ -337,6 +342,9 @@
                             </div>
                             <div class="plus-menu-sep"></div>
                             <div class="plus-menu-section-label">Gelişmiş Çalışma Modları</div>
+                            <button id="btnOpenTeamModal" type="button" class="plus-menu-item">
+                              <span>🕸️</span><span>Agent Ekibi &amp; İş Akışı Şeması</span>
+                            </button>
                             <button id="btnToggleAutopilot" type="button" class="plus-menu-item autopilot-toggle-pill">
                               <span>🗺️</span><span>Planla ve Yürüt (Otopilot)</span>
                             </button>
@@ -421,6 +429,38 @@
             </div>
           </footer>
         </section>
+
+        <!-- RIGHT LIVE MULTI-AGENT WORKFLOW GRAPH DRAWER -->
+        <aside id="teamDrawer" class="team-drawer hidden">
+          <div class="team-drawer-header">
+            <div class="team-drawer-title-wrap">
+              <span>🕸️ İş Akışı Şeması</span>
+              <span id="teamRunStatusPill" class="team-status-pill hidden"></span>
+            </div>
+            <div class="team-drawer-actions">
+              <button id="btnTeamDrawerNew" type="button" class="btn btn-sm btn-primary" title="Yeni Agent Ekibi Başlat">+ Ekip</button>
+              <button id="btnCancelTeamRun" type="button" class="btn btn-sm btn-danger hidden" title="Çalışan ekibi durdur">⏹ Durdur</button>
+              <button id="btnTeamDrawerFullscreen" type="button" class="btn btn-sm" title="Tam ekran aç/kapat">⛶ Tam Ekran</button>
+              <button id="btnCloseTeamDrawer" type="button" class="btn btn-sm" title="Paneli kapat">✕</button>
+            </div>
+          </div>
+          <div class="team-run-toolbar">
+            <select id="teamRunSelect" class="team-run-select hidden" title="Bu sohbetteki ekip iş akışları"></select>
+          </div>
+          <div id="teamGraphStage" class="team-graph-stage">
+            <svg id="teamGraphSvg" class="team-graph-svg"></svg>
+            <div id="teamGraphLayers" class="team-graph-layers"></div>
+            <div id="teamGraphEmpty" class="team-graph-empty">
+              <div style="font-size:30px;">🕸️</div>
+              <div style="font-weight:700;font-size:13.5px;color:var(--text-primary);">Henüz Agent İş Akışı Yok</div>
+              <div style="font-size:12px;max-width:290px;line-height:1.45;">
+                Araştırmacı, Kodlayıcı, Denetçi gibi birden fazla agent'ı aynı anda veya sırayla çalıştırıp dallar halinde canlı izleyebilirsiniz.
+              </div>
+              <button id="btnTeamEmptyLaunch" type="button" class="btn btn-sm btn-primary">👥 Ekip Başlat</button>
+            </div>
+          </div>
+          <div id="teamNodeInspector" class="team-node-inspector hidden"></div>
+        </aside>
 
         <!-- RIGHT LIVE DIFF DRAWER -->
         <aside id="diffDrawer" class="diff-drawer hidden">
@@ -907,6 +947,51 @@
     </div>
   </div>
 
+  <!-- MULTI-AGENT TEAM LAUNCHER MODAL -->
+  <div id="teamModal" class="modal-backdrop hidden">
+    <div class="modal-card team-modal-box">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title">🕸️ Agent Ekibi &amp; Canlı İş Akışı Başlat</div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+            Birden fazla uzman agent paralel veya birbirini bekleyerek çalışır; tüm sonuçlar Ana Koordinatör'de birleşir.
+          </div>
+        </div>
+        <button id="btnCloseTeamModal" type="button" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;overflow-y:auto;">
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label style="font-size:12px;font-weight:600;color:var(--text-secondary);">Hazır Ekip Şablonları</label>
+          <div id="teamPresetBtns" class="team-preset-bar"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label for="teamGoalInput" style="font-size:12px;font-weight:600;color:var(--text-secondary);">Ana Görev / Problem</label>
+          <textarea id="teamGoalInput" class="text-input" rows="3" placeholder="Örn: PLL prototipindeki jitter sorununu araştır, yeni optimizasyon kodunu yaz ve sonuçları denetle..."></textarea>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <label style="font-size:12px;font-weight:600;color:var(--text-secondary);">Alt Agent Dalları (Paralel / Bağımlı)</label>
+            <button id="btnAddTeamWorker" type="button" class="btn btn-sm">+ Agent Ekle</button>
+          </div>
+          <div id="teamModalWorkersList" class="team-workers-list"></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border);">
+          <span style="font-size:12px;font-weight:600;color:var(--text-secondary);">🧠 Ana Koordinatör (Son Sentez):</span>
+          <select id="teamCoordProvider" class="model-select" style="width:110px;">
+            <option value="gemini">✦ Gemini</option>
+            <option value="claude" selected>◈ Claude</option>
+            <option value="codex">◉ GPT</option>
+          </select>
+          <select id="teamCoordModel" class="model-select" style="flex:1;min-width:160px;"></select>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button id="btnCancelTeamModal" type="button" class="btn btn-sm">İptal</button>
+          <button id="btnStartTeamRun" type="button" class="btn btn-sm btn-primary">🚀 Ekibi Başlat &amp; Şemayı Aç</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- AUTOPILOT FULL-SIZE PLAN REVIEW & EDIT MODAL -->
   <div id="autopilotPlanModal" class="modal-backdrop hidden">
     <div id="autopilotPlanModalBox" class="modal-card autopilot-modal-box"></div>
@@ -923,6 +1008,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=20261231a"></script>
+  <script type="module" src="/app.js?v=20261231b"></script>
 </body>
 </html>

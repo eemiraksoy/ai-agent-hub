@@ -145,6 +145,27 @@ class HubDatabase:
                 CREATE INDEX IF NOT EXISTS idx_autopilot_plans_thread
                     ON autopilot_plans(thread_id, updated_at DESC);
 
+                CREATE TABLE IF NOT EXISTS team_runs (
+                    id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    origin TEXT NOT NULL DEFAULT 'manual',
+                    status TEXT NOT NULL DEFAULT 'running',
+                    coordinator_provider TEXT NOT NULL DEFAULT 'claude',
+                    coordinator_model TEXT,
+                    coordinator_effort TEXT,
+                    nodes_json TEXT NOT NULL,
+                    edges_json TEXT NOT NULL,
+                    final_message_id TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    finished_at INTEGER
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_team_runs_thread
+                    ON team_runs(thread_id, created_at DESC);
+
                 CREATE TABLE IF NOT EXISTS scheduled_tasks (
                     id TEXT PRIMARY KEY,
                     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -1623,3 +1644,133 @@ class HubDatabase:
             if len(results) >= limit:
                 break
         return results
+
+    # ------------------------------------------------------------------
+    # Multi-Agent Team Workflow Runs (Live Branch Graph)
+    # ------------------------------------------------------------------
+    def _row_to_team_run(self, r: sqlite3.Row) -> dict[str, Any]:
+        try:
+            nodes = json.loads(r["nodes_json"] or "[]")
+        except Exception:
+            nodes = []
+        try:
+            edges = json.loads(r["edges_json"] or "[]")
+        except Exception:
+            edges = []
+        return {
+            "id": r["id"],
+            "thread_id": r["thread_id"],
+            "title": r["title"],
+            "goal": r["goal"],
+            "origin": r["origin"] or "manual",
+            "status": r["status"],
+            "coordinator_provider": r["coordinator_provider"] or "claude",
+            "coordinator_model": r["coordinator_model"],
+            "coordinator_effort": r["coordinator_effort"],
+            "nodes": nodes if isinstance(nodes, list) else [],
+            "edges": edges if isinstance(edges, list) else [],
+            "final_message_id": r["final_message_id"],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+            "finished_at": r["finished_at"],
+        }
+
+    def create_team_run(
+        self,
+        thread_id: str,
+        title: str,
+        goal: str,
+        nodes: list[dict[str, Any]],
+        edges: list[dict[str, Any]],
+        origin: str = "manual",
+        coordinator_provider: str = "claude",
+        coordinator_model: str | None = None,
+        coordinator_effort: str | None = None,
+        final_message_id: str | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = _now_ms()
+        rid = run_id or str(uuid.uuid4())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO team_runs (
+                    id, thread_id, title, goal, origin, status,
+                    coordinator_provider, coordinator_model, coordinator_effort,
+                    nodes_json, edges_json, final_message_id,
+                    created_at, updated_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (
+                    rid,
+                    thread_id,
+                    (title or "Agent Ekibi")[:160],
+                    goal,
+                    origin,
+                    coordinator_provider,
+                    coordinator_model,
+                    coordinator_effort,
+                    json.dumps(nodes, ensure_ascii=False),
+                    json.dumps(edges, ensure_ascii=False),
+                    final_message_id,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM team_runs WHERE id = ?", (rid,)).fetchone()
+        return self._row_to_team_run(row)
+
+    def get_team_run(self, run_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM team_runs WHERE id = ?", (run_id,)).fetchone()
+        return self._row_to_team_run(row) if row else None
+
+    def list_team_runs(self, thread_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM team_runs WHERE thread_id = ? ORDER BY created_at DESC LIMIT ?",
+                (thread_id, max(1, min(limit, 50))),
+            ).fetchall()
+        return [self._row_to_team_run(r) for r in rows]
+
+    def update_team_run(
+        self,
+        run_id: str,
+        *,
+        status: str | None = None,
+        nodes: list[dict[str, Any]] | None = None,
+        edges: list[dict[str, Any]] | None = None,
+        final_message_id: str | None = None,
+        finished_at: int | None = None,
+    ) -> dict[str, Any] | None:
+        sets: list[str] = ["updated_at = ?"]
+        vals: list[Any] = [_now_ms()]
+        if status is not None:
+            sets.append("status = ?")
+            vals.append(status)
+        if nodes is not None:
+            sets.append("nodes_json = ?")
+            vals.append(json.dumps(nodes, ensure_ascii=False))
+        if edges is not None:
+            sets.append("edges_json = ?")
+            vals.append(json.dumps(edges, ensure_ascii=False))
+        if final_message_id is not None:
+            sets.append("final_message_id = ?")
+            vals.append(final_message_id)
+        if finished_at is not None:
+            sets.append("finished_at = ?")
+            vals.append(finished_at)
+        vals.append(run_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE team_runs SET {', '.join(sets)} WHERE id = ?", vals)
+            row = conn.execute("SELECT * FROM team_runs WHERE id = ?", (run_id,)).fetchone()
+        return self._row_to_team_run(row) if row else None
+
+    def recover_interrupted_team_runs(self) -> int:
+        now = _now_ms()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE team_runs SET status = 'interrupted', finished_at = COALESCE(finished_at, ?), updated_at = ? WHERE status = 'running'",
+                (now, now),
+            )
+            return int(cur.rowcount or 0)
