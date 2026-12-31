@@ -44,6 +44,45 @@ def parse_gemini_or_agy_jsonl_line(
         if isinstance(val, str) and val.strip():
             state["session_id"] = val.strip()
 
+    def _emit_text_chunk(txt: str) -> None:
+        if not txt:
+            return
+        if state.get("need_para_sep") and state["text_parts"]:
+            last_piece = "".join(state["text_parts"][-2:])
+            if last_piece and not last_piece.endswith("\n\n"):
+                sep = "\n" if last_piece.endswith("\n") else "\n\n"
+                if not txt.startswith("\n"):
+                    state["text_parts"].append(sep)
+                    events.append({"type": "text_delta", "delta": sep})
+        state["need_para_sep"] = False
+        state["got_stream_deltas"] = True
+        state["text_parts"].append(txt)
+        events.append({"type": "text_delta", "delta": txt})
+
+    def _emit_thinking_delta(chunk: str, start_new: bool = False) -> None:
+        buf = "" if start_new else str(state.get("_thinking_buf") or "")
+        if chunk:
+            buf += chunk
+        state["_thinking_buf"] = buf
+        # Extract last readable line/snippet (~140 chars) for live UI status
+        lines = [ln.strip() for ln in buf.splitlines() if ln.strip()]
+        snippet = lines[-1][-140:] if lines else "Düşünülüyor..."
+        last_sent = int(state.get("_thinking_sent_len") or 0)
+        if not start_new and chunk and (len(buf) - last_sent) < 40 and "\n" not in chunk:
+            return
+        state["_thinking_sent_len"] = len(buf)
+        t_entry = {
+            "name": "thinking",
+            "summary": snippet,
+            "status": "running",
+            "update_last": (not start_new) and bool(state["tool_events"] and state["tool_events"][-1].get("name") == "thinking"),
+        }
+        if t_entry["update_last"]:
+            state["tool_events"][-1] = t_entry
+        else:
+            state["tool_events"].append(t_entry)
+        events.append({"type": "tool_event", "tool": t_entry})
+
     # ------------------------------------------------------------------
     # A) Antigravity CLI (`agy.exe`) gerçek `event` şeması:
     #    {"event":"init", "conversation_id":"..."}
@@ -61,17 +100,39 @@ def parse_gemini_or_agy_jsonl_line(
                 if stype == "agent_response":
                     td = su.get("text_delta")
                     if isinstance(td, str) and td:
-                        state["got_stream_deltas"] = True
-                        state["text_parts"].append(td)
-                        events.append({"type": "text_delta", "delta": td})
-                elif stype and stype != "user_input" and su.get("state") == "DONE":
-                    t_entry = {
-                        "name": stype,
-                        "summary": str(su.get("tool_name") or su.get("summary") or ""),
-                        "status": "completed",
-                    }
-                    state["tool_events"].append(t_entry)
-                    events.append({"type": "tool_event", "tool": t_entry})
+                        _emit_text_chunk(td)
+                elif stype in ("agent_thought", "thinking"):
+                    td = str(su.get("text_delta") or su.get("summary") or "")
+                    if td:
+                        _emit_thinking_delta(td, start_new=False)
+                elif stype and stype != "user_input":
+                    st_state = str(su.get("state") or "").upper()
+                    t_sum = str(su.get("tool_name") or su.get("summary") or "")[:140]
+                    if st_state == "RUNNING":
+                        if state["text_parts"]:
+                            state["need_para_sep"] = True
+                        t_entry = {"name": stype, "summary": t_sum, "status": "running", "update_last": False}
+                        state["tool_events"].append(t_entry)
+                        events.append({"type": "tool_event", "tool": t_entry})
+                    elif st_state == "DONE":
+                        if state["text_parts"]:
+                            state["need_para_sep"] = True
+                        is_upd = bool(
+                            state["tool_events"]
+                            and state["tool_events"][-1].get("name") == stype
+                            and state["tool_events"][-1].get("status") == "running"
+                        )
+                        t_entry = {
+                            "name": stype,
+                            "summary": t_sum,
+                            "status": "completed",
+                            "update_last": is_upd,
+                        }
+                        if is_upd:
+                            state["tool_events"][-1] = t_entry
+                        else:
+                            state["tool_events"].append(t_entry)
+                        events.append({"type": "tool_event", "tool": t_entry})
             return events
 
         if agy_event == "result":
@@ -98,34 +159,42 @@ def parse_gemini_or_agy_jsonl_line(
 
     if ev_type == "stream_event":
         inner = obj.get("event") or {}
-        if isinstance(inner, dict) and inner.get("type") == "content_block_delta":
-            delta_obj = inner.get("delta") or {}
-            if delta_obj.get("type") == "text_delta" and delta_obj.get("text"):
-                txt = str(delta_obj["text"])
-                state["got_stream_deltas"] = True
-                state["text_parts"].append(txt)
-                events.append({"type": "text_delta", "delta": txt})
+        if isinstance(inner, dict):
+            itype = inner.get("type")
+            if itype == "content_block_start":
+                cb = inner.get("content_block") or {}
+                cb_type = cb.get("type")
+                if cb_type == "thinking":
+                    _emit_thinking_delta("", start_new=True)
+                elif cb_type == "text" and state["text_parts"]:
+                    state["need_para_sep"] = True
+            elif itype == "content_block_delta":
+                delta_obj = inner.get("delta") or {}
+                dtype = delta_obj.get("type")
+                if dtype == "text_delta" and delta_obj.get("text"):
+                    _emit_text_chunk(str(delta_obj["text"]))
+                elif dtype == "thinking_delta" and delta_obj.get("thinking"):
+                    _emit_thinking_delta(str(delta_obj["thinking"]), start_new=False)
+            elif itype == "content_block_stop":
+                if state["text_parts"]:
+                    state["need_para_sep"] = True
         return events
 
     if ev_type == "content_block_delta":
         delta_obj = obj.get("delta") or {}
         if delta_obj.get("text"):
-            txt = str(delta_obj["text"])
-            state["got_stream_deltas"] = True
-            state["text_parts"].append(txt)
-            events.append({"type": "text_delta", "delta": txt})
+            _emit_text_chunk(str(delta_obj["text"]))
+        elif delta_obj.get("thinking"):
+            _emit_thinking_delta(str(delta_obj["thinking"]), start_new=False)
         return events
 
     if ev_type == "message":
         if obj.get("role") == "assistant" and obj.get("content"):
             txt = str(obj["content"])
             if obj.get("delta"):
-                state["got_stream_deltas"] = True
-                state["text_parts"].append(txt)
-                events.append({"type": "text_delta", "delta": txt})
+                _emit_text_chunk(txt)
             elif not state["got_stream_deltas"]:
-                state["text_parts"].append(txt)
-                events.append({"type": "text_delta", "delta": txt})
+                _emit_text_chunk(txt)
         return events
 
     if ev_type == "assistant":
@@ -137,10 +206,12 @@ def parse_gemini_or_agy_jsonl_line(
                     continue
                 btype = block.get("type")
                 if btype == "text" and block.get("text") and not state["got_stream_deltas"]:
-                    txt = str(block["text"])
-                    state["text_parts"].append(txt)
-                    events.append({"type": "text_delta", "delta": txt})
+                    _emit_text_chunk(str(block["text"]))
+                elif btype == "thinking" and block.get("thinking") and not state.get("_thinking_buf"):
+                    _emit_thinking_delta(str(block["thinking"]), start_new=True)
                 elif btype == "tool_use":
+                    if state["text_parts"]:
+                        state["need_para_sep"] = True
                     t_event = _extract_tool_event(
                         block.get("name", "tool"),
                         block.get("input") or {},
@@ -148,11 +219,12 @@ def parse_gemini_or_agy_jsonl_line(
                     )
                     events.append({"type": "tool_event", "tool": t_event})
         elif isinstance(content, str) and content and not state["got_stream_deltas"]:
-            state["text_parts"].append(content)
-            events.append({"type": "text_delta", "delta": content})
+            _emit_text_chunk(content)
         return events
 
     if ev_type in ("tool_use", "tool_call"):
+        if state["text_parts"]:
+            state["need_para_sep"] = True
         name = obj.get("tool_name") or obj.get("name") or "tool"
         params = obj.get("parameters") or obj.get("input") or {}
         t_event = _extract_tool_event(str(name), params, state)

@@ -301,14 +301,21 @@ class TurnRunnerMixin:
             elif etype == "tool_event":
                 tool = ev.get("tool")
                 if tool:
-                    accumulated_tools.append(tool)
+                    if (
+                        tool.get("update_last")
+                        and accumulated_tools
+                        and accumulated_tools[-1].get("name") == tool.get("name")
+                    ):
+                        accumulated_tools[-1] = {k: v for k, v in tool.items() if k != "_raw"}
+                    else:
+                        accumulated_tools.append({k: v for k, v in tool.items() if k != "_raw"})
                     await self.broadcast(
                         {
                             "type": "tool_event",
                             "thread_id": thread_id,
                             "message_id": assistant_message_id,
                             "provider": provider,
-                            "tool": tool,
+                            "tool": {k: v for k, v in tool.items() if k != "_raw"},
                         }
                     )
 

@@ -2657,6 +2657,40 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
             self.assertIn("<ek_video ", block)
             self.assertIn("_ai_preview.mp4", block)
 
+    def test_streaming_thinking_and_paragraph_separation_across_tools(self) -> None:
+        import json as _json
+        from server.providers.gemini_adapter import parse_gemini_or_agy_jsonl_line
+
+        st = {
+            "session_id": None,
+            "got_stream_deltas": False,
+            "text_parts": [],
+            "plain_lines": [],
+            "tool_events": [],
+            "modified_files": [],
+            "error": None,
+        }
+        lines = [
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "Testbench reset sinyalini kontrol ediyorum.\n"}}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Başlıyorum."}}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_stop"}}),
+            _json.dumps({"type": "tool_use", "name": "Bash", "input": {"command": "python test.py"}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "İki sorun var."}}}),
+        ]
+        all_evs = []
+        for ln in lines:
+            all_evs.extend(parse_gemini_or_agy_jsonl_line(ln, st))
+
+        full_text = "".join(st["text_parts"])
+        self.assertEqual(full_text, "Başlıyorum.\n\nİki sorun var.")
+        thinking_evs = [e["tool"] for e in all_evs if e.get("type") == "tool_event" and e["tool"].get("name") == "thinking"]
+        self.assertGreaterEqual(len(thinking_evs), 2)
+        self.assertIn("Testbench reset", thinking_evs[-1]["summary"])
+        self.assertTrue(thinking_evs[-1]["update_last"])
+
 
 if __name__ == "__main__":
     unittest.main()

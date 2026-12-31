@@ -378,7 +378,15 @@ export function handleWsEvent(ev) {
       const target = state.messages.find((m) => m.id === ev.message_id);
       if (target) {
         target.tool_events = target.tool_events || [];
-        target.tool_events.push(ev.tool);
+        if (
+          ev.tool?.update_last &&
+          target.tool_events.length &&
+          target.tool_events[target.tool_events.length - 1].name === ev.tool.name
+        ) {
+          target.tool_events[target.tool_events.length - 1] = ev.tool;
+        } else {
+          target.tool_events.push(ev.tool);
+        }
         updateStreamingToolsDom(target);
         if (state.autopilotPlan && state.autopilotPlan.status === "running") {
           const provLbl = getProviderMeta(ev.provider || target.provider || "codex", state.selectedMode).label;

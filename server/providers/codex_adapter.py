@@ -576,7 +576,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
                         await _send_json({"jsonrpc": "2.0", "id": req_id, "result": {"answers": {}}})
                         continue
 
-                # 2. Streaming agent text deltas
+                # 2. Streaming agent text deltas & live reasoning summary deltas
                 if method == "item/agentMessage/delta":
                     delta = str(params.get("delta") or "")
                     if delta:
@@ -585,11 +585,68 @@ class CodexCLIAdapter(BaseCLIAdapter):
                         await on_event({"type": "text_delta", "delta": delta})
                     continue
 
+                if method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
+                    r_delta = str(params.get("delta") or "")
+                    if r_delta:
+                        prev_buf = (
+                            tool_events[-1].get("_raw", "")
+                            if (tool_events and tool_events[-1].get("name") == "thinking")
+                            else ""
+                        )
+                        new_buf = prev_buf + r_delta
+                        lines = [ln.strip() for ln in new_buf.splitlines() if ln.strip()]
+                        snippet = lines[-1][-140:] if lines else "Düşünülüyor..."
+                        is_upd = bool(tool_events and tool_events[-1].get("name") == "thinking")
+                        t_entry = {
+                            "name": "thinking",
+                            "summary": snippet,
+                            "status": "running",
+                            "update_last": is_upd,
+                            "_raw": new_buf[-600:],
+                        }
+                        if is_upd:
+                            tool_events[-1] = t_entry
+                        else:
+                            tool_events.append(t_entry)
+                        if not is_upd or len(r_delta) >= 30 or "\n" in r_delta or len(new_buf) % 45 < len(r_delta):
+                            await on_event(
+                                {
+                                    "type": "tool_event",
+                                    "tool": {
+                                        "name": "thinking",
+                                        "summary": snippet,
+                                        "status": "running",
+                                        "update_last": is_upd,
+                                    },
+                                }
+                            )
+                    continue
+
                 # 3. Tool calls / steps started or completed
                 if method in ("item/started", "item/completed"):
                     item = params.get("item") or {}
                     itype = str(item.get("type") or "")
-                    if method == "item/started" and itype == "agentMessage":
+                    if method == "item/started" and itype == "reasoning":
+                        t_entry = {
+                            "name": "thinking",
+                            "summary": "Düşünülüyor...",
+                            "status": "running",
+                            "update_last": False,
+                            "_raw": "",
+                        }
+                        tool_events.append(t_entry)
+                        await on_event(
+                            {
+                                "type": "tool_event",
+                                "tool": {
+                                    "name": "thinking",
+                                    "summary": "Düşünülüyor...",
+                                    "status": "running",
+                                    "update_last": False,
+                                },
+                            }
+                        )
+                    elif method == "item/started" and itype == "agentMessage":
                         # Separate consecutive agentMessage blocks cleanly so previous unfinished
                         # text never glues directly onto the next block (e.g. "\end{bmatrix}Sambo")
                         if text_parts and not text_parts[-1].endswith("\n"):
@@ -691,10 +748,11 @@ class CodexCLIAdapter(BaseCLIAdapter):
 
         final_text = "".join(text_parts).strip()
         rc = 1 if (error_msg is not None or cancelled) else 0
+        clean_tools = [{k: v for k, v in t.items() if k not in ("_raw", "update_last")} for t in tool_events]
         return AdapterRunResult(
             text=final_text,
             native_session_id=thread_id,
-            tool_events=tool_events,
+            tool_events=clean_tools,
             modified_files=modified_files,
             exit_code=rc,
             error=error_msg,
