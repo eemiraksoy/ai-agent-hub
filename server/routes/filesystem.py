@@ -229,6 +229,7 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
         _SAFE_DIRECT_OPEN_EXTS = {
             ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff",
             ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".rtf",
+            ".html", ".htm", ".xml",
             ".csv", ".txt", ".md", ".log", ".json", ".yaml", ".yml", ".toml", ".tex", ".bib",
             ".srt", ".vtt", ".ass",
             ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".mp4", ".mov", ".mkv", ".avi", ".webm",
