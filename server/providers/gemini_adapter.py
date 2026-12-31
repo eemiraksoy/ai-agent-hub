@@ -219,14 +219,72 @@ def parse_gemini_or_agy_jsonl_line(
                 elif btype == "tool_use":
                     if state["text_parts"]:
                         state["need_para_sep"] = True
-                    t_event = _extract_tool_event(
-                        block.get("name", "tool"),
-                        block.get("input") or {},
-                        state,
-                    )
+                    t_name = str(block.get("name") or "tool")
+                    t_input = block.get("input") or {}
+                    t_event = _extract_tool_event(t_name, t_input, state)
                     events.append({"type": "tool_event", "tool": t_event})
+                    if t_name.lower() in ("agent", "task", "invoke_subagent"):
+                        tid_raw = str(block.get("id") or f"sa_{len(state['tool_events'])}")
+                        state.setdefault("_native_subagent_ids", set()).add(tid_raw)
+                        sa_desc = str(t_input.get("description") or t_input.get("Role") or t_input.get("role") or "").strip()
+                        sa_type = str(t_input.get("subagent_type") or t_input.get("TypeName") or "").strip()
+                        sa_role = sa_desc or sa_type or "Alt Agent"
+                        sa_prompt = str(t_input.get("prompt") or t_input.get("Prompt") or "").strip()
+                        low_r = f"{sa_role} {sa_type}".lower()
+                        sa_icon = (
+                            "🔍" if any(k in low_r for k in ("explore", "research", "araştır", "incele"))
+                            else "🛡️" if any(k in low_r for k in ("audit", "review", "denet", "kontrol", "test"))
+                            else "⚙️" if any(k in low_r for k in ("code", "kod", "build", "plan"))
+                            else "🤖"
+                        )
+                        events.append(
+                            {
+                                "type": "subagent_event",
+                                "node_id": f"native_{tid_raw}",
+                                "role": sa_role[:48],
+                                "icon": sa_icon,
+                                "task": sa_prompt[:600],
+                                "status": "running",
+                                "activity": f"⚡ {sa_desc or 'Alt agent çalışıyor...'}"[:140],
+                            }
+                        )
         elif isinstance(content, str) and content and not state["got_stream_deltas"]:
             _emit_text_chunk(content)
+        return events
+
+    if ev_type == "user":
+        tracked_sa = state.get("_native_subagent_ids")
+        if tracked_sa:
+            msg = obj.get("message") or obj
+            content = msg.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    tuid = str(block.get("tool_use_id") or "")
+                    if tuid not in tracked_sa:
+                        continue
+                    tracked_sa.discard(tuid)
+                    raw_c = block.get("content")
+                    if isinstance(raw_c, list):
+                        res_txt = "\n".join(
+                            str(p.get("text") or "") for p in raw_c if isinstance(p, dict) and p.get("text")
+                        ).strip()
+                    else:
+                        res_txt = str(raw_c or "").strip()
+                    is_err = bool(block.get("is_error"))
+                    events.append(
+                        {
+                            "type": "subagent_event",
+                            "node_id": f"native_{tuid}",
+                            "status": "failed" if is_err else "completed",
+                            "activity": (
+                                f"❌ Hata: {res_txt[:100]}" if is_err else f"✅ Tamamlandı ({len(res_txt)} kr)"
+                            ),
+                            "output": res_txt[:12000],
+                            "error": res_txt[:400] if is_err else None,
+                        }
+                    )
         return events
 
     if ev_type in ("tool_use", "tool_call"):

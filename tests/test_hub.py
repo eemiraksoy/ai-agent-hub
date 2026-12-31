@@ -2702,6 +2702,50 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(bash_evs), 1)
         self.assertEqual(bash_evs[0]["summary"], "PLL prototip simülasyonunu çalıştır")
 
+        # Native Claude Agent/Task subagent tool_use + tool_result -> subagent_event
+        sa_start = parse_gemini_or_agy_jsonl_line(
+            _json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_sa1",
+                                "name": "Agent",
+                                "input": {"description": "Kod tabanını araştır", "subagent_type": "Explore", "prompt": "PLL dosyalarını bul"},
+                            }
+                        ]
+                    },
+                }
+            ),
+            st,
+        )
+        sa_done = parse_gemini_or_agy_jsonl_line(
+            _json.dumps(
+                {
+                    "type": "user",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "toolu_sa1",
+                                "content": "dco_model.v ve tb_pll.v bulundu.",
+                                "is_error": False,
+                            }
+                        ]
+                    },
+                }
+            ),
+            st,
+        )
+        sa_evs = [e for e in (sa_start + sa_done) if e.get("type") == "subagent_event"]
+        self.assertEqual(len(sa_evs), 2)
+        self.assertEqual(sa_evs[0]["status"], "running")
+        self.assertEqual(sa_evs[0]["icon"], "🔍")
+        self.assertEqual(sa_evs[1]["status"], "completed")
+        self.assertIn("dco_model.v", sa_evs[1]["output"])
+
     def test_multi_agent_team_dag_and_autonomous_bridge(self) -> None:
         import asyncio
         async def _run() -> None:

@@ -250,6 +250,7 @@ class TurnRunnerMixin:
         turn_started_ms = int(time.time() * 1000)
         last_db_flush_ts = time.monotonic()
         last_flushed_len = 0
+        team_bridge_token: str | None = None
         if thread_id in self.active_runs:
             self.active_runs[thread_id]["text_parts"] = accumulated_text
             self.active_runs[thread_id]["tool_events"] = accumulated_tools
@@ -337,6 +338,13 @@ class TurnRunnerMixin:
                             "tool": clean_tool,
                         }
                     )
+            elif etype == "subagent_event":
+                if team_bridge_token:
+                    node_payload = dict(ev)
+                    node_payload.setdefault("provider", provider)
+                    node_payload.setdefault("model", model)
+                    node_payload.setdefault("effort", reasoning_effort or "medium")
+                    await self.upsert_autonomous_team_node(team_bridge_token, node_payload)
 
         async def _on_approval_request(req: dict[str, Any]) -> str:
             aid = str(req.get("id") or uuid.uuid4())
@@ -527,8 +535,7 @@ class TurnRunnerMixin:
                 )
 
             import os as _os
-            team_bridge_token: str | None = None
-            if not use_pc_bridge and (thread.mode == "agent" or _wants_consult):
+            if not use_pc_bridge:
                 team_bridge_token = self.issue_team_bridge_token(
                     thread_id=thread_id,
                     run_id=run_id,
