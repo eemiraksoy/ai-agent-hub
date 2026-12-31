@@ -321,6 +321,9 @@ class CodexCLIAdapter(BaseCLIAdapter):
             "CODEX_MCP_PARENT_PID",
         ):
             env.pop(_k, None)
+        extra_env = self._run_extra_env.get(run_id)
+        if extra_env:
+            env.update(extra_env)
 
         if run_id in self._cancelled_runs:
             self._cancelled_runs.discard(run_id)
@@ -588,26 +591,38 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 if method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
                     r_delta = str(params.get("delta") or "")
                     if r_delta:
-                        prev_buf = (
-                            tool_events[-1].get("_raw", "")
-                            if (tool_events and tool_events[-1].get("name") == "thinking")
-                            else ""
-                        )
+                        delta_iid = str(params.get("itemId") or "")
+                        matched_th = None
+                        if delta_iid:
+                            matched_th = next(
+                                (te for te in reversed(tool_events) if te.get("item_id") == delta_iid),
+                                None,
+                            )
+                        elif tool_events and tool_events[-1].get("name") == "thinking":
+                            matched_th = tool_events[-1]
+
+                        prev_buf = matched_th.get("_raw", "") if matched_th is not None else ""
                         new_buf = prev_buf + r_delta
                         lines = [ln.strip() for ln in new_buf.splitlines() if ln.strip()]
                         snippet = lines[-1][-140:] if lines else "Düşünülüyor..."
-                        is_upd = bool(tool_events and tool_events[-1].get("name") == "thinking")
-                        t_entry = {
-                            "name": "thinking",
-                            "summary": snippet,
-                            "status": "running",
-                            "update_last": is_upd,
-                            "_raw": new_buf[-600:],
-                        }
-                        if is_upd:
-                            tool_events[-1] = t_entry
+                        is_upd = matched_th is not None
+                        cur_iid = (matched_th.get("item_id") if matched_th is not None else "") or delta_iid
+                        if matched_th is not None:
+                            matched_th["summary"] = snippet
+                            matched_th["status"] = "running"
+                            matched_th["update_last"] = True
+                            matched_th["_raw"] = new_buf[-600:]
                         else:
-                            tool_events.append(t_entry)
+                            tool_events.append(
+                                {
+                                    "name": "thinking",
+                                    "summary": snippet,
+                                    "status": "running",
+                                    "item_id": cur_iid,
+                                    "update_last": False,
+                                    "_raw": new_buf[-600:],
+                                }
+                            )
                         if not is_upd or len(r_delta) >= 30 or "\n" in r_delta or len(new_buf) % 45 < len(r_delta):
                             await on_event(
                                 {
@@ -616,6 +631,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
                                         "name": "thinking",
                                         "summary": snippet,
                                         "status": "running",
+                                        "item_id": cur_iid,
                                         "update_last": is_upd,
                                     },
                                 }
@@ -626,11 +642,13 @@ class CodexCLIAdapter(BaseCLIAdapter):
                 if method in ("item/started", "item/completed"):
                     item = params.get("item") or {}
                     itype = str(item.get("type") or "")
+                    item_id = str(item.get("id") or "")
                     if method == "item/started" and itype == "reasoning":
                         t_entry = {
                             "name": "thinking",
                             "summary": "Düşünülüyor...",
                             "status": "running",
+                            "item_id": item_id,
                             "update_last": False,
                             "_raw": "",
                         }
@@ -642,6 +660,7 @@ class CodexCLIAdapter(BaseCLIAdapter):
                                     "name": "thinking",
                                     "summary": "Düşünülüyor...",
                                     "status": "running",
+                                    "item_id": item_id,
                                     "update_last": False,
                                 },
                             }
@@ -669,9 +688,9 @@ class CodexCLIAdapter(BaseCLIAdapter):
                             or item.get("query")
                             or ""
                         )[:160]
-                        t_entry = {"name": t_name, "summary": t_sum, "status": "running"}
+                        t_entry = {"name": t_name, "summary": t_sum, "status": "running", "item_id": item_id}
                         tool_events.append(t_entry)
-                        await on_event({"type": "tool_event", "tool": t_entry})
+                        await on_event({"type": "tool_event", "tool": {k: v for k, v in t_entry.items() if not k.startswith("_")}})
                     elif method == "item/completed":
                         if itype == "agentMessage" and not got_deltas:
                             txt = str(item.get("text") or "")
@@ -684,6 +703,37 @@ class CodexCLIAdapter(BaseCLIAdapter):
                                     p = str(ch["path"])
                                     if p not in modified_files:
                                         modified_files.append(p)
+                        if itype in ("reasoning", "commandExecution", "fileChange", "webSearch", "mcpToolCall"):
+                            target_name = (
+                                "thinking"
+                                if itype == "reasoning"
+                                else (str(item.get("tool") or item.get("name") or itype) if itype == "mcpToolCall" else itype)
+                            )
+                            matched_ev = None
+                            if item_id:
+                                matched_ev = next(
+                                    (te for te in reversed(tool_events) if (te.get("item_id") or te.get("_item_id")) == item_id),
+                                    None,
+                                )
+                            else:
+                                matched_ev = next(
+                                    (te for te in reversed(tool_events) if te.get("name") == target_name and te.get("status") == "running"),
+                                    None,
+                                )
+                            if matched_ev is not None:
+                                matched_ev["status"] = "completed"
+                                await on_event(
+                                    {
+                                        "type": "tool_event",
+                                        "tool": {
+                                            "name": matched_ev["name"],
+                                            "summary": matched_ev.get("summary") or "",
+                                            "status": "completed",
+                                            "item_id": matched_ev.get("item_id") or matched_ev.get("_item_id") or "",
+                                            "update_last": True,
+                                        },
+                                    }
+                                )
                     continue
 
                 if method == "error":

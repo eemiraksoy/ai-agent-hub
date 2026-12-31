@@ -298,6 +298,11 @@ class TurnRunnerMixin:
                 run_info = self.active_runs.get(thread_id)
                 if run_info is not None:
                     run_info["text_len"] = 0
+                    run_info["text_reset"] = True
+                try:
+                    self.db.update_message(message_id=assistant_message_id, content="")
+                except Exception:
+                    pass
                 await self.broadcast(
                     {
                         "type": "message_reset",
@@ -321,13 +326,19 @@ class TurnRunnerMixin:
                         except Exception:
                             pass
                     clean_tool = {k: v for k, v in tool.items() if k != "_raw"}
-                    if (
-                        tool.get("update_last")
-                        and accumulated_tools
-                        and accumulated_tools[-1].get("name") == tool.get("name")
-                    ):
-                        accumulated_tools[-1] = clean_tool
-                    else:
+                    t_item_id = clean_tool.get("item_id")
+                    updated_existing = False
+                    if tool.get("update_last") and accumulated_tools:
+                        if t_item_id:
+                            for idx_t in range(len(accumulated_tools) - 1, -1, -1):
+                                if accumulated_tools[idx_t].get("item_id") == t_item_id:
+                                    accumulated_tools[idx_t] = clean_tool
+                                    updated_existing = True
+                                    break
+                        elif accumulated_tools[-1].get("name") == tool.get("name"):
+                            accumulated_tools[-1] = clean_tool
+                            updated_existing = True
+                    if not updated_existing:
                         accumulated_tools.append(clean_tool)
                     await self.broadcast(
                         {
@@ -544,13 +555,14 @@ class TurnRunnerMixin:
                     goal=raw_user_content,
                 )
                 relay_port = _os.environ.get("AI_HUB_PORT", "3090")
-                adapter.set_run_env(
-                    run_id,
-                    {
-                        "RELAY_TEAM_TOKEN": team_bridge_token,
-                        "RELAY_API_URL": f"http://127.0.0.1:{relay_port}",
-                    },
-                )
+                if hasattr(adapter, "set_run_env"):
+                    adapter.set_run_env(
+                        run_id,
+                        {
+                            "RELAY_TEAM_TOKEN": team_bridge_token,
+                            "RELAY_API_URL": f"http://127.0.0.1:{relay_port}",
+                        },
+                    )
 
             result = await _dispatch_turn(effective_prompt, handoff_used.used_resume_session_id)
 
@@ -691,6 +703,7 @@ class TurnRunnerMixin:
                     team_bridge_token,
                     final_output=final_content,
                     cancelled=bool(result.cancelled),
+                    error=result.error or (f"Hata kodu: {result.exit_code}" if result.exit_code != 0 and not result.cancelled else None),
                 )
                 team_bridge_token = None
 
@@ -718,6 +731,17 @@ class TurnRunnerMixin:
                 )
         except Exception as exc:
             partial_so_far = "".join(accumulated_text).strip()
+            if team_bridge_token:
+                try:
+                    await self.finalize_autonomous_team_for_token(
+                        team_bridge_token,
+                        final_output=partial_so_far,
+                        cancelled=False,
+                        error=str(exc),
+                    )
+                except Exception:
+                    pass
+                team_bridge_token = None
             err_txt = (
                 f"{partial_so_far}\n\n---\n⚠️ **Beklenmeyen Sunucu Hatası:** {exc}"
                 if partial_so_far
@@ -748,10 +772,12 @@ class TurnRunnerMixin:
                     }
                 )
         finally:
-            if locals().get("team_bridge_token"):
+            if hasattr(adapter, "_run_extra_env"):
+                adapter._run_extra_env.pop(run_id, None)
+            if team_bridge_token:
                 try:
                     await self.finalize_autonomous_team_for_token(
-                        locals().get("team_bridge_token"),
+                        team_bridge_token,
                         final_output="".join(accumulated_text).strip(),
                         cancelled=True,
                     )

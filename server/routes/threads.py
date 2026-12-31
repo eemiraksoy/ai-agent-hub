@@ -10,6 +10,7 @@ from aiohttp import web
 
 from server.handoff import build_local_structured_summary, estimate_tokens
 from server.services.archive_importer import import_web_archive_files
+from server.services.remote_service import RemoteAuthService
 from server.types import VALID_MODES, VALID_PROVIDERS, VALID_STRATEGIES
 
 if TYPE_CHECKING:
@@ -66,12 +67,36 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
             }
         )
 
+    def _is_remote_allowed_project_path(request: web.Request, raw_path: str | None) -> bool:
+        if RemoteAuthService.is_direct_local_request(request):
+            return True
+        clean = str(raw_path or "").strip()
+        if not clean:
+            return True
+        try:
+            cand = str(Path(clean).resolve()).lower()
+        except Exception:
+            return False
+        for p in hub.db.list_projects():
+            if p.path:
+                try:
+                    if str(Path(p.path).resolve()).lower() == cand:
+                        return True
+                except Exception:
+                    pass
+        return False
+
     async def api_create_project(request: web.Request) -> web.Response:
         body = await request.json()
         name = str(body.get("name") or "").strip()
         path = str(body.get("path") or "").strip() or None
         if not name:
             return web.json_response({"error": "Proje adı gerekli."}, status=400)
+        if path and not _is_remote_allowed_project_path(request, path):
+            return web.json_response(
+                {"error": "Yeni yerel klasör bağlama işlemi yalnızca ana bilgisayardan yapılabilir."},
+                status=403,
+            )
         proj = hub.db.upsert_project(name=name, path=path, source="manual")
         return web.json_response({"project": proj.to_dict()}, status=201)
 
@@ -121,6 +146,11 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
             strategy = "auto"
         project_path = body.get("project_path")
         project_name = body.get("project_name")
+        if project_path and not _is_remote_allowed_project_path(request, str(project_path)):
+            return web.json_response(
+                {"error": "Yeni yerel klasör bağlama işlemi yalnızca ana bilgisayardan yapılabilir."},
+                status=403,
+            )
         title = body.get("title") or "Yeni Sohbet"
 
         thread = hub.db.create_thread(
@@ -162,10 +192,10 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
                 sub_runs = run_info.get("sub_runs") or {}
                 for m in messages:
                     sub = sub_runs.get(m.get("id"))
-                    if sub:
+                    if sub and not sub.get("done"):
                         lt = "".join(sub.get("text_parts") or [])
                         ltools = list(sub.get("tool_events") or [])
-                        if lt and len(lt) >= len(m.get("content") or ""):
+                        if sub.get("text_reset") or (lt and len(lt) >= len(m.get("content") or "")):
                             m["content"] = lt
                         if ltools:
                             m["tool_events"] = ltools
@@ -175,7 +205,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
                 live_tools = list(run_info.get("tool_events") or [])
                 for m in messages:
                     if m.get("id") == amid:
-                        if live_text and len(live_text) >= len(m.get("content") or ""):
+                        if run_info.get("text_reset") or (live_text and len(live_text) >= len(m.get("content") or "")):
                             m["content"] = live_text
                         if live_tools:
                             m["tool_events"] = live_tools
@@ -199,7 +229,13 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         if body.get("mode") in VALID_MODES:
             updates["mode"] = body["mode"]
         if "project_path" in body:
-            updates["project_path"] = str(body["project_path"] or "").strip() or None
+            cand_pp = str(body["project_path"] or "").strip() or None
+            if cand_pp and not _is_remote_allowed_project_path(request, cand_pp):
+                return web.json_response(
+                    {"error": "Yeni yerel klasör bağlama işlemi yalnızca ana bilgisayardan yapılabilir."},
+                    status=403,
+                )
+            updates["project_path"] = cand_pp
         if "project_name" in body:
             updates["project_name"] = str(body["project_name"] or "").strip() or None
         if body.get("active_provider") in VALID_PROVIDERS:
@@ -275,7 +311,13 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         if "name" in body and str(body["name"]).strip():
             updates["name"] = str(body["name"]).strip()
         if "path" in body:
-            updates["path"] = str(body["path"] or "").strip() or None
+            cand_p = str(body["path"] or "").strip() or None
+            if cand_p and not _is_remote_allowed_project_path(request, cand_p):
+                return web.json_response(
+                    {"error": "Yeni yerel klasör bağlama işlemi yalnızca ana bilgisayardan yapılabilir."},
+                    status=403,
+                )
+            updates["path"] = cand_p
         if "custom_instructions" in body:
             ci = str(body["custom_instructions"] or "").strip()
             updates["custom_instructions"] = ci or None
@@ -333,6 +375,12 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         if not content and attachment_ids:
             content = "Ekli dosyaları incele ve değerlendir."
 
+        if body.get("project_path") and not _is_remote_allowed_project_path(request, str(body.get("project_path"))):
+            return web.json_response(
+                {"error": "Yeni yerel klasör bağlama işlemi yalnızca ana bilgisayardan yapılabilir."},
+                status=403,
+            )
+
         res = await hub.execute_turn(
             thread_id=tid,
             user_content=content,
@@ -360,6 +408,12 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
             content = "Ekli dosyaları incele ve değerlendir."
         if not isinstance(providers, list) or not providers:
             return web.json_response({"error": "En az bir yapay zeka seçin."}, status=400)
+
+        if body.get("project_path") and not _is_remote_allowed_project_path(request, str(body.get("project_path"))):
+            return web.json_response(
+                {"error": "Yeni yerel klasör bağlama işlemi yalnızca ana bilgisayardan yapılabilir."},
+                status=403,
+            )
 
         res = await hub.execute_multi_turn(
             thread_id=tid,
@@ -411,6 +465,13 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
         if mode not in VALID_MODES:
             mode = "chat"
 
+        sched_pp = body.get("project_path") if "project_path" in body else thread.project_path
+        if sched_pp and not _is_remote_allowed_project_path(request, str(sched_pp)):
+            return web.json_response(
+                {"error": "Yeni yerel klasör bağlama işlemi yalnızca ana bilgisayardan yapılabilir."},
+                status=403,
+            )
+
         task = hub.db.create_scheduled_task(
             thread_id=tid,
             content=content,
@@ -419,7 +480,7 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
             model=body.get("model"),
             reasoning_effort=body.get("reasoning_effort"),
             mode=mode,
-            project_path=body.get("project_path") if "project_path" in body else thread.project_path,
+            project_path=sched_pp,
             handoff_strategy=str(body.get("handoff_strategy") or thread.handoff_strategy or "auto"),
             attachment_ids=attachment_ids if isinstance(attachment_ids, list) else [],
             approval_policy=str(body.get("approval_policy") or "auto"),

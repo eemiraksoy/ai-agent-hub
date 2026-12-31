@@ -663,7 +663,12 @@ export function bindTeamGraphEvents() {
   document.getElementById("teamCoordProvider")?.addEventListener("change", _syncCoordModelSelect);
 
   document.getElementById("btnAddTeamWorker")?.addEventListener("click", () => {
-    const nextNum = _draftWorkers.length + 1;
+    let maxNum = 0;
+    for (const w of _draftWorkers) {
+      const m = /^w(\d+)$/.exec(String(w.id || ""));
+      if (m) maxNum = Math.max(maxNum, Number(m[1]));
+    }
+    const nextNum = maxNum + 1;
     _draftWorkers.push({
       id: `w${nextNum}`,
       role: `Uzman Agent ${nextNum}`,

@@ -24,6 +24,7 @@ BACKUP_TASK_KEY = web.AppKey("backup_task", asyncio.Task)
 
 _PUBLIC_REMOTE_PATHS = {
     "/api/remote/login",
+    "/api/team/live-node",
     "/ws/pc-bridge",
     "/sw.js",
     "/icon.svg",

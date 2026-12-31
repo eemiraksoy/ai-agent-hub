@@ -254,7 +254,10 @@ class TeamRunnerMixin:
         for idx, raw_w in enumerate(workers[:8]):
             wid = str(raw_w.get("id") or f"w{idx + 1}").strip() or f"w{idx + 1}"
             if wid in ("root", "synth") or wid in worker_ids:
-                wid = f"w{idx + 1}"
+                n_sfx = idx + 1
+                while f"w{n_sfx}" in worker_ids:
+                    n_sfx += 1
+                wid = f"w{n_sfx}"
             worker_ids.append(wid)
 
             w_prov = str(raw_w.get("provider") or "claude").strip()
@@ -364,6 +367,7 @@ class TeamRunnerMixin:
 
         run_box: dict[str, Any] = {
             "run_id": team_run_id,
+            "thread_id": thread_id,
             "team": True,
             "team_run_id": team_run_id,
             "provider": coord_prov,
@@ -421,15 +425,21 @@ class TeamRunnerMixin:
 
     async def cancel_team_run(self, team_run_id: str) -> bool:
         box = self.active_team_runs.get(team_run_id)
-        if not box:
-            return False
-        box["cancel_requested"] = True
-        for _nid, (prov, sub_rid) in list((box.get("child_runs") or {}).items()):
-            try:
-                self.adapters[prov].cancel_run(sub_rid)
-            except Exception:
-                pass
-        return True
+        if box:
+            box["cancel_requested"] = True
+            if box.get("thread_id"):
+                self.decline_thread_approvals(box["thread_id"])
+            for _nid, (prov, sub_rid) in list((box.get("child_runs") or {}).items()):
+                try:
+                    self.adapters[prov].cancel_run(sub_rid)
+                except Exception:
+                    pass
+            return True
+        # Also support cancelling an active autonomous team run via its parent thread run
+        for _tok, ctx in list(self._team_bridge_tokens.items()):
+            if ctx.get("team_run_id") == team_run_id and ctx.get("thread_id"):
+                return bool(self.cancel_thread_run(ctx["thread_id"]))
+        return False
 
     async def _broadcast_team_node(
         self,
@@ -475,174 +485,222 @@ class TeamRunnerMixin:
             self.active_team_runs.pop(team_run_id, None)
             return
 
-        exec_cwd = self.resolve_execution_cwd(thread.mode, thread.project_path)
         turn_started_ms = int(time.time() * 1000)
-
-        # Build shared context once off the event loop
-        def _prep_shared() -> tuple[str, list[str], list[str], str]:
-            att_block, img_paths, ex_dirs = build_attachment_prompt_block(attachments)
-            mem_prefix, _ = build_shared_memory_context(
-                db=self.db,
-                thread=thread,
-                user_message=goal,
-                include_memory_profile=True,
-            )
-            return att_block, img_paths, ex_dirs, mem_prefix
-
-        att_block, img_paths, ex_dirs, mem_prefix = await asyncio.to_thread(_prep_shared)
         by_id = {n["id"]: n for n in nodes}
         worker_nodes = [n for n in nodes if n["kind"] == "worker"]
         synth_node = next((n for n in nodes if n["kind"] == "coordinator_out"), None)
 
-        # Recent thread context snippet for workers
-        recent_ctx_lines: list[str] = []
-        for pm in prior_messages[-6:]:
-            role_lbl = "Kullanıcı" if pm.role == "user" else f"Asistan ({pm.provider or 'ai'})"
-            body = (pm.content or "").strip()
-            if body:
-                recent_ctx_lines.append(f"[{role_lbl}]: {body[:900]}")
-        recent_ctx = "\n\n".join(recent_ctx_lines)
+        async def _on_team_approval(req: dict[str, Any], prov_name: str) -> str:
+            aid = str(req.get("id") or uuid.uuid4())
+            req["id"] = aid
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[str] = loop.create_future()
+            self.pending_approvals[aid] = fut
+            self._thread_approvals.setdefault(thread_id, set()).add(aid)
+            ap_payload = {
+                "type": "approval_request",
+                "thread_id": thread_id,
+                "thread_title": thread.title,
+                "message_id": assistant_message_id,
+                "provider": prov_name,
+                "approval": req,
+            }
+            self._pending_approval_payloads[aid] = ap_payload
+            await self.broadcast(ap_payload)
+            try:
+                return await asyncio.wait_for(fut, timeout=180.0)
+            except Exception:
+                return "decline"
+            finally:
+                self.pending_approvals.pop(aid, None)
+                self._pending_approval_payloads.pop(aid, None)
+                t_set = self._thread_approvals.get(thread_id)
+                if t_set:
+                    t_set.discard(aid)
 
-        async def _run_single_worker(node: dict[str, Any]) -> None:
-            if run_box.get("cancel_requested"):
-                node["status"] = "cancelled"
-                node["activity"] = "İptal edildi"
-                node["finished_at"] = int(time.time() * 1000)
+        # DAG wave scheduler + shared prep all wrapped inside try/except/finally so active_runs NEVER leaks
+        running_tasks: dict[str, asyncio.Task[Any]] = {}
+        try:
+            exec_cwd = self.resolve_execution_cwd(thread.mode, thread.project_path)
+            def _prep_shared() -> tuple[str, list[str], list[str], str]:
+                att_block, img_paths, ex_dirs = build_attachment_prompt_block(attachments)
+                mem_prefix, _ = build_shared_memory_context(
+                    db=self.db,
+                    thread=thread,
+                    user_message=goal,
+                    include_memory_profile=True,
+                )
+                return att_block, img_paths, ex_dirs, mem_prefix
+
+            att_block, img_paths, ex_dirs, mem_prefix = await asyncio.to_thread(_prep_shared)
+
+            # Recent thread context snippet for workers
+            recent_ctx_lines: list[str] = []
+            for pm in prior_messages[-6:]:
+                role_lbl = "Kullanıcı" if pm.role == "user" else f"Asistan ({pm.provider or 'ai'})"
+                body = (pm.content or "").strip()
+                if body:
+                    recent_ctx_lines.append(f"[{role_lbl}]: {body[:900]}")
+            recent_ctx = "\n\n".join(recent_ctx_lines)
+
+            async def _run_single_worker(node: dict[str, Any]) -> None:
+                if run_box.get("cancel_requested"):
+                    node["status"] = "cancelled"
+                    node["activity"] = "İptal edildi"
+                    node["finished_at"] = int(time.time() * 1000)
+                    await self._broadcast_team_node(team_run_id, thread_id, nodes, edges, node)
+                    return
+
+                node["status"] = "running"
+                node["started_at"] = int(time.time() * 1000)
+                node["activity"] = f"⚡ {node['role']} başlatılıyor..."
                 await self._broadcast_team_node(team_run_id, thread_id, nodes, edges, node)
-                return
 
-            node["status"] = "running"
-            node["started_at"] = int(time.time() * 1000)
-            node["activity"] = f"⚡ {node['role']} başlatılıyor..."
-            await self._broadcast_team_node(team_run_id, thread_id, nodes, edges, node)
+                # Collect upstream outputs for dependent workers
+                upstream_blocks: list[str] = []
+                for dep_id in node.get("depends_on") or []:
+                    if dep_id == "root":
+                        continue
+                    dep_n = by_id.get(dep_id)
+                    if dep_n and dep_n.get("output"):
+                        upstream_blocks.append(
+                            f"=== {dep_n.get('icon', '')} {dep_n.get('role', dep_id)} ÇIKTISI ===\n"
+                            f"{str(dep_n['output'])[:8000]}"
+                        )
 
-            # Collect upstream outputs for dependent workers
-            upstream_blocks: list[str] = []
-            for dep_id in node.get("depends_on") or []:
-                if dep_id == "root":
-                    continue
-                dep_n = by_id.get(dep_id)
-                if dep_n and dep_n.get("output"):
-                    upstream_blocks.append(
-                        f"=== {dep_n.get('icon', '')} {dep_n.get('role', dep_id)} ÇIKTISI ===\n"
-                        f"{str(dep_n['output'])[:8000]}"
-                    )
+                parts: list[str] = []
+                if mem_prefix:
+                    parts.append(mem_prefix)
+                parts.append(
+                    f"Sen Relay çoklu-agent ekibindeki **{node['role']}** rolündesin.\n"
+                    f"Görevinin çıktısını doğrudan Ana Koordinatör'e raporlayacaksın; net, yapılandırılmış ve somut ol.\n"
+                    f"Türkçe yanıt ver."
+                )
+                if node.get("task"):
+                    parts.append(f"ROL TALİMATIN:\n{node['task']}")
+                if recent_ctx:
+                    parts.append(f"SON SOHBET BAĞLAMI:\n{recent_ctx}")
+                if att_block:
+                    parts.append(att_block)
+                parts.append(f"ANA KULLANICI GÖREVİ:\n{goal}")
+                if upstream_blocks:
+                    parts.append("ÖNCEKİ AGENT ÇIKTILARI (BUNLARI İNCELE VE DEĞERLENDİR):\n" + "\n\n".join(upstream_blocks))
 
-            parts: list[str] = []
-            if mem_prefix:
-                parts.append(mem_prefix)
-            parts.append(
-                f"Sen Relay çoklu-agent ekibindeki **{node['role']}** rolündesin.\n"
-                f"Görevinin çıktısını doğrudan Ana Koordinatör'e raporlayacaksın; net, yapılandırılmış ve somut ol.\n"
-                f"Türkçe yanıt ver."
-            )
-            if node.get("task"):
-                parts.append(f"ROL TALİMATIN:\n{node['task']}")
-            if recent_ctx:
-                parts.append(f"SON SOHBET BAĞLAMI:\n{recent_ctx}")
-            if att_block:
-                parts.append(att_block)
-            parts.append(f"ANA KULLANICI GÖREVİ:\n{goal}")
-            if upstream_blocks:
-                parts.append("ÖNCEKİ AGENT ÇIKTILARI (BUNLARI İNCELE VE DEĞERLENDİR):\n" + "\n\n".join(upstream_blocks))
+                worker_prompt = "\n\n".join(parts)
+                sub_run_id = f"team-{team_run_id[:8]}-{node['id']}-{uuid.uuid4().hex[:6]}"
+                prov = node["provider"]
+                run_box.setdefault("child_runs", {})[node["id"]] = (prov, sub_run_id)
 
-            worker_prompt = "\n\n".join(parts)
-            sub_run_id = f"team-{team_run_id[:8]}-{node['id']}-{uuid.uuid4().hex[:6]}"
-            prov = node["provider"]
-            run_box.setdefault("child_runs", {})[node["id"]] = (prov, sub_run_id)
+                w_text_parts: list[str] = []
+                last_emit_ts = 0.0
 
-            w_text_parts: list[str] = []
-            last_emit_ts = 0.0
-
-            async def _on_worker_ev(ev: dict[str, Any]) -> None:
-                nonlocal last_emit_ts
-                etype = ev.get("type")
-                now_m = time.monotonic()
-                if etype == "text_delta":
-                    delta = str(ev.get("delta") or "")
-                    if delta:
-                        w_text_parts.append(delta)
-                        joined = "".join(w_text_parts)
-                        node["output_preview"] = joined[-240:] if len(joined) > 240 else joined
-                        # Show last non-empty sentence/line as live status
-                        lines = [ln.strip() for ln in joined.splitlines() if ln.strip()]
-                        tail = lines[-1][-105:] if lines else ""
-                        node["activity"] = f"✍️ {tail}" if tail else f"✍️ Yazıyor ({len(joined)} kr)..."
-                        if now_m - last_emit_ts >= 0.35:
+                async def _on_worker_ev(ev: dict[str, Any]) -> None:
+                    nonlocal last_emit_ts
+                    etype = ev.get("type")
+                    now_m = time.monotonic()
+                    if etype == "text_delta":
+                        delta = str(ev.get("delta") or "")
+                        if delta:
+                            w_text_parts.append(delta)
+                            joined = "".join(w_text_parts)
+                            node["output_preview"] = joined[-240:] if len(joined) > 240 else joined
+                            lines = [ln.strip() for ln in joined.splitlines() if ln.strip()]
+                            tail = lines[-1][-105:] if lines else ""
+                            node["activity"] = f"✍️ {tail}" if tail else f"✍️ Yazıyor ({len(joined)} kr)..."
+                            if now_m - last_emit_ts >= 0.35:
+                                last_emit_ts = now_m
+                                await self._broadcast_team_node(
+                                    team_run_id, thread_id, nodes, edges, node, persist=False
+                                )
+                    elif etype == "text_reset":
+                        w_text_parts.clear()
+                        node["output_preview"] = ""
+                    elif etype == "tool_event":
+                        tool = ev.get("tool")
+                        if tool:
+                            clean_tool = {k: v for k, v in tool.items() if k != "_raw"}
+                            tlist = node.setdefault("tool_events", [])
+                            t_iid = clean_tool.get("item_id")
+                            upd_ok = False
+                            if tool.get("update_last") and tlist:
+                                if t_iid:
+                                    for ti in range(len(tlist) - 1, -1, -1):
+                                        if tlist[ti].get("item_id") == t_iid:
+                                            tlist[ti] = clean_tool
+                                            upd_ok = True
+                                            break
+                                elif tlist[-1].get("name") == tool.get("name"):
+                                    tlist[-1] = clean_tool
+                                    upd_ok = True
+                            if not upd_ok:
+                                tlist.append(clean_tool)
+                            node["activity"] = _format_tool_activity(clean_tool)
                             last_emit_ts = now_m
                             await self._broadcast_team_node(
                                 team_run_id, thread_id, nodes, edges, node, persist=False
                             )
-                elif etype == "tool_event":
-                    tool = ev.get("tool")
-                    if tool:
-                        clean_tool = {k: v for k, v in tool.items() if k != "_raw"}
-                        tlist = node.setdefault("tool_events", [])
-                        if (
-                            tool.get("update_last")
-                            and tlist
-                            and tlist[-1].get("name") == tool.get("name")
-                        ):
-                            tlist[-1] = clean_tool
-                        else:
-                            tlist.append(clean_tool)
-                        node["activity"] = _format_tool_activity(clean_tool)
-                        last_emit_ts = now_m
-                        await self._broadcast_team_node(
-                            team_run_id, thread_id, nodes, edges, node, persist=False
-                        )
 
-            try:
-                adapter = self.adapters[prov]
-                res = await adapter.run_turn(
-                    run_id=sub_run_id,
-                    prompt=worker_prompt,
-                    cwd=exec_cwd,
-                    mode=thread.mode,
-                    resume_session_id=None,
-                    on_event=_on_worker_ev,
-                    model=node.get("model"),
-                    reasoning_effort=node.get("effort"),
-                    image_paths=img_paths,
-                    extra_dirs=ex_dirs,
-                    approval_policy=approval_policy,
-                )
-                out_txt = (res.text or "".join(w_text_parts)).strip()
-                node["output"] = out_txt
-                node["output_preview"] = out_txt[:240]
-                node["finished_at"] = int(time.time() * 1000)
-                if res.cancelled or run_box.get("cancel_requested"):
-                    node["status"] = "cancelled"
-                    node["activity"] = "İptal edildi"
-                elif res.exit_code != 0 and not out_txt:
+                try:
+                    if run_box.get("cancel_requested"):
+                        node["status"] = "cancelled"
+                        node["activity"] = "İptal edildi"
+                        node["finished_at"] = int(time.time() * 1000)
+                        return
+                    adapter = self.adapters[prov]
+                    res = await adapter.run_turn(
+                        run_id=sub_run_id,
+                        prompt=worker_prompt,
+                        cwd=exec_cwd,
+                        mode=thread.mode,
+                        resume_session_id=None,
+                        on_event=_on_worker_ev,
+                        model=node.get("model"),
+                        reasoning_effort=node.get("effort"),
+                        image_paths=img_paths,
+                        extra_dirs=ex_dirs,
+                        approval_policy=approval_policy,
+                        approval_callback=lambda req, _p=prov: _on_team_approval(req, _p),
+                    )
+                    out_txt = (res.text or "".join(w_text_parts)).strip()
+                    node["output"] = out_txt
+                    node["output_preview"] = out_txt[:240]
+                    node["finished_at"] = int(time.time() * 1000)
+                    if res.cancelled or run_box.get("cancel_requested"):
+                        node["status"] = "cancelled"
+                        node["activity"] = "İptal edildi"
+                    elif res.exit_code != 0 and not out_txt:
+                        node["status"] = "failed"
+                        node["error"] = res.error or f"Hata kodu: {res.exit_code}"
+                        node["activity"] = f"❌ {node['error'][:100]}"
+                    else:
+                        node["status"] = "completed"
+                        dur_s = max(1, round((node["finished_at"] - (node["started_at"] or node["finished_at"])) / 1000))
+                        node["activity"] = f"✅ Tamamlandı ({dur_s} sn • {len(out_txt)} kr)"
+                except Exception as exc:
                     node["status"] = "failed"
-                    node["error"] = res.error or f"Hata kodu: {res.exit_code}"
-                    node["activity"] = f"❌ {node['error'][:100]}"
-                else:
-                    node["status"] = "completed"
-                    dur_s = max(1, round((node["finished_at"] - (node["started_at"] or node["finished_at"])) / 1000))
-                    node["activity"] = f"✅ Tamamlandı ({dur_s} sn • {len(out_txt)} kr)"
-            except Exception as exc:
-                node["status"] = "failed"
-                node["error"] = str(exc)
-                node["finished_at"] = int(time.time() * 1000)
-                node["activity"] = f"❌ Hata: {str(exc)[:100]}"
-            finally:
-                (run_box.get("child_runs") or {}).pop(node["id"], None)
-                await self._broadcast_team_node(team_run_id, thread_id, nodes, edges, node, persist=True)
+                    node["error"] = str(exc)
+                    node["finished_at"] = int(time.time() * 1000)
+                    node["activity"] = f"❌ Hata: {str(exc)[:100]}"
+                finally:
+                    (run_box.get("child_runs") or {}).pop(node["id"], None)
+                    await self._broadcast_team_node(team_run_id, thread_id, nodes, edges, node, persist=True)
 
-        # DAG wave scheduler: launch every worker whose dependencies have finished
-        running_tasks: dict[str, asyncio.Task[Any]] = {}
-        try:
+            # In agent mode with a bound workspace, serialize workers (even in 'ask' mode, since
+            # Codex can approve file edits) so two agents never overwrite the same project file concurrently.
+            serialize_writes = bool(thread.mode == "agent" and thread.project_path)
             while True:
                 if run_box.get("cancel_requested"):
                     break
                 for wn in worker_nodes:
                     if wn["status"] != "waiting":
                         continue
+                    if serialize_writes and running_tasks:
+                        break
                     deps = wn.get("depends_on") or ["root"]
                     if all(by_id.get(d, {}).get("status") in ("completed", "failed") for d in deps):
                         running_tasks[wn["id"]] = asyncio.create_task(_run_single_worker(wn))
+                        if serialize_writes:
+                            break
                 if not running_tasks:
                     break
                 done_set, _ = await asyncio.wait(
@@ -718,6 +776,22 @@ class TeamRunnerMixin:
                                 await self._broadcast_team_node(
                                     team_run_id, thread_id, nodes, edges, synth_node, persist=False
                                 )
+                    elif etype == "text_reset":
+                        accumulated_text.clear()
+                        run_box["text_len"] = 0
+                        synth_node["output_preview"] = ""
+                        try:
+                            self.db.update_message(message_id=assistant_message_id, content="")
+                        except Exception:
+                            pass
+                        await self.broadcast(
+                            {
+                                "type": "message_reset",
+                                "thread_id": thread_id,
+                                "message_id": assistant_message_id,
+                                "provider": c_prov,
+                            }
+                        )
                     elif etype == "tool_event":
                         tool = ev.get("tool")
                         if tool:
@@ -728,35 +802,44 @@ class TeamRunnerMixin:
                                 team_run_id, thread_id, nodes, edges, synth_node, persist=False
                             )
 
-                s_res = await self.adapters[c_prov].run_turn(
-                    run_id=synth_run_id,
-                    prompt=synth_prompt,
-                    cwd=exec_cwd,
-                    mode=thread.mode,
-                    resume_session_id=None,
-                    on_event=_on_synth_ev,
-                    model=synth_node.get("model"),
-                    reasoning_effort=synth_node.get("effort"),
-                    approval_policy=approval_policy,
-                )
-                (run_box.get("child_runs") or {}).pop("synth", None)
-                final_text = (s_res.text or "".join(accumulated_text)).strip()
-                synth_node["output"] = final_text
-                synth_node["output_preview"] = final_text[:240]
-                synth_node["finished_at"] = int(time.time() * 1000)
-                if s_res.cancelled or run_box.get("cancel_requested"):
+                s_res = None
+                if run_box.get("cancel_requested"):
                     cancelled = True
                     synth_node["status"] = "cancelled"
                     synth_node["activity"] = "İptal edildi"
-                elif s_res.exit_code != 0 and not final_text:
-                    final_error = s_res.error or f"Sentez hatası ({s_res.exit_code})"
-                    synth_node["status"] = "failed"
-                    synth_node["error"] = final_error
-                    synth_node["activity"] = f"❌ {final_error[:100]}"
+                    synth_node["finished_at"] = int(time.time() * 1000)
                 else:
-                    synth_node["status"] = "completed"
-                    dur_s = max(1, round((synth_node["finished_at"] - (synth_node["started_at"] or synth_node["finished_at"])) / 1000))
-                    synth_node["activity"] = f"✅ Sentez tamamlandı ({dur_s} sn)"
+                    s_res = await self.adapters[c_prov].run_turn(
+                        run_id=synth_run_id,
+                        prompt=synth_prompt,
+                        cwd=exec_cwd,
+                        mode=thread.mode,
+                        resume_session_id=None,
+                        on_event=_on_synth_ev,
+                        model=synth_node.get("model"),
+                        reasoning_effort=synth_node.get("effort"),
+                        approval_policy=approval_policy,
+                        approval_callback=lambda req, _p=c_prov: _on_team_approval(req, _p),
+                    )
+                (run_box.get("child_runs") or {}).pop("synth", None)
+                if s_res is not None:
+                    final_text = (s_res.text or "".join(accumulated_text)).strip()
+                    synth_node["output"] = final_text
+                    synth_node["output_preview"] = final_text[:240]
+                    synth_node["finished_at"] = int(time.time() * 1000)
+                    if s_res.cancelled or run_box.get("cancel_requested"):
+                        cancelled = True
+                        synth_node["status"] = "cancelled"
+                        synth_node["activity"] = "İptal edildi"
+                    elif s_res.exit_code != 0 and not final_text:
+                        final_error = s_res.error or f"Sentez hatası ({s_res.exit_code})"
+                        synth_node["status"] = "failed"
+                        synth_node["error"] = final_error
+                        synth_node["activity"] = f"❌ {final_error[:100]}"
+                    else:
+                        synth_node["status"] = "completed"
+                        dur_s = max(1, round((synth_node["finished_at"] - (synth_node["started_at"] or synth_node["finished_at"])) / 1000))
+                        synth_node["activity"] = f"✅ Sentez tamamlandı ({dur_s} sn)"
             elif synth_node and cancelled:
                 synth_node["status"] = "cancelled"
                 synth_node["activity"] = "İptal edildi"
@@ -788,8 +871,10 @@ class TeamRunnerMixin:
                 created_at=completed_at_ms,
             )
             refreshed_thread = self.db.get_thread(thread_id)
-            self.active_runs.pop(thread_id, None)
-            self.active_team_runs.pop(team_run_id, None)
+            if self.active_runs.get(thread_id) is run_box:
+                self.active_runs.pop(thread_id, None)
+            if self.active_team_runs.get(team_run_id) is run_box:
+                self.active_team_runs.pop(team_run_id, None)
 
             await self.broadcast(
                 {
@@ -810,20 +895,27 @@ class TeamRunnerMixin:
             )
         except Exception as exc:
             completed_at_ms = int(time.time() * 1000)
-            updated_team = self.db.update_team_run(
-                team_run_id,
-                status="failed",
-                nodes=nodes,
-                edges=edges,
-                finished_at=completed_at_ms,
-            )
-            final_msg = self.db.update_message(
-                message_id=assistant_message_id,
-                content=f"⚠️ **Ekip iş akışı hatası:** {exc}",
-                created_at=completed_at_ms,
-            )
-            self.active_runs.pop(thread_id, None)
-            self.active_team_runs.pop(team_run_id, None)
+            updated_team = None
+            final_msg = None
+            try:
+                updated_team = self.db.update_team_run(
+                    team_run_id,
+                    status="failed",
+                    nodes=nodes,
+                    edges=edges,
+                    finished_at=completed_at_ms,
+                )
+                final_msg = self.db.update_message(
+                    message_id=assistant_message_id,
+                    content=f"⚠️ **Ekip iş akışı hatası:** {exc}",
+                    created_at=completed_at_ms,
+                )
+            except Exception:
+                pass
+            if self.active_runs.get(thread_id) is run_box:
+                self.active_runs.pop(thread_id, None)
+            if self.active_team_runs.get(team_run_id) is run_box:
+                self.active_team_runs.pop(team_run_id, None)
             await self.broadcast(
                 {
                     "type": "team_run_finished",
@@ -841,6 +933,12 @@ class TeamRunnerMixin:
                     "error": str(exc),
                 }
             )
+        finally:
+            if self.active_runs.get(thread_id) is run_box:
+                self.decline_thread_approvals(thread_id)
+                self.active_runs.pop(thread_id, None)
+            if self.active_team_runs.get(team_run_id) is run_box:
+                self.active_team_runs.pop(team_run_id, None)
 
     # ------------------------------------------------------------------
     # Autonomous Sub-Agent Live Graph Bridge (ask_ai.py -> live branch!)
@@ -859,7 +957,13 @@ class TeamRunnerMixin:
         }
         return tok
 
-    async def finalize_autonomous_team_for_token(self, token: str | None, final_output: str = "", cancelled: bool = False) -> None:
+    async def finalize_autonomous_team_for_token(
+        self,
+        token: str | None,
+        final_output: str = "",
+        cancelled: bool = False,
+        error: str | None = None,
+    ) -> None:
         if not token:
             return
         ctx = self._team_bridge_tokens.pop(token, None)
@@ -869,19 +973,33 @@ class TeamRunnerMixin:
         nodes = ctx["nodes"]
         edges = ctx["edges"]
         now_ms = int(time.time() * 1000)
+        had_failed_child = False
         for n in nodes:
             if n["kind"] == "coordinator_out":
-                n["status"] = "cancelled" if cancelled else "completed"
+                n["status"] = "cancelled" if cancelled else ("failed" if error else "completed")
                 n["finished_at"] = now_ms
                 n["output"] = final_output
                 n["output_preview"] = final_output[:240]
-                n["activity"] = "İptal edildi" if cancelled else "✅ Ana agent sentezi tamamladı"
+                n["error"] = error
+                n["activity"] = (
+                    "İptal edildi"
+                    if cancelled
+                    else (f"❌ Hata: {str(error)[:100]}" if error else "✅ Ana agent sentezi tamamladı")
+                )
             elif n["status"] == "running":
-                n["status"] = "cancelled" if cancelled else "completed"
+                # A child still marked running when parent finished did not report clean completion
+                n["status"] = "cancelled" if cancelled else "failed"
                 n["finished_at"] = now_ms
+                if not cancelled:
+                    had_failed_child = True
+                    n["error"] = n.get("error") or "Alt agent tamamlanma bildirimi göndermeden sonlandı."
+                    n["activity"] = "❌ Alt agent yarım kaldı / zaman aşımı"
+            elif n["status"] == "failed":
+                had_failed_child = True
+        overall_status = "cancelled" if cancelled else ("failed" if (error or had_failed_child) else "completed")
         updated = self.db.update_team_run(
             tr_id,
-            status="cancelled" if cancelled else "completed",
+            status=overall_status,
             nodes=nodes,
             edges=edges,
             finished_at=now_ms,

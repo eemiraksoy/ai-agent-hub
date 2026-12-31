@@ -181,8 +181,23 @@ def parse_gemini_or_agy_jsonl_line(
                     is_new = bool(state.pop("_thinking_new_block", False))
                     _emit_thinking_delta(str(delta_obj["thinking"]), start_new=is_new)
             elif itype == "content_block_stop":
-                if state["tool_events"] and state["tool_events"][-1].get("name") == "thinking":
+                if (
+                    state["tool_events"]
+                    and state["tool_events"][-1].get("name") == "thinking"
+                    and state["tool_events"][-1].get("status") == "running"
+                ):
                     state["tool_events"][-1]["status"] = "completed"
+                    events.append(
+                        {
+                            "type": "tool_event",
+                            "tool": {
+                                "name": "thinking",
+                                "summary": state["tool_events"][-1].get("summary") or "",
+                                "status": "completed",
+                                "update_last": True,
+                            },
+                        }
+                    )
                 if state["text_parts"]:
                     state["need_para_sep"] = True
         return events

@@ -603,6 +603,17 @@ export function bindEvents() {
     if (revealLink) {
       e.preventDefault();
       const targetPath = revealLink.getAttribute("data-revealpath");
+      const isDirLink =
+        revealLink.classList.contains("local-dir-link") ||
+        String(revealLink.textContent || "").trim().startsWith("📁");
+      const isLocal =
+        typeof state.isLocalClient === "boolean"
+          ? state.isLocalClient
+          : ["localhost", "127.0.0.1", "::1", "[::1]"].includes((location.hostname || "").toLowerCase());
+      if (!isLocal && isDirLink) {
+        alert(`Klasör konumu (${targetPath}) yalnızca ana bilgisayarda Windows Gezgini ile açılabilir.`);
+        return;
+      }
       if (_openRemoteFileSync(targetPath)) return;
       try {
         await apiFetch("/api/fs/open", {
@@ -623,6 +634,20 @@ export function bindEvents() {
     if (openLink) {
       e.preventDefault();
       const targetPath = openLink.getAttribute("data-openpath");
+      const wrapReveal = openLink.closest(".local-file-wrap")?.querySelector("[data-revealpath]");
+      const isDirWrap = Boolean(
+        wrapReveal &&
+          (wrapReveal.classList.contains("local-dir-link") ||
+            String(wrapReveal.textContent || "").trim().startsWith("📁"))
+      );
+      const isLocal =
+        typeof state.isLocalClient === "boolean"
+          ? state.isLocalClient
+          : ["localhost", "127.0.0.1", "::1", "[::1]"].includes((location.hostname || "").toLowerCase());
+      if (!isLocal && isDirWrap) {
+        alert(`Klasör konumu (${targetPath}) yalnızca ana bilgisayarda Windows Gezgini ile açılabilir.`);
+        return;
+      }
       if (_openRemoteFileSync(targetPath)) return;
       try {
         await apiFetch("/api/fs/open", {

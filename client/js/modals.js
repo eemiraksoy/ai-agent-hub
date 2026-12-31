@@ -1071,6 +1071,7 @@ export async function toggleVoiceInput() {
   rec.lang = "tr-TR";
   rec.interimResults = false;
   rec.continuous = true;
+  const speechThreadKey = state.activeThread?.id || "__new__";
   state.voiceRecognition = rec;
   state.voiceActive = true;
   if (btn) {
@@ -1081,7 +1082,9 @@ export async function toggleVoiceInput() {
   rec.onresult = (ev) => {
     for (let i = ev.resultIndex; i < ev.results.length; i++) {
       if (ev.results[i].isFinal) {
-        appendDictatedText(ev.results[i][0]?.transcript || "");
+        appendDictatedText(ev.results[i][0]?.transcript || "", {
+          targetThreadKey: speechThreadKey,
+        });
       }
     }
   };

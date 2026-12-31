@@ -384,13 +384,22 @@ export function handleWsEvent(ev) {
       const target = state.messages.find((m) => m.id === ev.message_id);
       if (target) {
         target.tool_events = target.tool_events || [];
-        if (
-          ev.tool?.update_last &&
-          target.tool_events.length &&
-          target.tool_events[target.tool_events.length - 1].name === ev.tool.name
-        ) {
-          target.tool_events[target.tool_events.length - 1] = ev.tool;
-        } else {
+        let updatedTool = false;
+        if (ev.tool?.update_last && target.tool_events.length) {
+          if (ev.tool.item_id) {
+            for (let ti = target.tool_events.length - 1; ti >= 0; ti--) {
+              if (target.tool_events[ti].item_id === ev.tool.item_id) {
+                target.tool_events[ti] = ev.tool;
+                updatedTool = true;
+                break;
+              }
+            }
+          } else if (target.tool_events[target.tool_events.length - 1].name === ev.tool.name) {
+            target.tool_events[target.tool_events.length - 1] = ev.tool;
+            updatedTool = true;
+          }
+        }
+        if (!updatedTool) {
           target.tool_events.push(ev.tool);
         }
         updateStreamingToolsDom(target);
@@ -423,7 +432,10 @@ export function handleWsEvent(ev) {
   }
 
   if (ev.type === "turn_completed") {
-    if (state._streamRenderTimer) {
+    if (state._streamPendingMsgs && ev.message?.id) {
+      state._streamPendingMsgs.delete(ev.message.id);
+    }
+    if (state._streamRenderTimer && (!state._streamPendingMsgs || state._streamPendingMsgs.size === 0)) {
       clearTimeout(state._streamRenderTimer);
       state._streamRenderTimer = null;
       state._streamPendingMsg = null;

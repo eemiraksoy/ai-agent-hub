@@ -2693,11 +2693,13 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
         full_text = "".join(st["text_parts"])
         self.assertEqual(full_text, "Başlıyorum.\n\nİki sorun var.")
         thinking_evs = [e["tool"] for e in all_evs if e.get("type") == "tool_event" and e["tool"].get("name") == "thinking"]
-        self.assertEqual(len(thinking_evs), 2)
+        self.assertEqual(len(thinking_evs), 3)
         self.assertIn("Testbench reset", thinking_evs[0]["summary"])
         self.assertFalse(thinking_evs[0]["update_last"])
         self.assertIn("MUX genişliği", thinking_evs[1]["summary"])
         self.assertTrue(thinking_evs[1]["update_last"])
+        self.assertEqual(thinking_evs[2]["status"], "completed")
+        self.assertTrue(thinking_evs[2]["update_last"])
         bash_evs = [e["tool"] for e in all_evs if e.get("type") == "tool_event" and e["tool"].get("name") == "Bash"]
         self.assertEqual(len(bash_evs), 1)
         self.assertEqual(bash_evs[0]["summary"], "PLL prototip simülasyonunu çalıştır")
@@ -2827,7 +2829,7 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
                     self.assertGreaterEqual(nodes_by_id["w3"]["started_at"], nodes_by_id["w1"]["finished_at"])
                     self.assertGreaterEqual(nodes_by_id["w3"]["started_at"], nodes_by_id["w2"]["finished_at"])
 
-                    # Autonomous bridge live-node reporting
+                    # Autonomous bridge live-node reporting (running -> completed)
                     tok = hub.issue_team_bridge_token(tid, "auto-r1", "claude", "claude-m1", "Otonom görev")
                     r_live = await client.post(
                         "/api/team/live-node",
@@ -2835,11 +2837,28 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
                         json={"node_id": "sub_1", "role": "Araştırmacı", "provider": "gemini", "status": "running", "activity": "Tarıyor..."},
                     )
                     self.assertEqual(r_live.status, 200)
+                    r_done = await client.post(
+                        "/api/team/live-node",
+                        headers={"X-Relay-Team-Token": tok},
+                        json={"node_id": "sub_1", "status": "completed", "activity": "Bitti", "output": "Bulgular hazır"},
+                    )
+                    self.assertEqual(r_done.status, 200)
                     await hub.finalize_autonomous_team_for_token(tok, final_output="Tamam")
                     runs2 = (await (await client.get(f"/api/threads/{tid}/team-runs")).json())["team_runs"]
                     self.assertEqual(len(runs2), 2)
                     self.assertEqual(runs2[0]["origin"], "autonomous")
                     self.assertEqual(runs2[0]["status"], "completed")
+
+                    # Unfinished autonomous subagent must be finalized as failed (not falsely completed)
+                    tok2 = hub.issue_team_bridge_token(tid, "auto-r2", "claude", "claude-m1", "Yarım kalan görev")
+                    await client.post(
+                        "/api/team/live-node",
+                        headers={"X-Relay-Team-Token": tok2},
+                        json={"node_id": "sub_2", "role": "Denetçi", "provider": "codex", "status": "running", "activity": "Çalışıyor..."},
+                    )
+                    await hub.finalize_autonomous_team_for_token(tok2, final_output="Kısmi")
+                    runs3 = (await (await client.get(f"/api/threads/{tid}/team-runs")).json())["team_runs"]
+                    self.assertEqual(runs3[0]["status"], "failed")
 
         asyncio.run(_run())
 

@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif"}
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".tgz"}
 CONVERTIBLE_DOC_EXTS = {
@@ -348,8 +348,17 @@ class AttachmentService:
             tmp_root = Path(tmp_dir).resolve()
             self._extract_archive_to_dir(archive_path, tmp_root)
 
+            def _is_safe_extracted_file(p: Path) -> bool:
+                try:
+                    if p.is_symlink() or not p.is_file():
+                        return False
+                    resolved = p.resolve()
+                    return resolved.is_relative_to(tmp_root) and resolved.is_file()
+                except Exception:
+                    return False
+
             all_files = sorted(
-                (p for p in tmp_root.rglob("*") if p.is_file()),
+                (p for p in tmp_root.rglob("*") if _is_safe_extracted_file(p)),
                 key=lambda p: str(p.relative_to(tmp_root)).lower(),
             )
             file_list = [str(p.relative_to(tmp_root)).replace("\\", "/") for p in all_files]

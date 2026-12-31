@@ -57,11 +57,19 @@ class QuotaService:
         self.home = Path(home_dir) if home_dir else Path(os.path.expanduser("~"))
         self._cache: dict[str, Any] | None = None
         self._cache_ts: float = 0.0
+        self._cache_claude_src: str | None = None
         self._last_good_providers: dict[str, dict[str, Any]] = {}
 
     async def get_all_quotas(self, force: bool = False) -> dict[str, Any]:
         now = time.time()
-        if not force and self._cache is not None and (now - self._cache_ts) < 20.0:
+        has_claude_pro = self._has_claude_pro_credentials()
+        expected_claude_src = "claude_pro" if has_claude_pro else "antigravity"
+        if (
+            not force
+            and self._cache is not None
+            and (now - self._cache_ts) < 20.0
+            and self._cache_claude_src == expected_claude_src
+        ):
             return self._cache
 
         agy_quotas, claude_direct_quota, codex_quota = await asyncio.gather(
@@ -74,11 +82,18 @@ class QuotaService:
             await asyncio.sleep(0.8)
             agy_quotas = await self._fetch_antigravity_quotas()
 
-        has_claude_pro = self._has_claude_pro_credentials()
+        if claude_direct_quota and isinstance(claude_direct_quota, dict):
+            claude_direct_quota["_source"] = "claude_pro"
+        agy_claude = agy_quotas.get("claude")
+        if agy_claude and isinstance(agy_claude, dict):
+            agy_claude["_source"] = "antigravity"
+        # Keep cached Claude quota strictly aligned with active credential source (Pro vs Antigravity)
+        if self._last_good_providers.get("claude", {}).get("_source") not in (None, expected_claude_src):
+            self._last_good_providers.pop("claude", None)
         fresh_map = {
             "gemini": agy_quotas.get("gemini"),
-            # When Claude Pro OAuth credentials exist locally, never fall back to Antigravity's Claude quota
-            "claude": claude_direct_quota if has_claude_pro else (claude_direct_quota or agy_quotas.get("claude")),
+            # Strictly match active credential source: Claude Pro when credentials exist, Antigravity otherwise
+            "claude": claude_direct_quota if has_claude_pro else agy_claude,
             "codex": codex_quota,
         }
         labels = {"gemini": "Gemini", "claude": "Claude", "codex": "ChatGPT"}
@@ -99,6 +114,7 @@ class QuotaService:
         }
         self._cache = result
         self._cache_ts = now
+        self._cache_claude_src = expected_claude_src
         return result
 
     @staticmethod

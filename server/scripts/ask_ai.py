@@ -487,16 +487,25 @@ def main() -> int:
 
     _report_live("running", f"⚡ {args.role or model} görevi işliyor...")
 
-    if provider == "codex":
-        rc, reply, sid = run_codex(exe, model, args.effort, prompt_text, args.cwd, args.resume, args.timeout, env)
-    elif provider == "claude":
-        rc, reply, sid = run_claude(
-            exe, model, args.effort, prompt_text, args.cwd, args.add_dir, args.resume, args.timeout, env
-        )
-    else:
-        rc, reply, sid = run_gemini(
-            exe, model, args.effort, prompt_text, args.cwd, args.add_dir, args.resume, args.timeout, env
-        )
+    try:
+        if provider == "codex":
+            rc, reply, sid = run_codex(exe, model, args.effort, prompt_text, args.cwd, args.resume, args.timeout, env)
+        elif provider == "claude":
+            rc, reply, sid = run_claude(
+                exe, model, args.effort, prompt_text, args.cwd, args.add_dir, args.resume, args.timeout, env
+            )
+        else:
+            rc, reply, sid = run_gemini(
+                exe, model, args.effort, prompt_text, args.cwd, args.add_dir, args.resume, args.timeout, env
+            )
+    except subprocess.TimeoutExpired:
+        _report_live("failed", f"❌ Zaman aşımı ({args.timeout} sn)", error=f"Timeout after {args.timeout}s")
+        print(f"Hata: Alt agent zaman asimina ugradi ({args.timeout} sn).", file=sys.stderr)
+        return 124
+    except Exception as exc:
+        _report_live("failed", f"❌ Hata: {str(exc)[:100]}", error=str(exc))
+        print(f"Hata: {exc}", file=sys.stderr)
+        return 1
 
     if rc == 0:
         _report_live("completed", f"✅ Tamamlandı ({len(reply)} kr)", output=reply)

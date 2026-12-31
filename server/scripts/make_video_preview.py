@@ -90,6 +90,8 @@ def make_video_preview(
                 min_step = 1.0 / float(out_fps)
                 next_t = 0.0
                 v_idx = 0
+                last_pts = -1
+                t0: float | None = None
 
                 demux_streams = [s for s in (v_in, a_in) if s is not None]
                 for packet in in_c.demux(*demux_streams):
@@ -97,12 +99,20 @@ def make_video_preview(
                         continue
                     if packet.stream.type == "video":
                         for frame in packet.decode():
-                            t = float(frame.time) if frame.time is not None else (v_idx * min_step)
+                            raw_t = float(frame.time) if frame.time is not None else (v_idx * min_step)
+                            if t0 is None:
+                                t0 = raw_t
+                            t = max(0.0, raw_t - t0)
                             if t + 1e-4 < next_t:
                                 continue
                             next_t = t + min_step
                             vf = frame.reformat(width=out_w, height=out_h, format="yuv420p")
-                            vf.pts = v_idx
+                            # Derive exact PTS from source timestamp relative to t0 so A/V stays synced
+                            pts = int(round(t * out_fps))
+                            if pts <= last_pts:
+                                pts = last_pts + 1
+                            last_pts = pts
+                            vf.pts = pts
                             vf.time_base = Fraction(1, out_fps)
                             v_idx += 1
                             for out_pkt in v_out.encode(vf):
@@ -135,6 +145,16 @@ def make_video_preview(
                         out_c.mux(out_pkt)
 
         os.replace(tmp, dst)
+        # Enforce target_mb size cap: if first pass exceeded budget, retry once with tighter settings
+        max_bytes = int(target_mb * 1024 * 1024)
+        if dst.stat().st_size > max_bytes and (max_dim > 360 or target_fps > 6):
+            return make_video_preview(
+                src,
+                dst,
+                max_dim=min(max_dim, 360),
+                target_fps=min(target_fps, 6),
+                target_mb=max(4.0, target_mb * 0.7),
+            )
         return dst
     finally:
         if tmp.exists():

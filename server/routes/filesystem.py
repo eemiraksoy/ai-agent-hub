@@ -104,9 +104,10 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
         # Normalize leading slash before Windows drive letter (e.g. /C:/Users/...)
         raw_path = _re.sub(r"^/+([A-Za-z]:)", r"\1", raw_path)
 
-        # Strip optional #L10-L20 line anchors
-        if "#" in raw_path:
-            raw_path = raw_path.split("#", 1)[0]
+        # Strip optional #L10-L20 line anchors (only line anchors, preserving real '#' in filenames!)
+        raw_path = _re.sub(r"#L\d+(?:-L?\d+)?$", "", raw_path, flags=_re.IGNORECASE)
+        # Strip trailing :line or :line:col (without touching Windows drive letter C:)
+        raw_path = _re.sub(r"(?<=[^\\/:]):\d+(?::\d+)?$", "", raw_path)
 
         # Block UNC network paths (including mixed-slash /\server\... and \/server/...) BEFORE any filesystem stat!
         if raw_path.replace("/", "\\").startswith("\\\\"):
@@ -573,8 +574,8 @@ def register_filesystem_routes(app: web.Application, hub: OrchestratorHub) -> No
         else:
             raw_path = unquote(raw_path)
         raw_path = _re.sub(r"^/+([A-Za-z]:)", r"\1", raw_path)
-        if "#" in raw_path:
-            raw_path = raw_path.split("#", 1)[0]
+        raw_path = _re.sub(r"#L\d+(?:-L?\d+)?$", "", raw_path, flags=_re.IGNORECASE)
+        raw_path = _re.sub(r"(?<=[^\\/:]):\d+(?::\d+)?$", "", raw_path)
 
         if raw_path.replace("/", "\\").startswith("\\\\"):
             return web.json_response({"error": "Ağ yolları engellendi."}, status=403)

@@ -180,7 +180,7 @@ class BaseCLIAdapter(ABC):
         env["PYTHONIOENCODING"] = "utf-8"
         # Prevent nested Claude Code session rejection if user ever launches hub from a terminal
         env.pop("CLAUDECODE", None)
-        extra_env = self._run_extra_env.pop(run_id, None)
+        extra_env = self._run_extra_env.get(run_id)
         if extra_env:
             env.update(extra_env)
 

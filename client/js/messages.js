@@ -816,7 +816,8 @@ export function buildAgentStepsHtml(msg, isStreaming) {
     .map((t, idx) => {
       const rawName = String(t.name || "işlem");
       const niceLabel = toolLabelMap[rawName.toLowerCase()] || rawName;
-      const isLastActive = isStreaming && idx === msg.tool_events.length - 1;
+      const explicitDone = t.status === "completed" || t.status === "failed";
+      const isLastActive = isStreaming && (t.status === "running" || (!explicitDone && idx === msg.tool_events.length - 1));
       const badge = isLastActive ? "⏳" : `${idx + 1}.`;
       const summary = t.summary ? `<span class="agent-step-summary">${escapeHtml(t.summary)}</span>` : "";
       return `<div class="agent-step-item ${isLastActive ? "active" : ""}"><span class="agent-step-num">${badge}</span><span class="agent-step-label">${escapeHtml(niceLabel)}</span>${summary}</div>`;
@@ -835,13 +836,16 @@ export function buildAgentStepsHtml(msg, isStreaming) {
 }
 
 export function scheduleStreamingMessageDom(msg) {
-  state._streamPendingMsg = msg;
+  if (!state._streamPendingMsgs) state._streamPendingMsgs = new Map();
+  if (msg && msg.id) state._streamPendingMsgs.set(msg.id, msg);
   if (state._streamRenderTimer) return;
   state._streamRenderTimer = setTimeout(() => {
     state._streamRenderTimer = null;
-    const target = state._streamPendingMsg;
-    state._streamPendingMsg = null;
-    if (target) updateStreamingMessageDom(target);
+    const pending = state._streamPendingMsgs ? Array.from(state._streamPendingMsgs.values()) : [];
+    if (state._streamPendingMsgs) state._streamPendingMsgs.clear();
+    for (const target of pending) {
+      updateStreamingMessageDom(target);
+    }
   }, 75);
 }
 

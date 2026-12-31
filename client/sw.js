@@ -27,12 +27,21 @@ self.addEventListener("notificationclick", (event) => {
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
       .then((clientList) => {
-        // Prefer an already-open Relay window/tab and focus it instead of opening a duplicate!
+        // Prefer an already-open Relay root chat window/tab and focus it instead of opening a duplicate!
         const origin = self.location.origin;
+        const isRelayChatWin = (c) => {
+          if (!c.url || !c.url.startsWith(origin)) return false;
+          try {
+            const p = new URL(c.url).pathname;
+            return p === "/" || p === "/index.html";
+          } catch (_e) {
+            return false;
+          }
+        };
         const existing =
-          clientList.find((c) => c.url && c.url.startsWith(origin) && c.focused) ||
-          clientList.find((c) => c.url && c.url.startsWith(origin)) ||
-          clientList[0];
+          clientList.find((c) => isRelayChatWin(c) && c.focused) ||
+          clientList.find((c) => isRelayChatWin(c)) ||
+          null;
 
         if (existing) {
           if (threadId) {

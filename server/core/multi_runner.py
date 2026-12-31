@@ -361,6 +361,11 @@ class MultiRunnerMixin:
                 elif etype == "text_reset":
                     accumulated_text.clear()
                     sub["text_len"] = 0
+                    sub["text_reset"] = True
+                    try:
+                        self.db.update_message(message_id=a_msg.id, content="")
+                    except Exception:
+                        pass
                     await self.broadcast(
                         {
                             "type": "message_reset",
@@ -373,13 +378,19 @@ class MultiRunnerMixin:
                     tool = ev.get("tool")
                     if tool:
                         clean_tool = {k: v for k, v in tool.items() if k != "_raw"}
-                        if (
-                            tool.get("update_last")
-                            and accumulated_tools
-                            and accumulated_tools[-1].get("name") == tool.get("name")
-                        ):
-                            accumulated_tools[-1] = clean_tool
-                        else:
+                        t_iid = clean_tool.get("item_id")
+                        upd_ok = False
+                        if tool.get("update_last") and accumulated_tools:
+                            if t_iid:
+                                for ti in range(len(accumulated_tools) - 1, -1, -1):
+                                    if accumulated_tools[ti].get("item_id") == t_iid:
+                                        accumulated_tools[ti] = clean_tool
+                                        upd_ok = True
+                                        break
+                            elif accumulated_tools[-1].get("name") == tool.get("name"):
+                                accumulated_tools[-1] = clean_tool
+                                upd_ok = True
+                        if not upd_ok:
                             accumulated_tools.append(clean_tool)
                         await self.broadcast(
                             {
