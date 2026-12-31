@@ -165,7 +165,11 @@ def parse_gemini_or_agy_jsonl_line(
                 cb = inner.get("content_block") or {}
                 cb_type = cb.get("type")
                 if cb_type == "thinking":
-                    _emit_thinking_delta("", start_new=True)
+                    # Wait until actual non-empty thinking_delta text arrives; Claude 5.x
+                    # often emits empty encrypted thinking blocks without readable text.
+                    state["_thinking_buf"] = ""
+                    state["_thinking_sent_len"] = 0
+                    state["_thinking_new_block"] = True
                 elif cb_type == "text" and state["text_parts"]:
                     state["need_para_sep"] = True
             elif itype == "content_block_delta":
@@ -174,8 +178,11 @@ def parse_gemini_or_agy_jsonl_line(
                 if dtype == "text_delta" and delta_obj.get("text"):
                     _emit_text_chunk(str(delta_obj["text"]))
                 elif dtype == "thinking_delta" and delta_obj.get("thinking"):
-                    _emit_thinking_delta(str(delta_obj["thinking"]), start_new=False)
+                    is_new = bool(state.pop("_thinking_new_block", False))
+                    _emit_thinking_delta(str(delta_obj["thinking"]), start_new=is_new)
             elif itype == "content_block_stop":
+                if state["tool_events"] and state["tool_events"][-1].get("name") == "thinking":
+                    state["tool_events"][-1]["status"] = "completed"
                 if state["text_parts"]:
                     state["need_para_sep"] = True
         return events
@@ -254,9 +261,11 @@ def parse_gemini_or_agy_jsonl_line(
 def _extract_tool_event(name: str, params: Any, state: dict[str, Any]) -> dict[str, Any]:
     summary = ""
     if isinstance(params, dict):
-        for k in ("file_path", "path", "Path", "command", "CommandLine", "query", "pattern"):
-            if params.get(k):
-                summary = str(params[k])[:140]
+        # Prefer human-readable description/toolSummary (e.g. Claude Bash description, Gemini toolSummary)
+        for k in ("description", "toolSummary", "summary", "file_path", "path", "Path", "command", "CommandLine", "query", "pattern"):
+            val = params.get(k)
+            if isinstance(val, str) and val.strip():
+                summary = " ".join(val.strip().splitlines())[:140]
                 break
         for fk in ("file_path", "path", "Path"):
             val = params.get(fk)

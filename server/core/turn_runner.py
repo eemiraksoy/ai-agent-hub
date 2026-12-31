@@ -249,25 +249,31 @@ class TurnRunnerMixin:
         accumulated_tools: list[dict[str, Any]] = []
         turn_started_ms = int(time.time() * 1000)
         last_db_flush_ts = time.monotonic()
+        last_flushed_len = 0
         if thread_id in self.active_runs:
             self.active_runs[thread_id]["text_parts"] = accumulated_text
             self.active_runs[thread_id]["tool_events"] = accumulated_tools
             self.active_runs[thread_id]["text_len"] = 0
 
+        def _utf16_len(s: str) -> int:
+            return len(s.encode("utf-16-le")) // 2
+
         async def _on_stream_event(ev: dict[str, Any]) -> None:
-            nonlocal last_db_flush_ts
+            nonlocal last_db_flush_ts, last_flushed_len
             etype = ev.get("type")
             if etype == "text_delta":
                 delta = str(ev.get("delta") or "")
                 if delta:
                     run_info = self.active_runs.get(thread_id)
-                    offset = int(run_info.get("text_len", 0)) if run_info else sum(len(x) for x in accumulated_text)
+                    offset = int(run_info.get("text_len", 0)) if run_info else sum(_utf16_len(x) for x in accumulated_text)
                     accumulated_text.append(delta)
+                    new_len = offset + _utf16_len(delta)
                     if run_info is not None:
-                        run_info["text_len"] = offset + len(delta)
+                        run_info["text_len"] = new_len
                     now_m = time.monotonic()
                     if now_m - last_db_flush_ts >= 4.0:
                         last_db_flush_ts = now_m
+                        last_flushed_len = new_len
                         try:
                             self.db.update_message(
                                 message_id=assistant_message_id,
@@ -287,6 +293,7 @@ class TurnRunnerMixin:
                     )
             elif etype == "text_reset":
                 accumulated_text.clear()
+                last_flushed_len = 0
                 run_info = self.active_runs.get(thread_id)
                 if run_info is not None:
                     run_info["text_len"] = 0
@@ -301,21 +308,33 @@ class TurnRunnerMixin:
             elif etype == "tool_event":
                 tool = ev.get("tool")
                 if tool:
+                    cur_len = int((self.active_runs.get(thread_id) or {}).get("text_len", 0))
+                    if cur_len > last_flushed_len:
+                        last_flushed_len = cur_len
+                        last_db_flush_ts = time.monotonic()
+                        try:
+                            self.db.update_message(
+                                message_id=assistant_message_id,
+                                content="".join(accumulated_text),
+                            )
+                        except Exception:
+                            pass
+                    clean_tool = {k: v for k, v in tool.items() if k != "_raw"}
                     if (
                         tool.get("update_last")
                         and accumulated_tools
                         and accumulated_tools[-1].get("name") == tool.get("name")
                     ):
-                        accumulated_tools[-1] = {k: v for k, v in tool.items() if k != "_raw"}
+                        accumulated_tools[-1] = clean_tool
                     else:
-                        accumulated_tools.append({k: v for k, v in tool.items() if k != "_raw"})
+                        accumulated_tools.append(clean_tool)
                     await self.broadcast(
                         {
                             "type": "tool_event",
                             "thread_id": thread_id,
                             "message_id": assistant_message_id,
                             "provider": provider,
-                            "tool": {k: v for k, v in tool.items() if k != "_raw"},
+                            "tool": clean_tool,
                         }
                     )
 

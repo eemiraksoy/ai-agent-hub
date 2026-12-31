@@ -165,9 +165,9 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
                     if sub:
                         lt = "".join(sub.get("text_parts") or [])
                         ltools = list(sub.get("tool_events") or [])
-                        if lt and not m.get("content"):
+                        if lt and len(lt) >= len(m.get("content") or ""):
                             m["content"] = lt
-                        if ltools and not m.get("tool_events"):
+                        if ltools:
                             m["tool_events"] = ltools
             else:
                 amid = run_info.get("assistant_message_id")
@@ -175,9 +175,9 @@ def register_thread_routes(app: web.Application, hub: OrchestratorHub) -> None:
                 live_tools = list(run_info.get("tool_events") or [])
                 for m in messages:
                     if m.get("id") == amid:
-                        if live_text and not m.get("content"):
+                        if live_text and len(live_text) >= len(m.get("content") or ""):
                             m["content"] = live_text
-                        if live_tools and not m.get("tool_events"):
+                        if live_tools:
                             m["tool_events"] = live_tools
                         break
         return web.json_response(

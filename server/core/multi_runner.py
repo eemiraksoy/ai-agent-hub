@@ -337,7 +337,7 @@ class MultiRunnerMixin:
                     if delta:
                         offset = int(sub.get("text_len", 0))
                         accumulated_text.append(delta)
-                        sub["text_len"] = offset + len(delta)
+                        sub["text_len"] = offset + (len(delta.encode("utf-16-le")) // 2)
                         now_m = time.monotonic()
                         if now_m - last_db_flush_ts >= 4.0:
                             last_db_flush_ts = now_m
@@ -372,14 +372,22 @@ class MultiRunnerMixin:
                 elif etype == "tool_event":
                     tool = ev.get("tool")
                     if tool:
-                        accumulated_tools.append(tool)
+                        clean_tool = {k: v for k, v in tool.items() if k != "_raw"}
+                        if (
+                            tool.get("update_last")
+                            and accumulated_tools
+                            and accumulated_tools[-1].get("name") == tool.get("name")
+                        ):
+                            accumulated_tools[-1] = clean_tool
+                        else:
+                            accumulated_tools.append(clean_tool)
                         await self.broadcast(
                             {
                                 "type": "tool_event",
                                 "thread_id": thread_id,
                                 "message_id": a_msg.id,
                                 "provider": prov,
-                                "tool": tool,
+                                "tool": clean_tool,
                             }
                         )
 

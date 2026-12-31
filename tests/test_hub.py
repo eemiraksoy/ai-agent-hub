@@ -2671,12 +2671,18 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
             "error": None,
         }
         lines = [
+            # Empty encrypted thinking block (Claude 5.x) must NOT create a noisy placeholder row
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_stop"}}),
+            # Real thinking block with thinking_delta text
             _json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}}),
             _json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "Testbench reset sinyalini kontrol ediyorum.\n"}}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "MUX genişliği 12 bit olmalı.\n"}}}),
+            _json.dumps({"type": "stream_event", "event": {"type": "content_block_stop"}}),
             _json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}}),
             _json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Başlıyorum."}}}),
             _json.dumps({"type": "stream_event", "event": {"type": "content_block_stop"}}),
-            _json.dumps({"type": "tool_use", "name": "Bash", "input": {"command": "python test.py"}}),
+            _json.dumps({"type": "tool_use", "name": "Bash", "input": {"command": "python test.py", "description": "PLL prototip simülasyonunu çalıştır"}}),
             _json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}}),
             _json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "İki sorun var."}}}),
         ]
@@ -2687,9 +2693,14 @@ class TestPaket5MobilePreviewV193(unittest.IsolatedAsyncioTestCase):
         full_text = "".join(st["text_parts"])
         self.assertEqual(full_text, "Başlıyorum.\n\nİki sorun var.")
         thinking_evs = [e["tool"] for e in all_evs if e.get("type") == "tool_event" and e["tool"].get("name") == "thinking"]
-        self.assertGreaterEqual(len(thinking_evs), 2)
-        self.assertIn("Testbench reset", thinking_evs[-1]["summary"])
-        self.assertTrue(thinking_evs[-1]["update_last"])
+        self.assertEqual(len(thinking_evs), 2)
+        self.assertIn("Testbench reset", thinking_evs[0]["summary"])
+        self.assertFalse(thinking_evs[0]["update_last"])
+        self.assertIn("MUX genişliği", thinking_evs[1]["summary"])
+        self.assertTrue(thinking_evs[1]["update_last"])
+        bash_evs = [e["tool"] for e in all_evs if e.get("type") == "tool_event" and e["tool"].get("name") == "Bash"]
+        self.assertEqual(len(bash_evs), 1)
+        self.assertEqual(bash_evs[0]["summary"], "PLL prototip simülasyonunu çalıştır")
 
 
 if __name__ == "__main__":
