@@ -424,7 +424,7 @@ class ClaudeCLIAdapter(BaseCLIAdapter):
             elif approval_policy == "full":
                 cmd.append("--dangerously-skip-permissions")
             else:
-                cmd.extend(["--permission-mode", "acceptEdits"])
+                cmd.extend(["--permission-mode", "auto"])
             stdin_payload = prompt
 
         state: dict[str, Any] = {
