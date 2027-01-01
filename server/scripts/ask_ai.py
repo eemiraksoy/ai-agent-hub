@@ -405,6 +405,7 @@ def main() -> int:
     parser.add_argument("--cwd", default=None, help="Working directory for file inspection")
     parser.add_argument("--add-dir", action="append", default=[], help="Extra readable directories")
     parser.add_argument("--resume", default=None, help="Previous session_id to continue")
+    parser.add_argument("--fresh", action="store_true", help="Ignore current thread's saved session and start fresh")
     parser.add_argument("--timeout", type=int, default=240, help="Timeout in seconds (default: 240)")
     parser.add_argument("--role", default=None, help="Sub-agent role name for Relay live workflow graph (e.g. Araştırmacı, Denetçi)")
     parser.add_argument("--icon", default=None, help="Optional emoji icon for this sub-agent node")
@@ -487,17 +488,29 @@ def main() -> int:
 
     _report_live("running", f"⚡ {args.role or model} görevi işliyor...")
 
-    try:
+    auto_thread_sid = (
+        None
+        if (args.resume or args.fresh)
+        else ((os.environ.get(f"RELAY_THREAD_SESSION_{provider.upper()}") or "").strip() or None)
+    )
+    effective_resume = args.resume or auto_thread_sid
+
+    def _invoke_provider(res_sid: str | None) -> tuple[int, str, str | None]:
         if provider == "codex":
-            rc, reply, sid = run_codex(exe, model, args.effort, prompt_text, args.cwd, args.resume, args.timeout, env)
-        elif provider == "claude":
-            rc, reply, sid = run_claude(
-                exe, model, args.effort, prompt_text, args.cwd, args.add_dir, args.resume, args.timeout, env
+            return run_codex(exe, model, args.effort, prompt_text, args.cwd, res_sid, args.timeout, env)
+        if provider == "claude":
+            return run_claude(
+                exe, model, args.effort, prompt_text, args.cwd, args.add_dir, res_sid, args.timeout, env
             )
-        else:
-            rc, reply, sid = run_gemini(
-                exe, model, args.effort, prompt_text, args.cwd, args.add_dir, args.resume, args.timeout, env
-            )
+        return run_gemini(
+            exe, model, args.effort, prompt_text, args.cwd, args.add_dir, res_sid, args.timeout, env
+        )
+
+    try:
+        rc, reply, sid = _invoke_provider(effective_resume)
+        # If auto-resuming the thread's saved session failed (e.g. expired/different cwd), retry fresh once
+        if auto_thread_sid and rc != 0 and not reply.strip():
+            rc, reply, sid = _invoke_provider(None)
     except subprocess.TimeoutExpired:
         _report_live("failed", f"❌ Zaman aşımı ({args.timeout} sn)", error=f"Timeout after {args.timeout}s")
         print(f"Hata: Alt agent zaman asimina ugradi ({args.timeout} sn).", file=sys.stderr)

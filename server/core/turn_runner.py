@@ -556,13 +556,23 @@ class TurnRunnerMixin:
                 )
                 relay_port = _os.environ.get("AI_HUB_PORT", "3090")
                 if hasattr(adapter, "set_run_env"):
-                    adapter.set_run_env(
-                        run_id,
-                        {
-                            "RELAY_TEAM_TOKEN": team_bridge_token,
-                            "RELAY_API_URL": f"http://127.0.0.1:{relay_port}",
-                        },
-                    )
+                    run_env = {
+                        "RELAY_TEAM_TOKEN": team_bridge_token,
+                        "RELAY_API_URL": f"http://127.0.0.1:{relay_port}",
+                    }
+                    # Pass other providers' native session IDs for this thread so ask_ai.py
+                    # automatically resumes their exact conversation context (e.g. GPT asking
+                    # Claude about work Claude just did in the previous message!).
+                    for other_p in ("gemini", "claude", "codex"):
+                        if other_p == provider:
+                            continue
+                        try:
+                            other_sess = self.db.get_provider_session(thread_id, other_p)
+                            if other_sess and other_sess.native_session_id:
+                                run_env[f"RELAY_THREAD_SESSION_{other_p.upper()}"] = str(other_sess.native_session_id)
+                        except Exception:
+                            pass
+                    adapter.set_run_env(run_id, run_env)
 
             result = await _dispatch_turn(effective_prompt, handoff_used.used_resume_session_id)
 
