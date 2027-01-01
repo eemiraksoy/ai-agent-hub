@@ -53,12 +53,15 @@ const _INLINE_CODE_EXT_RE =
   /^[^\s\\/:*?"<>|][^\r\n\\/:*?"<>|]{0,180}\.(txt|md|py|m|js|ts|jsx|tsx|html?|css|json|xml|ya?ml|toml|sql|sh|bat|ps1|c|cpp|h|hpp|java|rs|go)$/i;
 
 const _WIN_ABS_PATH_RE = /^[A-Za-z]:[\\/][^\r\n<>|"*?]+$/;
-const _REL_FILE_PATH_RE = /^(?:\.{1,2}[\\/]|[A-Za-z0-9_.\-]+[\\/])[^\r\n<>|"*?]+\.[A-Za-z0-9]{1,8}(?:#L\d+(?:-L\d+)?)?$/;
+const _REL_FILE_PATH_RE = /^(?:\.{1,2}[\\/]|[A-Za-z0-9_.\-]+[\\/])[^\r\n<>|"*?]+\.[A-Za-z0-9]{1,8}(?:(?:#L\d+(?:-L?\d+)?)|(?::\d+(?::\d+)?))?$/;
 const _REL_DIR_PATH_RE = /^(?:\.{1,2}[\\/]|[A-Za-z0-9_.\-]+[\\/])[A-Za-z0-9_.\-\\/]+$/;
 
 function _looksLikeWinDirPath(p) {
   if (/[\\/]$/.test(p)) return true;
-  const parts = p.split(/[\\/]/).filter(Boolean);
+  const stripped = String(p || "")
+    .replace(/#L\d+(?:-L?\d+)?$/i, "")
+    .replace(/(?<=[^\\/:]):\d+(?::\d+)?$/, "");
+  const parts = stripped.split(/[\\/]/).filter(Boolean);
   if (parts.length < 2) return false;
   const last = parts[parts.length - 1];
   return !/\.[A-Za-z0-9]{1,8}$/.test(last);
@@ -148,6 +151,30 @@ function _linkifyPlainFilePaths(html, ctx) {
 
 export function renderInlineFormatting(escapedText, ctx = null) {
   let s = escapedText;
+  // 0) Codex native file citation directives:
+  //    :codex-file-citation{path="C:/.../file.pdf" purpose="output"}
+  s = s.replace(/:{1,2}codex-file-citation\{([^}\n]+)\}/gi, (full, attrs) => {
+    const _extractAttr = (name) => {
+      const re = new RegExp(
+        `${name}=(?:&quot;((?:(?!&quot;).)+)&quot;|&#39;((?:(?!&#39;).)+)&#39;|"([^"]+)"|'([^']+)'|([^\\s}]+))`,
+        "i"
+      );
+      const m = attrs.match(re);
+      return m ? (m[1] || m[2] || m[3] || m[4] || m[5] || "").trim() : "";
+    };
+    const rawP = _extractAttr("path");
+    if (!rawP) return full;
+    const isDir = _looksLikeWinDirPath(rawP);
+    const lastSep = Math.max(rawP.lastIndexOf("\\"), rawP.lastIndexOf("/"));
+    const baseName = lastSep >= 0 ? rawP.slice(lastSep + 1) : rawP;
+    if (ctx && lastSep > 2 && !isDir) {
+      ctx.lastFolderPath = rawP.slice(0, lastSep + 1);
+    } else if (ctx && isDir) {
+      ctx.lastFolderPath = rawP.replace(/[\\/]+$/, "") + "/";
+    }
+    const label = _extractAttr("label") || baseName || rawP;
+    return _buildLocalFileChipHtml(label, rawP, isDir);
+  });
   // 1) Local file links with optional angle brackets (<...>):
   //    [label](file:///C:/...), [label](<C:/Users/...>), [label](C:/Users/...),
   //    [label](./folder/file.pdf), [label](../file.py), [label](folder/file.pdf)
